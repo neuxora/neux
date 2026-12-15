@@ -296,6 +296,8 @@ pub struct CompactViewModel<'a> {
     pub idle_progress: Option<(f32, crate::render::tokens::Rgba)>,
     /// Compact system telemetry text (e.g. `"CPU 18% · ↓1.2M"`) when `general.compact_sys_pulse` is on.
     pub sys_pulse_text: Option<&'a str>,
+    /// Crossfade weight per `Mood::ALL` entry (sums ~1); None = classic mascot (moods off).
+    pub mood_w: Option<[f32; 6]>,
     pub fx: &'a CompactFx,
 }
 
@@ -436,7 +438,10 @@ mod win {
             clock_end = x + w + cl::GAP;
         }
         if g.mascot {
-            draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, alpha);
+            match vm.mood_w {
+                Some(w) => draw_mascot_moods(comp, right - 8.0, cy, vm.anim_time_secs, alpha, &w),
+                None => draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, alpha),
+            }
         } else if g.show_clock {
             put(comp, vm.date_text, TextStyle::Compact, (clock_end, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
         }
@@ -503,6 +508,66 @@ mod win {
                 (cx + dx - 1.3, y - 0.5 - eye_ry, cx + dx + 1.3, y - 0.5 + eye_ry),
                 1.3,
                 colors::OBSIDIAN_SOLID.fade(alpha),
+            );
+        }
+    }
+
+    /// Mascot with per-mood expressions crossfaded by `w` (indexed like `Mood::ALL`).
+    fn draw_mascot_moods(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, alpha: f32, w: &[f32; 6]) {
+        let calm = comp.reduced_motion.get();
+        let (w_idle, w_sleepy, w_focus, w_happy, w_thirsty, w_music) = (w[0], w[1], w[2], w[3], w[4], w[5]);
+        let mut y = cy + (t * 2.4).sin() * 0.9;
+        if !calm {
+            y -= w_happy * (t * 9.0).sin().abs() * 2.4;
+            y += w_music * (t * 6.0).sin() * 1.2;
+        }
+        comp.fill_squircle((cx - 8.0, y - 6.5, cx + 8.0, y + 6.5), 6.0, colors::BLUE.fade(0.95 * alpha));
+        let ink = colors::OBSIDIAN_SOLID;
+        let eye = |ry: f32, rx: f32, dy: f32, a: f32, dx: f32| {
+            if a > 0.01 {
+                comp.fill_squircle(
+                    (cx + dx - rx, y + dy - ry, cx + dx + rx, y + dy + ry),
+                    rx.min(ry),
+                    ink.fade(alpha * a),
+                );
+            }
+        };
+        let line = |pts: &[(f32, f32)], a: f32| {
+            if a > 0.01 {
+                comp.stroke_polyline(pts, 1.1, ink.fade(alpha * a), false);
+            }
+        };
+        let open = w_idle + w_music;
+        let blink = if t % 4.5 > 4.35 { 0.45 } else { 1.5 };
+        for dx in [-2.8_f32, 2.8] {
+            let out = dx.signum(); // outer side of this eye
+            eye(blink, 1.3, -0.5, open, dx); // idle / music
+            eye(0.7, 1.5, -0.5, w_focus, dx); // narrowed
+            eye(1.0, 1.3, 0.2, w_thirsty, dx); // droopy
+            line(&[(cx + dx - 1.6, y - 0.4), (cx + dx + 1.6, y - 0.4)], w_sleepy); // closed
+            line(&[(cx + dx - 1.6, y + 0.2), (cx + dx, y - 1.5), (cx + dx + 1.6, y + 0.2)], w_happy); // ^
+            // Droopy brow: outer end lower.
+            line(&[(cx + dx - out * 0.2, y - 2.6), (cx + dx + out * 2.0, y - 1.6)], w_thirsty * 0.8);
+        }
+        // Sleepy: "z" drifts up-right and fades.
+        if w_sleepy > 0.01 {
+            let p = if calm { 0.4 } else { (t * 0.5) % 1.0 };
+            let a = w_sleepy * (p * std::f32::consts::PI).sin();
+            let (zx, zy, s) = (cx + 3.0 + p * 3.0, y - 7.0 - p * 4.0, 1.4 + p * 0.8);
+            comp.stroke_polyline(
+                &[(zx - s, zy - s), (zx + s, zy - s), (zx - s, zy + s), (zx + s, zy + s)],
+                0.9,
+                colors::TEXT_PRIMARY.fade(alpha * a),
+                false,
+            );
+        }
+        // Thirsty: tiny water drop.
+        if w_thirsty > 0.01 {
+            let (dx, dy) = (cx + 7.5, y - 6.0 + if calm { 0.0 } else { (t * 3.0).sin() * 0.6 });
+            comp.fill_polygon(
+                &[(dx, dy - 3.0), (dx + 1.7, dy), (dx + 1.5, dy + 1.4), (dx, dy + 2.0), (dx - 1.5, dy + 1.4), (dx - 1.7, dy)],
+                colors::CYAN.fade(alpha * w_thirsty),
+                1.0,
             );
         }
     }

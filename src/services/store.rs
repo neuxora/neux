@@ -133,6 +133,8 @@ pub struct AppearanceSettings {
     pub idle_progress_strip: bool,
     /// Subtle 1 px context-aware rim glow around the island squircle.
     pub context_rim_glow: bool,
+    /// Mascot reacts with moods (sleepy, focus, happy, thirsty, music).
+    pub mascot_moods: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -151,6 +153,7 @@ impl Default for AppearanceSettings {
             reduced_motion: false,
             idle_progress_strip: true,
             context_rim_glow: true,
+            mascot_moods: true,
         }
     }
 }

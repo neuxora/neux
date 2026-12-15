@@ -266,6 +266,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Page icons", "/appearance/pageIcons"),
             toggle("Idle micro-progress strip", "/appearance/idleProgressStrip"),
             toggle("Context rim glow", "/appearance/contextRimGlow"),
+            toggle("Mascot moods", "/appearance/mascotMoods"),
             row("Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
             toggle("Motion blur", "/appearance/motionBlur"),
             toggle("Reduce motion", "/appearance/reducedMotion"),

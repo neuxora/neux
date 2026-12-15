@@ -7,6 +7,7 @@ pub mod gemini;
 pub mod ical;
 pub mod lrclib;
 pub mod math;
+pub mod mood;
 pub mod notes;
 pub mod prayer_calc;
 pub mod prayer_runtime;
