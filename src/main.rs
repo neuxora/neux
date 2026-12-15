@@ -206,6 +206,8 @@ mod win_app {
         lyric_key: String,
         /// (track title, anim time it started) so the title marquee restarts per track.
         marquee_key: (String, f32),
+        /// First visible item of the current page's list (wheel scroll).
+        list_scroll: usize,
         // ---- D5 ----
         /// Pointer is currently resting over the page indicator row.
         indicator_hot: bool,
@@ -558,8 +560,10 @@ mod win_app {
             let h = &self.expanded_hits;
             if h.tab_shelf.contains(lx, ly) && self.on_shelf_page() {
                 self.shelf_tab = 0;
+                self.list_scroll = 0;
             } else if h.tab_clipboard.contains(lx, ly) && self.settings.shelf.clipboard_enabled && self.on_shelf_page() {
                 self.shelf_tab = 1;
+                self.list_scroll = 0;
             } else if h.clear_btn.contains(lx, ly) && self.on_shelf_page() {
                 if self.effective_shelf_tab() == 1 {
                     let _ = self.clipboard.clear(&self.bus, true);
@@ -1180,6 +1184,7 @@ mod win_app {
             if idx == self.active_page_idx {
                 return;
             }
+            self.list_scroll = 0;
             if self.overlay_state.is_expanded() && dir != 0 {
                 self.page_out = Some((self.active_page_idx, dir));
                 self.motion.snap("page", 0.0);
@@ -1601,6 +1606,7 @@ mod win_app {
                     lyric_t,
                     time_secs: anim_secs,
                     marquee_secs,
+                    list_scroll: self.list_scroll,
                     outgoing,
                     dot_stretch: &dot_stretch,
                     indicator_hover,
@@ -2291,6 +2297,7 @@ mod win_app {
                 press_logical: None,
                 lyric_key: String::new(),
                 marquee_key: (String::new(), 0.0),
+                list_scroll: 0,
                 indicator_hot: false,
                 dock_open: false,
                 last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
@@ -2648,8 +2655,16 @@ mod win_app {
                     // ponytail: one page per wheel message; add delta accumulation if trackpads over-scroll.
                     let delta = (wparam.0 >> 16) as u16 as i16;
                     if delta != 0 {
-                        app.end_input(true);
-                        app.step_page(if delta < 0 { 1 } else { -1 });
+                        // Over a list that overflows: scroll it (never jump pages from inside a list).
+                        let over_list = app.expanded_hits.scroll_area.filter(|(r, max)| {
+                            *max > 0 && app.hover_logical.is_some_and(|(x, y)| r.contains(x, y))
+                        });
+                        if let Some((_, max)) = over_list {
+                            app.list_scroll = crate::render::pages::common::scroll_step(app.list_scroll, max, delta < 0);
+                        } else {
+                            app.end_input(true);
+                            app.step_page(if delta < 0 { 1 } else { -1 });
+                        }
                         app.render_frame();
                     }
                     handled = true;

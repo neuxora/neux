@@ -11,7 +11,7 @@ use crate::render::icons::{self, Icon};
 use crate::render::motion::MotionPreset;
 use crate::render::pages::common::{
     checkbox, draw_text_field, fill_circle, icon_button, is_hot, mix, put_text, put_text_tnum,
-    row_hover, separator, Ui,
+    row_hover, scroll_window, separator, Ui,
 };
 use crate::render::pages::{CalView, PageAction};
 use crate::render::tokens::{colors, expanded_layout as el, header_layout as hl, page_layout as pl, todo_layout as tl, Rgba, TextStyle};
@@ -260,7 +260,9 @@ unsafe fn draw_tasks_card(
     let row_h = 24.0;
     let max_rows = (((list_bottom - top) / row_h).floor().max(1.0) as usize).min(4);
     let shown = order.len().min(max_rows);
-    for (row, &ti) in order.iter().take(shown).enumerate() {
+    let (start, max) = scroll_window(vm.list_scroll, order.len(), shown);
+    hits.scroll_area = Some((HitRect::new(l - 4.0, top, r + 4.0, top + shown as f32 * row_h), max));
+    for (row, &ti) in order.iter().skip(start).take(shown).enumerate() {
         let t = &tasks[ti];
         let y = top + row as f32 * row_h;
         let rect = HitRect::new(l - 4.0, y, r + 4.0, y + row_h);

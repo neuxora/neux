@@ -38,6 +38,18 @@ pub fn is_hot(p: Option<(f32, f32)>, r: HitRect) -> bool {
     p.is_some_and(|(x, y)| r.contains(x, y))
 }
 
+/// Window of a list of `total` items showing `visible` at once: `(first index, max scroll)`.
+/// `scroll` is clamped, so a stale offset after items were removed stays valid.
+pub fn scroll_window(scroll: usize, total: usize, visible: usize) -> (usize, usize) {
+    let max = total.saturating_sub(visible);
+    (scroll.min(max), max)
+}
+
+/// Next scroll offset after one wheel notch (`down` = towards later items), clamped to `0..=max`.
+pub fn scroll_step(scroll: usize, max: usize, down: bool) -> usize {
+    if down { (scroll + 1).min(max) } else { scroll.min(max).saturating_sub(1) }
+}
+
 /// Type-ramp text inside `r` (vertically centered, ellipsis-trimmed) with `alpha` applied.
 pub fn put_text(
     comp: &NativeCompositor,
@@ -395,6 +407,17 @@ pub fn d2d_rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_scroll_window_clamps() {
+        assert_eq!(scroll_window(0, 10, 4), (0, 6));
+        assert_eq!(scroll_window(9, 10, 4), (6, 6));
+        assert_eq!(scroll_window(3, 3, 4), (0, 0));
+        assert_eq!(scroll_step(0, 6, true), 1);
+        assert_eq!(scroll_step(6, 6, true), 6);
+        assert_eq!(scroll_step(0, 6, false), 0);
+        assert_eq!(scroll_step(9, 6, false), 5);
+    }
 
     #[test]
     fn marquee_pauses_scrolls_and_returns() {

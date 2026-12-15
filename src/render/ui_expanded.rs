@@ -66,6 +66,8 @@ pub struct ExpandedHitTargets {
     // ---- D3 ----
     /// The page drew something that moves on its own (marquee, equalizer): keep the frame loop on.
     pub keep_animating: bool,
+    /// List on the current page that overflows: (area, max scroll). Wheel over it scrolls the list.
+    pub scroll_area: Option<(HitRect, usize)>,
 }
 
 /// Snapshot of state needed to render the expanded notch.
@@ -120,6 +122,8 @@ pub struct ExpandedViewModel<'a> {
     pub time_secs: f32,
     /// Seconds since the current track's title appeared (marquee phase restarts per track).
     pub marquee_secs: f32,
+    /// First visible row/card of the current page's list (wheel scroll, reset on page change).
+    pub list_scroll: usize,
     // ---- D6 ----
     /// Live battery status for the top status bar ring.
     pub battery: &'a crate::platform::system_hud::BatteryStatus,
@@ -658,8 +662,9 @@ fn draw_page_body(
             pages::water::draw(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if let (true, Some(v)) = (active_id == "today", views.0.as_ref()) {
             hits.today = crate::render::pages::today::draw(
-                comp, pill, v, &pages::common::Ui::from_vm(vm), alpha, content_top, content_bottom,
+                comp, pill, v, &pages::common::Ui::from_vm(vm), vm.list_scroll, alpha, content_top, content_bottom,
             );
+            hits.scroll_area = hits.today.scroll_area;
         } else if let (true, Some(v)) = (active_id == "widgets", views.1.as_ref()) {
             hits.widgets = crate::render::pages::widgets::draw(
                 comp, pill, v, &pages::common::Ui::from_vm(vm), alpha, content_top, content_bottom,
@@ -1098,7 +1103,7 @@ unsafe fn draw_shelf_page(
     use crate::render::compositor::Align;
     use crate::render::icons::{self, Icon};
     use crate::render::pages::common::{
-        empty_state, icon_button, mix, put_text, row_hover, segmented, separator, Ui,
+        empty_state, icon_button, mix, put_text, row_hover, scroll_window, segmented, separator, Ui,
     };
     use crate::render::motion::MotionPreset;
     use crate::render::tokens::{colors, expanded_layout as el, TextStyle};
@@ -1181,11 +1186,15 @@ unsafe fn draw_shelf_page(
                 alpha,
             );
         } else {
-            let shown = visible_cards(right - left, el::TILE_W, el::TILE_GAP).min(vm.shelf_items.len());
-            for (i, item) in vm.shelf_items.iter().take(shown).enumerate() {
-                let r = card_rect(i, left, body_top, el::TILE_W, el::TILE_H, el::TILE_GAP);
+            let n = vm.shelf_items.len();
+            let shown = visible_cards(right - left, el::TILE_W, el::TILE_GAP).min(n);
+            let (start, max) = scroll_window(vm.list_scroll, n, shown);
+            hits.scroll_area = Some((HitRect::new(left, body_top, right, body_top + el::TILE_H), max));
+            for (i, item) in vm.shelf_items.iter().enumerate().skip(start).take(shown) {
+                let slot = i - start;
+                let r = card_rect(slot, left, body_top, el::TILE_W, el::TILE_H, el::TILE_GAP);
                 hits.shelf_cards.push((i, r));
-                let h = ui.hover_t(&format!("shelf.tile{i}"), r);
+                let h = ui.hover_t(&format!("shelf.tile{slot}"), r);
                 comp.fill_squircle(
                     (r.left, r.top, r.right, r.bottom),
                     el::TILE_RADIUS,
@@ -1242,13 +1251,14 @@ unsafe fn draw_shelf_page(
                 if hot(r) {
                     let x = HitRect::new(r.right - 24.0, r.top + 6.0, r.right - 6.0, r.top + 24.0);
                     hits.shelf_remove.push((i, x));
-                    icon_button(comp, &ui, &format!("shelf.rm{i}"), x, Icon::Close, 10.0, alpha);
+                    icon_button(comp, &ui, &format!("shelf.rm{slot}"), x, Icon::Close, 10.0, alpha);
                 }
             }
-            if vm.shelf_items.len() > shown {
+            let after = n - start - shown;
+            if after > 0 {
                 put_text(
                     comp,
-                    &format!("+{} more", vm.shelf_items.len() - shown),
+                    &format!("+{after} more"),
                     TextStyle::Caption,
                     HitRect::new(right - 110.0, body_top + el::TILE_H * 0.5 - 8.0, right, body_top + el::TILE_H * 0.5 + 8.0),
                     colors::TEXT_TERTIARY,
@@ -1269,12 +1279,16 @@ unsafe fn draw_shelf_page(
         );
     } else {
         let rows = (((body.bottom - body.top) / el::ROW_H).floor() as usize).clamp(1, el::CLIP_ROWS);
-        let shown = rows.min(vm.clip_items.len());
-        for (i, item) in vm.clip_items.iter().take(shown).enumerate() {
-            let top = body_top + i as f32 * el::ROW_H;
+        let n = vm.clip_items.len();
+        let shown = rows.min(n);
+        let (start, max) = scroll_window(vm.list_scroll, n, shown);
+        hits.scroll_area = Some((HitRect::new(left, body_top, right, body_top + shown as f32 * el::ROW_H), max));
+        for (i, item) in vm.clip_items.iter().enumerate().skip(start).take(shown) {
+            let slot = i - start;
+            let top = body_top + slot as f32 * el::ROW_H;
             let r = HitRect::new(left, top, right, top + el::ROW_H);
             hits.clip_rows.push((i, r));
-            let h = row_hover(comp, &ui, &format!("clip.row{i}"), r, alpha);
+            let h = row_hover(comp, &ui, &format!("clip.row{slot}"), r, alpha);
             let cy = top + el::ROW_H * 0.5;
             icons::draw(comp, Icon::Document, (left + 17.0, cy), el::LIST_ICON, colors::TEXT_SECONDARY, alpha);
             let pin = HitRect::new(right - 32.0, top + 4.0, right - 4.0, top + el::ROW_H - 4.0);
@@ -1291,7 +1305,7 @@ unsafe fn draw_shelf_page(
             let pin_a = if item.pinned { 1.0 } else { 0.55 * h };
             let pin_col = if item.pinned { colors::ORANGE } else { colors::TEXT_SECONDARY };
             icons::draw(comp, Icon::Pin, ((pin.left + pin.right) * 0.5, cy), el::LIST_ICON, pin_col, alpha * pin_a);
-            if i + 1 < shown {
+            if slot + 1 < shown {
                 separator(comp, left + 34.0, right - 6.0, top + el::ROW_H - 0.5, alpha);
             }
         }

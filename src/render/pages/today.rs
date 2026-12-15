@@ -21,6 +21,8 @@ pub struct TodayView {
 #[derive(Debug, Clone, Default)]
 pub struct TodayHits {
     pub clear: HitRect,
+    /// Notifications list: (area, max scroll).
+    pub scroll_area: Option<(HitRect, usize)>,
 }
 
 pub fn build_view(
@@ -152,6 +154,7 @@ pub fn draw(
     pill: &crate::render::compositor::PillRect,
     view: &TodayView,
     ui: &crate::render::pages::common::Ui<'_>,
+    scroll: usize,
     alpha: f32,
     content_top: f32,
     content_bottom: f32,
@@ -237,7 +240,9 @@ pub fn draw(
         let row_h = 24.0;
         let rows = (((content_bottom - 4.0 - body_top) / row_h).floor().max(1.0) as usize).min(3);
         let shown = view.notifications.len().min(rows);
-        for (i, n) in view.notifications.iter().take(shown).enumerate() {
+        let (start, max) = crate::render::pages::common::scroll_window(scroll, view.notifications.len(), shown);
+        hits.scroll_area = Some((HitRect::new(left, body_top, l_right, body_top + shown as f32 * row_h), max));
+        for (i, n) in view.notifications.iter().skip(start).take(shown).enumerate() {
             let y = body_top + i as f32 * row_h;
             let r = HitRect::new(left, y, l_right, y + row_h);
             list_row_bg(comp, r, ui.hover_t(&format!("today.row{i}"), r), i + 1 < shown, alpha);

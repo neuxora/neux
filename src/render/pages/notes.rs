@@ -8,7 +8,7 @@ use crate::render::compositor::{squircle_path, Align, LayerFx, NativeCompositor,
 use crate::render::icons::{self, Icon};
 use crate::render::motion::MotionPreset;
 use crate::render::pages::common::{
-    draw_text_field, icon_button, is_hot, mix, put_text, row_hover, separator, Ui,
+    draw_text_field, icon_button, is_hot, mix, put_text, row_hover, scroll_window, separator, Ui,
 };
 use crate::render::pages::PageAction;
 use crate::render::text_input::TextBuffer;
@@ -221,14 +221,17 @@ pub unsafe fn draw(
     let row_h = 24.0;
     let max_rows = (((ib - it) / row_h).floor().max(1.0) as usize).min(4);
     let shown = view.items.len().min(max_rows);
-    for (i, item) in view.items.iter().take(shown).enumerate() {
-        let y = it + i as f32 * row_h;
+    let (start, max) = scroll_window(vm.list_scroll, view.items.len(), shown);
+    hits.scroll_area = Some((HitRect::new(il, it, ir, it + shown as f32 * row_h), max));
+    for (i, item) in view.items.iter().enumerate().skip(start).take(shown) {
+        let slot = i - start;
+        let y = it + slot as f32 * row_h;
         let row_r = HitRect::new(il, y, ir, y + row_h);
         let selected = i == sel_idx;
         if selected {
             comp.fill_squircle((row_r.left, row_r.top, row_r.right, row_r.bottom), 8.0, TEAL.with_alpha(0.14 * alpha));
         }
-        let h_amt = row_hover(comp, &ui, &format!("notes.row{i}"), row_r, alpha);
+        let h_amt = row_hover(comp, &ui, &format!("notes.row{slot}"), row_r, alpha);
         let del_r = HitRect::new(ir - 20.0, y + 2.0, ir, y + row_h - 2.0);
         let sel_r = HitRect::new(il, y, del_r.left - 2.0, y + row_h);
         hits.page_actions.push((PageAction::NoteSelect(i), sel_r));
@@ -247,11 +250,11 @@ pub unsafe fn draw(
 
         let del_alpha = if selected { 0.85 } else { h_amt };
         if del_alpha > 0.15 {
-            icon_button(comp, &ui, &format!("notes.del{i}"), del_r, Icon::Close, 10.0, alpha * del_alpha);
+            icon_button(comp, &ui, &format!("notes.del{slot}"), del_r, Icon::Close, 10.0, alpha * del_alpha);
             hits.page_actions.push((PageAction::NoteDelete(i), del_r));
         }
 
-        if i + 1 < shown {
+        if slot + 1 < shown {
             separator(comp, il + 16.0, ir - 4.0, y + row_h - 0.5, alpha);
         }
     }
