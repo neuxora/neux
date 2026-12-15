@@ -4,3 +4,4 @@
 pub mod ask;
 pub mod clip_pill;
 pub mod ocr_toast;
+pub mod shot_pill;

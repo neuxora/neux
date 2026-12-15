@@ -931,6 +931,33 @@ mod win_impl {
             }
         }
 
+        /// Upload opaque BGRA pixels (G2 screenshot thumbnail) as a D2D bitmap.
+        pub fn bitmap_from_bgra(&self, w: u32, h: u32, px: &[u8]) -> Option<ID2D1Bitmap> {
+            if w == 0 || h == 0 || px.len() < (w as usize) * (h as usize) * 4 {
+                return None;
+            }
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED, // alpha is always 255
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                ..Default::default()
+            };
+            unsafe {
+                self.d2d_ctx
+                    .CreateBitmap(
+                        windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: w, height: h },
+                        Some(px.as_ptr() as *const _),
+                        w * 4,
+                        &props,
+                    )
+                    .ok()
+                    .map(Into::into)
+            }
+        }
+
         /// Laid-out width of `text` in logical px (used to place the text-field caret).
         pub fn text_width(&self, text: &str, fmt: &IDWriteTextFormat) -> f32 {
             let wide: Vec<u16> = text.encode_utf16().collect();

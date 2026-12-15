@@ -210,6 +210,15 @@ impl ShelfStore {
         Ok(item)
     }
 
+    /// G2: encode a BGRA screenshot as PNG into the shelf dir and add it as a shelf item.
+    pub fn add_png(&self, bus: &EventBus, bgra: &[u8], w: u32, h: u32) -> Result<(), String> {
+        let _ = fs::create_dir_all(&self.shelf_dir);
+        let name = format!("Screenshot-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        let path = self.shelf_dir.join(name);
+        encode_png(&path, bgra, w, h)?;
+        self.add_files(bus, vec![path.to_string_lossy().to_string()]).map(|_| ())
+    }
+
     pub fn remove(&self, bus: &EventBus, id: &str) -> Result<Vec<ShelfItem>, String> {
         let mut guard = self
             .items
@@ -323,6 +332,56 @@ impl ShelfStore {
         perform_ole_hdrop_drag(paths).map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+/// WIC PNG encode of a BGRA bitmap (call off the UI thread; initializes COM for the caller).
+#[cfg(windows)]
+fn encode_png(path: &Path, bgra: &[u8], w: u32, h: u32) -> Result<(), String> {
+    use windows::core::{Interface, PCWSTR};
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
+        IWICImagingFactory, WICBitmapEncoderNoCache,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, IStream, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+
+    if bgra.len() < (w as usize) * (h as usize) * 4 {
+        return Err("bitmap buffer too small".to_string());
+    }
+    let e = |what: &str| {
+        let what = what.to_string();
+        move |err: windows::core::Error| format!("PNG {what}: {err}")
+    };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(e("factory"))?;
+        let stream = wic.CreateStream().map_err(e("stream"))?;
+        let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        stream
+            .InitializeFromFilename(PCWSTR(wide.as_ptr()), 0x4000_0000) // GENERIC_WRITE
+            .map_err(e("open"))?;
+        let istream: IStream = stream.cast().map_err(e("cast"))?;
+        let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null()).map_err(e("encoder"))?;
+        encoder.Initialize(&istream, WICBitmapEncoderNoCache).map_err(e("init"))?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut()).map_err(e("frame"))?;
+        let frame = frame.ok_or("PNG frame missing")?;
+        frame.Initialize(None).map_err(e("frame init"))?;
+        frame.SetSize(w, h).map_err(e("size"))?;
+        let mut fmt = GUID_WICPixelFormat32bppBGRA;
+        frame.SetPixelFormat(&mut fmt).map_err(e("format"))?;
+        frame.WritePixels(h, w * 4, &bgra[..(w as usize) * (h as usize) * 4]).map_err(e("pixels"))?;
+        frame.Commit().map_err(e("frame commit"))?;
+        encoder.Commit().map_err(e("commit"))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn encode_png(_path: &Path, _bgra: &[u8], _w: u32, _h: u32) -> Result<(), String> {
+    Err("PNG encode is Windows-only".to_string())
 }
 
 /// Inbound drop contents: file paths (CF_HDROP) or text / URL (CF_UNICODETEXT).

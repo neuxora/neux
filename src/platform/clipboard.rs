@@ -316,6 +316,17 @@ fn run_clipboard_listener_loop(
                         &app_handle,
                         text,
                     );
+                } else if windows::Win32::System::DataExchange::IsClipboardFormatAvailable(
+                    windows::Win32::System::Ole::CF_DIB.0 as u32,
+                )
+                .is_ok()
+                {
+                    // G2: bitmap without text (Win+Shift+S / PrintScreen). The UI thread reads it.
+                    if let Ok(g) = app_handle.lock() {
+                        if let Some(b) = g.as_ref() {
+                            b.emit(AppEvent::ClipboardImage);
+                        }
+                    }
                 }
             }
 
