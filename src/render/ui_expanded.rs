@@ -211,6 +211,34 @@ pub fn fmt_time(ms: u64) -> String {
     }
 }
 
+/// Signature iOS accent color for each page in the Liquid Glass Floating Dock.
+pub fn page_accent(page_id: &str) -> crate::render::tokens::Rgba {
+    use crate::render::tokens::colors;
+    match page_id {
+        "music" => colors::PINK,
+        "shortcuts" => crate::render::tokens::Rgba::hex(0x5E5CE6, 1.0),
+        "shelf" => colors::BLUE,
+        "notes" => colors::YELLOW,
+        "pomodoro" => colors::ORANGE,
+        "todo" => colors::RED,
+        "water" => colors::CYAN,
+        "today" => colors::GREEN,
+        "widgets" => crate::render::tokens::Rgba::hex(0x40C8E0, 1.0),
+        "prayer" => colors::PURPLE,
+        _ => colors::BLUE,
+    }
+}
+
+/// macOS Dock-style Gaussian magnification (`scale`, `lift_px`) for an icon at distance `dist_slots`
+/// from the pointer along the dock axis.
+pub fn dock_magnification(dist_slots: f32, reduced_motion: bool) -> (f32, f32) {
+    if reduced_motion || !dist_slots.is_finite() {
+        return (1.0, 0.0);
+    }
+    let w = (-dist_slots * dist_slots * 0.95).exp();
+    (1.0 + 0.28 * w, -2.5 * w)
+}
+
 /// Human-friendly label for each of the 10 reorderable pages.
 pub fn page_display_name(page_id: &str) -> &'static str {
     match page_id {
@@ -570,9 +598,11 @@ fn draw_page_indicator(
         }
     }
 
-    // ---- Hover-hold FILL capsule dock with 14 px icons + hover caption above
+    // ---- iOS 26 Liquid Glass Floating Dock (macOS magnification + sliding luminous lens)
     if dock_t > 0.01 {
-        let dock_w = n as f32 * il::DOCK_SLOT + 2.0 * il::DOCK_PAD;
+        let max_dock_w = (pill.width - 24.0).max(160.0);
+        let slot_w = il::DOCK_SLOT.min(((max_dock_w - 2.0 * il::DOCK_PAD) / n as f32).max(24.0));
+        let dock_w = n as f32 * slot_w + 2.0 * il::DOCK_PAD;
         let cur_w = if reduced { dock_w } else { rest_total + (dock_w - rest_total) * dock_t };
         let cur_h = if reduced {
             il::DOCK_H
@@ -583,47 +613,92 @@ fn draw_page_indicator(
         let dr = pill_cx + cur_w * 0.5;
         let dt = cy - cur_h * 0.5;
         let db = cy + cur_h * 0.5;
+        let rad = cur_h * 0.5;
 
-        comp.fill_squircle((dl, dt, dr, db), cur_h * 0.5, colors::ISLAND_BG.fade(0.92 * dock_t));
-        comp.fill_squircle((dl, dt, dr, db), cur_h * 0.5, colors::FILL.fade(dock_t));
-        // Floating glass capsule specular rim (Apple HIG Liquid Glass control).
+        // Soft translucent Liquid Glass capsule body + luminous top milk + delicate specular rim.
+        comp.fill_squircle(
+            (dl, dt, dr, db),
+            rad,
+            crate::render::tokens::Rgba::hex(0x12151E, 0.76 * dock_t),
+        );
+        comp.fill_squircle(
+            (dl, dt, dr, db),
+            rad,
+            colors::GLASS_SPECULAR.with_alpha(0.065 * dock_t),
+        );
         comp.stroke_squircle(
             (dl, dt, dr, db),
-            cur_h * 0.5,
+            rad,
             1.0,
-            colors::GLASS_SPECULAR.with_alpha(0.18 * dock_t),
+            colors::GLASS_SPECULAR.with_alpha(0.22 * dock_t),
         );
 
-        let slots_left = pill_cx - (n as f32 * il::DOCK_SLOT) * 0.5;
+        let slots_left = pill_cx - (n as f32 * slot_w) * 0.5;
+
+        // Sliding luminous Liquid Glass active lens (accent-tinted per active page).
+        let active_idx = vm.active_page_idx.min(n - 1);
+        let active_target_cx = slots_left + (active_idx as f32 + 0.5) * slot_w;
+        let lens_cx = if reduced {
+            active_target_cx
+        } else {
+            vm.fx
+                .borrow_mut()
+                .spring(
+                    "dock.lens_x",
+                    active_target_cx,
+                    crate::render::motion::MotionPreset::Content,
+                )
+                .clamp(dl + il::DOCK_PAD, dr - il::DOCK_PAD)
+        };
+        let active_accent = page_accent(vm.visible_pages[active_idx].as_str());
+        let lens_w = (slot_w - 2.0).max(22.0);
+        let lens_h = (cur_h - 6.0).max(4.0);
+        let lens_r = (
+            lens_cx - lens_w * 0.5,
+            cy - lens_h * 0.5,
+            lens_cx + lens_w * 0.5,
+            cy + lens_h * 0.5,
+        );
+        comp.fill_squircle(lens_r, lens_h * 0.5, active_accent.with_alpha(0.28 * dock_t));
+        comp.fill_squircle(lens_r, lens_h * 0.5, colors::GLASS_SPECULAR.with_alpha(0.10 * dock_t));
+        comp.stroke_squircle(lens_r, lens_h * 0.5, 1.0, active_accent.with_alpha(0.42 * dock_t));
+
+        let dock_hovered = vm.hover_logical.filter(|&(hx, hy)| {
+            hx >= dl - 8.0 && hx <= dr + 8.0 && hy >= dt - 8.0 && hy <= db + 8.0
+        });
+
         let mut hovered_idx: Option<usize> = None;
         for i in 0..n {
             let ic_t = vm.dock_icons.get(i).copied().unwrap_or(dock_t).clamp(0.0, 1.0);
-            let sl = slots_left + i as f32 * il::DOCK_SLOT;
-            let sr = sl + il::DOCK_SLOT;
-            let slot_hit = HitRect::new(sl, cy - il::DOCK_H * 0.5 - 2.0, sr, cy + il::DOCK_H * 0.5 + 2.0);
+            let sl = slots_left + i as f32 * slot_w;
+            let sr = sl + slot_w;
+            let scx = (sl + sr) * 0.5;
+            let slot_hit = HitRect::new(sl, cy - il::DOCK_H * 0.5 - 3.0, sr, cy + il::DOCK_H * 0.5 + 3.0);
             if dock_t > 0.35 {
                 hits.page_dots.push((i, slot_hit));
             }
-            let is_active = i == vm.active_page_idx;
+            let is_active = i == active_idx;
             let is_hov = vm.hover_logical.is_some_and(|(hx, hy)| slot_hit.contains(hx, hy));
             if is_hov && dock_t > 0.35 {
                 hovered_idx = Some(i);
             }
-            if is_hov && ic_t > 0.05 {
-                let hr = (cur_h - 4.0).max(2.0) * 0.5;
+            if is_hov && !is_active && ic_t > 0.05 {
+                let hr = (cur_h - 6.0).max(2.0) * 0.5;
                 comp.fill_squircle(
-                    (sl + 2.0, dt + 2.0, sr - 2.0, db - 2.0),
+                    (sl + 2.0, dt + 3.0, sr - 2.0, db - 3.0),
                     hr,
-                    colors::FILL_HOVER.fade(ic_t),
-                );
-                comp.stroke_squircle(
-                    (sl + 2.0, dt + 2.0, sr - 2.0, db - 2.0),
-                    hr,
-                    1.0,
-                    colors::GLASS_SPECULAR.with_alpha(0.16 * ic_t),
+                    colors::GLASS_SPECULAR.with_alpha(0.11 * ic_t),
                 );
             }
-            let scale = if reduced {
+            let (mag_s, lift_y) = match dock_hovered {
+                Some((hx, _)) if dock_t > 0.4 => {
+                    let dist = (hx - scx) / slot_w;
+                    let (ms, ly) = dock_magnification(dist, reduced);
+                    (1.0 + (ms - 1.0) * dock_t, ly * dock_t)
+                }
+                _ => (1.0, 0.0),
+            };
+            let intro_s = if reduced {
                 1.0
             } else {
                 il::DOCK_ICON_FROM + (1.0 - il::DOCK_ICON_FROM) * ic_t
@@ -631,14 +706,23 @@ fn draw_page_indicator(
             let target_alpha = if is_active {
                 1.0
             } else if is_hov {
-                0.90
+                0.96
             } else {
                 il::DOCK_INACTIVE_ALPHA
             };
             let ic = page_icon(vm.visible_pages[i].as_str());
+            let ic_col = if is_active {
+                colors::TEXT_PRIMARY
+            } else if is_hov {
+                page_accent(vm.visible_pages[i].as_str())
+            } else {
+                colors::TEXT_PRIMARY
+            };
             let (eff, eff_t) = if is_hov {
                 match ic {
                     Icon::Settings | Icon::Sun => (SymbolEffect::Rotate, 0.25),
+                    Icon::Bell | Icon::Timer => (SymbolEffect::Wiggle, 0.14),
+                    Icon::MusicNote => (SymbolEffect::VariableWave, vm.marquee_secs),
                     _ => (SymbolEffect::Bounce, 0.125),
                 }
             } else if ic_t < 0.98 {
@@ -649,9 +733,9 @@ fn draw_page_indicator(
             icons::draw_animated(
                 comp,
                 ic,
-                ((sl + sr) * 0.5, cy),
-                icon_size::DOCK * scale,
-                colors::TEXT_PRIMARY,
+                (scx, cy + lift_y),
+                icon_size::DOCK * intro_s * mag_s,
+                ic_col,
                 target_alpha * ic_t,
                 eff,
                 eff_t,
@@ -659,22 +743,48 @@ fn draw_page_indicator(
             );
         }
 
+        // Clean unclipped Liquid Glass tooltip pill above the hovered icon.
         if let Some(hi) = hovered_idx {
-            let label = page_display_name(vm.visible_pages[hi].as_str());
+            let page_id = vm.visible_pages[hi].as_str();
+            let label = page_display_name(page_id);
+            let accent = page_accent(page_id);
             let tw = comp.measure_text(label, TextStyle::Caption, false);
-            let cap_w = (tw + 14.0).min((pill.width - 32.0).max(40.0));
-            let slot_cx = slots_left + (hi as f32 + 0.5) * il::DOCK_SLOT;
+            let cap_w = (tw + 26.0).min((pill.width - 32.0).max(52.0));
+            let slot_cx = slots_left + (hi as f32 + 0.5) * slot_w;
             let cl = (slot_cx - cap_w * 0.5).clamp(pill.left + 16.0, pill.right() - 16.0 - cap_w);
-            let cb = dt - 4.0;
+            let cb = dt - 6.0;
             let ct = cb - il::CAPTION_H;
-            comp.fill_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, colors::ISLAND_BG.fade(0.96 * dock_t));
-            comp.stroke_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, 1.0, colors::TEXT_PRIMARY.fade(0.14 * dock_t));
+            let cap_r = il::CAPTION_H * 0.5;
+            comp.fill_squircle(
+                (cl, ct, cl + cap_w, cb),
+                cap_r,
+                crate::render::tokens::Rgba::hex(0x161922, 0.92 * dock_t),
+            );
+            comp.fill_squircle(
+                (cl, ct, cl + cap_w, cb),
+                cap_r,
+                colors::GLASS_SPECULAR.with_alpha(0.06 * dock_t),
+            );
+            comp.stroke_squircle(
+                (cl, ct, cl + cap_w, cb),
+                cap_r,
+                1.0,
+                colors::GLASS_SPECULAR.with_alpha(0.18 * dock_t),
+            );
+            // Tiny accent dot on the left of the tooltip label.
+            let dot_cx = cl + 10.0;
+            let dot_cy = (ct + cb) * 0.5;
+            comp.fill_squircle(
+                (dot_cx - 2.5, dot_cy - 2.5, dot_cx + 2.5, dot_cy + 2.5),
+                2.5,
+                accent.fade(dock_t),
+            );
             comp.text(
                 label,
                 TextStyle::Caption,
-                rect(cl + 4.0, ct, cl + cap_w - 4.0, cb),
+                rect(cl + 16.0, ct, cl + cap_w - 8.0, cb),
                 colors::TEXT_PRIMARY.fade(dock_t),
-                Align::Center,
+                Align::Leading,
             );
         }
 

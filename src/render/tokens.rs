@@ -979,17 +979,17 @@ pub mod indicator_layout {
     pub const CAPSULE_W: f32 = 22.0;
     pub const CAPSULE_H: f32 = 14.0;
     /// Row center distance from the shell bottom.
-    pub const BOTTOM: f32 = 14.0;
-    /// Hover-hold dock.
-    pub const DOCK_H: f32 = 24.0;
-    pub const DOCK_SLOT: f32 = 26.0;
-    pub const DOCK_PAD: f32 = 8.0;
-    pub const DOCK_STAGGER_SECS: f32 = 0.02;
-    pub const DOCK_ICON_FROM: f32 = 0.6;
-    pub const DOCK_INACTIVE_ALPHA: f32 = 0.45;
-    /// Pointer rest time on the indicator before the dock opens.
-    pub const HOLD_MS: u32 = 350;
-    pub const CAPTION_H: f32 = 18.0;
+    pub const BOTTOM: f32 = 16.0;
+    /// Hover-hold iOS 26 Liquid Glass Floating Dock.
+    pub const DOCK_H: f32 = 28.0;
+    pub const DOCK_SLOT: f32 = 31.0;
+    pub const DOCK_PAD: f32 = 10.0;
+    pub const DOCK_STAGGER_SECS: f32 = 0.016;
+    pub const DOCK_ICON_FROM: f32 = 0.65;
+    pub const DOCK_INACTIVE_ALPHA: f32 = 0.52;
+    /// Pointer rest time on the indicator before the dock opens (snappy 120 ms).
+    pub const HOLD_MS: u32 = 120;
+    pub const CAPTION_H: f32 = 22.0;
 }
 
 #[cfg(test)]
