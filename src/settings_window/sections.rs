@@ -294,6 +294,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Clipboard history", "/shelf/clipboardEnabled"),
             slider("Max clipboard items", "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
             toggle("Keep history after restart", "/shelf/clipboardKeep"),
+            toggle("Smart clipboard suggestions", "/shelf/smartClipboard"),
         ],
         Section::Pomodoro => vec![
             slider("Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),

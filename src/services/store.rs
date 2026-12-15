@@ -227,6 +227,8 @@ pub struct ShelfSettings {
     pub clipboard_enabled: bool,
     pub clipboard_max: u32,
     pub clipboard_keep: bool,
+    /// Suggestion pill after copying an amount, expression, URL or time.
+    pub smart_clipboard: bool,
 }
 
 impl Default for ShelfSettings {
@@ -236,6 +238,7 @@ impl Default for ShelfSettings {
             clipboard_enabled: true,
             clipboard_max: 50,
             clipboard_keep: true,
+            smart_clipboard: true,
         }
     }
 }

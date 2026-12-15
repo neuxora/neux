@@ -71,7 +71,7 @@ fn parse_code(s: &str) -> Option<String> {
     (s.chars().count() == 3 && s.chars().all(char::is_alphabetic)).then(|| s.to_uppercase())
 }
 
-fn parse_amount_code(s: &str) -> Option<(f64, String)> {
+pub fn parse_amount_code(s: &str) -> Option<(f64, String)> {
     let s = s.trim();
     if let Some((sym, code)) = SYMBOLS.iter().find(|(sym, _)| s.starts_with(sym)) {
         if let Some(a) = parse_amount(&s[sym.len()..]) {

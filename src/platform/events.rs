@@ -93,6 +93,8 @@ pub enum AppEvent {
     Popup(PopupEventPayload),
     BatteryChanged(BatteryStatus),
     ClipboardUpdated(Vec<ClipboardItem>),
+    /// Smart clipboard currency lookup finished (`id` matches the pill that asked).
+    ClipConverted { id: u64, result: Result<String, String> },
     ShelfUpdated(Vec<ShelfItem>),
     NotificationsUpdated(Vec<NotificationItem>),
     OcrResult(SmartOcrResult),
