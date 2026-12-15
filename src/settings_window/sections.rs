@@ -1,0 +1,760 @@
+//! Settings sections: declarative row tables, layout, hit-testing and JSON patch construction.
+//!
+//! Every control addresses a field of `SettingsState` by its JSON-pointer path (camelCase), so
+//! reading and writing share one generic code path (`json_at` / `build_patch`).
+
+use serde_json::{Map, Value};
+
+use super::controls::{popup_option_at, popup_rect, seg_index_at, Rect};
+use crate::render::tokens::settings_layout as L;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Section {
+    General,
+    Pages,
+    Appearance,
+    Display,
+    Hud,
+    Music,
+    Shelf,
+    Pomodoro,
+    Todo,
+    Water,
+    Today,
+    Widgets,
+    Prayer,
+    AskXarr,
+    About,
+}
+
+pub const SECTIONS: [Section; 15] = [
+    Section::General,
+    Section::Pages,
+    Section::Appearance,
+    Section::Display,
+    Section::Hud,
+    Section::Music,
+    Section::Shelf,
+    Section::Pomodoro,
+    Section::Todo,
+    Section::Water,
+    Section::Today,
+    Section::Widgets,
+    Section::Prayer,
+    Section::AskXarr,
+    Section::About,
+];
+
+impl Section {
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Pages => "Pages",
+            Section::Appearance => "Appearance",
+            Section::Display => "Display",
+            Section::Hud => "HUD & Popups",
+            Section::Music => "Music & Lyrics",
+            Section::Shelf => "Shelf & Clipboard",
+            Section::Pomodoro => "Pomodoro",
+            Section::Todo => "To-do & Calendar",
+            Section::Water => "Water",
+            Section::Today => "Notifications",
+            Section::Widgets => "Widgets",
+            Section::Prayer => "Prayer",
+            Section::AskXarr => "Ask Xarr",
+            Section::About => "About",
+        }
+    }
+}
+
+pub type Opts = &'static [(&'static str, &'static str)];
+
+#[derive(Clone, Copy, Debug)]
+pub enum Action {
+    CheckUpdates,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Ctl {
+    Toggle(&'static str),
+    Slider {
+        path: &'static str,
+        min: f32,
+        max: f32,
+        step: f32,
+        suffix: &'static str,
+    },
+    Seg(&'static str, Opts),
+    Drop(&'static str, Opts),
+    Text(&'static str, &'static str),
+    /// Specific-monitor dropdown (options come from `enumerate_monitors`).
+    Monitor,
+    /// Drag-reorder + visibility list of the 8 pages.
+    Pages,
+    /// Masked Gemini API key (DPAPI only).
+    ApiKey,
+    /// Plain caption line (the row label is the text).
+    Info,
+    Version,
+    Button(&'static str, Action),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Row {
+    pub label: &'static str,
+    pub ctl: Ctl,
+}
+
+const fn row(label: &'static str, ctl: Ctl) -> Row {
+    Row { label, ctl }
+}
+
+const fn toggle(label: &'static str, path: &'static str) -> Row {
+    row(label, Ctl::Toggle(path))
+}
+
+const fn slider(label: &'static str, path: &'static str, min: f32, max: f32, step: f32, suffix: &'static str) -> Row {
+    row(label, Ctl::Slider { path, min, max, step, suffix })
+}
+
+pub const SIZE_OPTS: Opts = &[
+    ("Auto", "auto"),
+    ("Small (100%)", "100"),
+    ("Medium (115%)", "115"),
+    ("Large (130%)", "130"),
+    ("Extra large (150%)", "150"),
+];
+const RING_OPTS: Opts = &[("Battery", "battery"), ("Water", "water"), ("Tasks", "tasks"), ("None", "none")];
+const STYLE_OPTS: Opts = &[("Classic", "classic"), ("Floating", "floating")];
+const THEME_OPTS: Opts = &[
+    ("Obsidian", "obsidian"),
+    ("Frost", "frost"),
+    ("Midnight", "midnight"),
+    ("Custom", "custom"),
+];
+const OPEN_OPTS: Opts = &[("Hover", "false"), ("Click", "true")];
+const SPEED_OPTS: Opts = &[("Normal", "false"), ("Fast", "true")];
+pub const MODE_OPTS: Opts = &[
+    ("Main display", "primary"),
+    ("Follow cursor", "follow_cursor"),
+    ("Specific", "specific"),
+];
+const LEAD_OPTS: Opts = &[("Off", "0.0"), ("0.3 s", "0.3"), ("0.6 s", "0.6"), ("1 s", "1.0")];
+const SNOOZE_OPTS: Opts = &[("5 min", "5"), ("10 min", "10"), ("15 min", "15")];
+const WEEK_OPTS: Opts = &[("Sunday", "false"), ("Monday", "true")];
+const VIEW_OPTS: Opts = &[("Month", "false"), ("Week", "true")];
+const LOC_OPTS: Opts = &[("City", "city"), ("My location", "auto")];
+const WIDGET_OPTS: Opts = &[
+    ("This week", "this_week"),
+    ("Next prayer", "next_prayer"),
+    ("Water", "water"),
+    ("Focus today", "focus_today"),
+    ("World clock", "world_clock"),
+    ("Battery", "battery"),
+    ("Moon", "moon"),
+    ("Countdown", "countdown"),
+    ("Weather", "weather"),
+];
+const CITY_OPTS: Opts = &[
+    ("New York", "America/New_York"),
+    ("Los Angeles", "America/Los_Angeles"),
+    ("London", "Europe/London"),
+    ("Paris", "Europe/Paris"),
+    ("Dubai", "Asia/Dubai"),
+    ("Jakarta", "Asia/Jakarta"),
+    ("Tokyo", "Asia/Tokyo"),
+    ("Sydney", "Australia/Sydney"),
+];
+const EVENT_OPTS: Opts = &[
+    ("New Year", "new_year"),
+    ("Christmas", "christmas"),
+    ("Valentine's Day", "valentines"),
+    ("Halloween", "halloween"),
+];
+const METHOD_OPTS: Opts = &[
+    ("Kemenag (Indonesia)", "kemenag"),
+    ("JAKIM (Malaysia)", "jakim"),
+    ("MUIS (Singapore)", "muis"),
+    ("Umm al-Qura", "umm_al_qura"),
+    ("Gulf", "gulf"),
+    ("Dubai", "dubai"),
+    ("Egyptian", "egyptian"),
+    ("Diyanet (Turkey)", "diyanet"),
+    ("Karachi (Hanafi)", "karachi_hanafi"),
+    ("Karachi (Shafi'i)", "karachi_shafii"),
+];
+const MODEL_OPTS: Opts = &[
+    ("Gemini 2.5 Flash", "gemini-2.5-flash"),
+    ("Gemini 2.5 Pro", "gemini-2.5-pro"),
+    ("Gemini 2.0 Flash", "gemini-2.0-flash"),
+];
+const LANG_FROM_OPTS: Opts = &[
+    ("Auto-detect", "auto"),
+    ("English", "en"),
+    ("Indonesian", "id"),
+    ("Spanish", "es"),
+    ("French", "fr"),
+    ("German", "de"),
+    ("Japanese", "ja"),
+    ("Chinese", "zh"),
+];
+const LANG_TO_OPTS: Opts = &[
+    ("English", "en"),
+    ("Indonesian", "id"),
+    ("Spanish", "es"),
+    ("French", "fr"),
+    ("German", "de"),
+    ("Japanese", "ja"),
+    ("Chinese", "zh"),
+];
+const CHANNEL_OPTS: Opts = &[("Stable", "stable"), ("Beta", "beta")];
+
+pub fn rows(section: Section) -> Vec<Row> {
+    match section {
+        Section::General => vec![
+            toggle("Start with Windows", "/general/launchAtStartup"),
+            row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
+            toggle("Minimal notch", "/general/minimal"),
+            toggle("Xarr mascot", "/general/mascot"),
+            toggle("Date & time", "/general/showClock"),
+            row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
+            toggle("Reminder sounds", "/general/sound"),
+            toggle("Hide in full screen", "/general/hideFullscreen"),
+        ],
+        Section::Pages => vec![
+            row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
+            row("Pages", Ctl::Pages),
+        ],
+        Section::Appearance => vec![
+            row("Notch style", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
+            toggle("Glass", "/appearance/glass"),
+            slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
+            row("Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
+            row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
+            slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
+            row("Open the notch", Ctl::Seg("/appearance/openClick", OPEN_OPTS)),
+            toggle("Page icons", "/appearance/pageIcons"),
+            row("Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
+            toggle("Motion blur", "/appearance/motionBlur"),
+            toggle("Reduce motion", "/appearance/reducedMotion"),
+        ],
+        Section::Display => vec![
+            row("Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS)),
+            row("Monitor", Ctl::Monitor),
+        ],
+        Section::Hud => vec![
+            toggle("Volume", "/hud/volume"),
+            toggle("Brightness", "/hud/brightness"),
+            toggle("Caps Lock", "/hud/capsLock"),
+            toggle("Input language", "/hud/inputLanguage"),
+            toggle("Battery popup", "/hud/popupBattery"),
+            toggle("Wi-Fi popup", "/hud/popupWifi"),
+            toggle("Bluetooth popup", "/hud/popupBluetooth"),
+        ],
+        Section::Music => vec![
+            toggle("Show lyrics", "/music/showLyrics"),
+            row("Show lyrics earlier by", Ctl::Seg("/music/lyricsEarlier", LEAD_OPTS)),
+        ],
+        Section::Shelf => vec![
+            toggle("Clear shelf on startup", "/shelf/clearOnStartup"),
+            toggle("Clipboard history", "/shelf/clipboardEnabled"),
+            slider("Max clipboard items", "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
+            toggle("Keep history after restart", "/shelf/clipboardKeep"),
+        ],
+        Section::Pomodoro => vec![
+            slider("Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),
+            slider("Short break", "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
+            slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
+        ],
+        Section::Todo => vec![
+            toggle("Remind at start", "/todo/remindStart"),
+            toggle("Remind at end", "/todo/remindEnd"),
+            row("Snooze", Ctl::Seg("/todo/snoozeMin", SNOOZE_OPTS)),
+            toggle("Ordered tasks", "/todo/ordered"),
+            row("Week starts on", Ctl::Seg("/todo/weekMonday", WEEK_OPTS)),
+            row("Default calendar view", Ctl::Seg("/todo/calendarWeek", VIEW_OPTS)),
+            row("Calendar (.ics) link", Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
+        ],
+        Section::Water => vec![
+            toggle("Water reminders", "/water/enabled"),
+            slider("Daily goal", "/water/goalMl", 1000.0, 4000.0, 250.0, " ml"),
+            slider("Bottle size", "/water/bottleMl", 100.0, 1000.0, 50.0, " ml"),
+            slider("Active from", "/water/startHour", 0.0, 23.0, 1.0, " h"),
+            slider("Active until", "/water/endHour", 0.0, 23.0, 1.0, " h"),
+        ],
+        Section::Today => vec![
+            toggle("Show notifications", "/today/notifications"),
+            toggle("Show message preview", "/today/notificationPreview"),
+        ],
+        Section::Widgets => vec![
+            row("Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
+            row("Right widget", Ctl::Drop("/widgets/right", WIDGET_OPTS)),
+            row("World clock city 1", Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
+            row("World clock city 2", Ctl::Drop("/widgets/worldClockCities/1", CITY_OPTS)),
+            row("Countdown event", Ctl::Drop("/widgets/countdownEvent", EVENT_OPTS)),
+        ],
+        Section::Prayer => vec![
+            toggle("Prayer times", "/prayer/enabled"),
+            row("Location", Ctl::Seg("/prayer/locationMode", LOC_OPTS)),
+            row("City", Ctl::Text("/prayer/city", "Jakarta")),
+            row("Calculation method", Ctl::Drop("/prayer/method", METHOD_OPTS)),
+            toggle("Remind at prayer time", "/prayer/reminder"),
+            toggle("Remind 10 minutes early", "/prayer/earlyReminder"),
+            toggle("Reminder sound", "/prayer/sound"),
+            toggle("Pause media", "/prayer/pauseMedia"),
+            slider("Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
+            slider("Dzuhur adjustment", "/prayer/adjustments/dzuhur", -30.0, 30.0, 1.0, " min"),
+            slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
+            slider("Maghrib adjustment", "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
+            slider("Isya adjustment", "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
+        ],
+        Section::AskXarr => vec![
+            row("Gemini API key", Ctl::ApiKey),
+            row("Model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
+            row("Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
+            row("Translate to", Ctl::Drop("/askXarr/translateTo", LANG_TO_OPTS)),
+            row("Shortcut: Ctrl + Alt + Space opens Ask Xarr", Ctl::Info),
+            row("The key is encrypted with Windows DPAPI and never stored in settings.json.", Ctl::Info),
+        ],
+        Section::About => vec![
+            row("", Ctl::Version),
+            row("Pure native Rust notch overlay for Windows.", Ctl::Info),
+            toggle("Check for updates automatically", "/updates/autoCheck"),
+            row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
+            row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON access / patch construction
+// ---------------------------------------------------------------------------------------------
+
+pub fn json_at<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    root.pointer(path)
+}
+
+/// Does `current` correspond to option value string `opt`?
+pub fn opt_matches(current: &Value, opt: &str) -> bool {
+    match current {
+        Value::String(s) => s == opt,
+        Value::Bool(b) => (opt == "true") == *b,
+        Value::Number(n) => match (n.as_f64(), opt.parse::<f64>()) {
+            (Some(a), Ok(b)) => (a - b).abs() < 1e-6,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Number JSON value matching the integer/float kind of the existing field.
+pub fn number_like(existing: Option<&Value>, v: f64) -> Value {
+    let is_int = existing.map(|e| e.is_i64() || e.is_u64()).unwrap_or(false);
+    if is_int {
+        Value::from(v.round() as i64)
+    } else {
+        Value::from(((v * 1000.0).round()) / 1000.0)
+    }
+}
+
+/// Convert an option string into a JSON value of the same kind as `existing`.
+pub fn coerce(existing: Option<&Value>, s: &str) -> Value {
+    match existing {
+        Some(Value::Bool(_)) => Value::Bool(s == "true"),
+        Some(Value::Number(_)) => number_like(existing, s.parse::<f64>().unwrap_or(0.0)),
+        _ => Value::String(s.to_string()),
+    }
+}
+
+/// Build a `SettingsStore::update_patch` object that sets `path` to `new`.
+/// Array elements (e.g. `/widgets/worldClockCities/1`) send the whole updated array because
+/// the store's merge replaces arrays wholesale.
+pub fn build_patch(root: &Value, path: &str, new: Value) -> Value {
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let mut cur = root;
+    let mut cut = segs.len();
+    let mut leaf = new.clone();
+    for (i, seg) in segs.iter().enumerate() {
+        if let Value::Array(a) = cur {
+            if let Ok(idx) = seg.parse::<usize>() {
+                let mut arr = a.clone();
+                if idx < arr.len() {
+                    arr[idx] = new.clone();
+                } else {
+                    arr.push(new.clone());
+                }
+                leaf = Value::Array(arr);
+                cut = i;
+            }
+            break;
+        }
+        match cur.get(*seg) {
+            Some(next) => cur = next,
+            None => break,
+        }
+    }
+    for seg in segs[..cut].iter().rev() {
+        let mut m = Map::new();
+        m.insert((*seg).to_string(), leaf);
+        leaf = Value::Object(m);
+    }
+    leaf
+}
+
+pub fn pages_patch(order: &[String], hidden: &[String]) -> Value {
+    serde_json::json!({ "pages": { "order": order, "hidden": hidden } })
+}
+
+pub fn page_label(id: &str) -> &'static str {
+    match id {
+        "music" => "Music",
+        "shelf" => "Shelf & Clipboard",
+        "pomodoro" => "Pomodoro",
+        "todo" => "To-do & Calendar",
+        "water" => "Water",
+        "today" => "Today",
+        "widgets" => "Widgets",
+        "prayer" => "Prayer",
+        _ => "Page",
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Layout & hit-testing (content space: x in window logical px, y from the top of the content)
+// ---------------------------------------------------------------------------------------------
+
+pub const PAGE_COUNT: usize = 8;
+
+pub fn inner_left() -> f32 {
+    L::SIDEBAR_W + L::PAD
+}
+pub fn inner_right() -> f32 {
+    L::WIN_W - L::PAD
+}
+pub fn view_height() -> f32 {
+    L::WIN_H - L::TITLEBAR_H
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowLayout {
+    pub y: f32,
+    pub h: f32,
+}
+
+pub fn row_height(ctl: &Ctl) -> f32 {
+    match ctl {
+        Ctl::Pages => PAGE_COUNT as f32 * L::PAGE_ROW_H + 8.0,
+        Ctl::ApiKey => L::KEY_ROW_H,
+        Ctl::Info | Ctl::Version => L::INFO_ROW_H,
+        _ => L::ROW_H,
+    }
+}
+
+/// Stack rows below the section header; returns layouts and the total content height.
+pub fn layout_rows(rows: &[Row]) -> (Vec<RowLayout>, f32) {
+    let mut y = L::HEADER_H;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let h = row_height(&r.ctl);
+        out.push(RowLayout { y, h });
+        y += h;
+    }
+    (out, y + L::PAD)
+}
+
+/// Segment width per option so the control never exceeds `SEG_MAX_W`.
+fn seg_width(n: usize) -> f32 {
+    (L::SEG_MAX_W / n.max(1) as f32).min(92.0) * n as f32
+}
+
+/// Main interactive rectangle of a row's control.
+pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
+    let r = inner_right();
+    let cy = |h: f32| lay.y + (lay.h - h) * 0.5;
+    match ctl {
+        Ctl::Toggle(_) => Rect::new(r - L::TOGGLE_W, cy(L::TOGGLE_H), L::TOGGLE_W, L::TOGGLE_H),
+        Ctl::Slider { .. } => Rect::new(
+            r - L::SLIDER_LABEL_W - L::SLIDER_W,
+            cy(L::SLIDER_H),
+            L::SLIDER_W,
+            L::SLIDER_H,
+        ),
+        Ctl::Seg(..) => {
+            let w = seg_width(n_opts);
+            Rect::new(r - w, cy(L::SEG_H), w, L::SEG_H)
+        }
+        Ctl::Drop(..) | Ctl::Monitor => Rect::new(r - L::DROP_W, cy(L::DROP_H), L::DROP_W, L::DROP_H),
+        Ctl::Text(..) => Rect::new(r - L::TEXT_W, cy(L::TEXT_H), L::TEXT_W, L::TEXT_H),
+        Ctl::Button(..) => Rect::new(r - 120.0, cy(L::BUTTON_H), 120.0, L::BUTTON_H),
+        Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, r - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
+        Ctl::ApiKey => key_rects(lay).0,
+        Ctl::Info | Ctl::Version => Rect::new(inner_left(), lay.y, r - inner_left(), lay.h),
+    }
+}
+
+/// (field, save button, remove button) for the API key row.
+pub fn key_rects(lay: RowLayout) -> (Rect, Rect, Rect) {
+    let l = inner_left();
+    let r = inner_right();
+    let y = lay.y + 44.0;
+    let remove = Rect::new(r - L::BUTTON_W, y, L::BUTTON_W, L::TEXT_H);
+    let save = Rect::new(remove.x - 8.0 - L::BUTTON_W, y, L::BUTTON_W, L::TEXT_H);
+    let field = Rect::new(l, y, save.x - 8.0 - l, L::TEXT_H);
+    (field, save, remove)
+}
+
+pub fn page_row_rect(list: Rect, i: usize) -> Rect {
+    Rect::new(list.x, list.y + i as f32 * L::PAGE_ROW_H, list.w, L::PAGE_ROW_H)
+}
+
+pub fn page_toggle_rect(row: Rect) -> Rect {
+    Rect::new(row.right() - L::TOGGLE_W - 12.0, row.y + (row.h - L::TOGGLE_H) * 0.5, L::TOGGLE_W, L::TOGGLE_H)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hit {
+    Toggle(usize),
+    Slider(usize),
+    Seg(usize, usize),
+    Drop(usize),
+    DropOpt(usize, usize),
+    Text(usize),
+    PageRow(usize),
+    PageToggle(usize),
+    KeyField(usize),
+    KeySave,
+    KeyRemove,
+    Button(usize),
+}
+
+/// Hit-test content-space point (`cx`, `cy`). `open` = (row, option count) of the open dropdown,
+/// which takes precedence; `view_bottom` is the visible bottom in content space (popup flipping).
+pub fn hit_test(
+    rows: &[Row],
+    lay: &[RowLayout],
+    n_opts: &dyn Fn(usize) -> usize,
+    open: Option<usize>,
+    cx: f32,
+    cy: f32,
+    view_bottom: f32,
+) -> Option<Hit> {
+    if let Some(i) = open {
+        let btn = control_rect(&rows[i].ctl, n_opts(i), lay[i]);
+        let popup = popup_rect(btn, n_opts(i), view_bottom);
+        if let Some(o) = popup_option_at(popup, cx, cy) {
+            return Some(Hit::DropOpt(i, o));
+        }
+    }
+    for (i, (r, l)) in rows.iter().zip(lay.iter()).enumerate() {
+        if cy < l.y || cy >= l.y + l.h {
+            continue;
+        }
+        let n = n_opts(i);
+        let rect = control_rect(&r.ctl, n, *l);
+        match r.ctl {
+            Ctl::Toggle(_) if rect.contains(cx, cy) => return Some(Hit::Toggle(i)),
+            Ctl::Slider { .. } => {
+                // Generous horizontal grab area around the knob.
+                let grab = Rect::new(rect.x - 8.0, rect.y, rect.w + 16.0, rect.h);
+                if grab.contains(cx, cy) {
+                    return Some(Hit::Slider(i));
+                }
+            }
+            Ctl::Seg(..) => {
+                if let Some(o) = seg_index_at(rect, n, cx, cy) {
+                    return Some(Hit::Seg(i, o));
+                }
+            }
+            Ctl::Drop(..) | Ctl::Monitor if rect.contains(cx, cy) => return Some(Hit::Drop(i)),
+            Ctl::Text(..) if rect.contains(cx, cy) => return Some(Hit::Text(i)),
+            Ctl::Button(..) if rect.contains(cx, cy) => return Some(Hit::Button(i)),
+            Ctl::Pages => {
+                if let Some(p) = super::controls::row_index_at(cy, rect.y, L::PAGE_ROW_H, PAGE_COUNT, false) {
+                    if rect.contains(cx, cy) {
+                        let pr = page_row_rect(rect, p);
+                        return Some(if page_toggle_rect(pr).contains(cx, cy) {
+                            Hit::PageToggle(p)
+                        } else {
+                            Hit::PageRow(p)
+                        });
+                    }
+                }
+            }
+            Ctl::ApiKey => {
+                let (field, save, remove) = key_rects(*l);
+                if field.contains(cx, cy) {
+                    return Some(Hit::KeyField(i));
+                }
+                if save.contains(cx, cy) {
+                    return Some(Hit::KeySave);
+                }
+                if remove.contains(cx, cy) {
+                    return Some(Hit::KeyRemove);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Display value for a slider.
+pub fn format_slider(value: f64, step: f32, suffix: &str) -> String {
+    if step >= 1.0 {
+        format!("{}{}", value.round() as i64, suffix)
+    } else {
+        format!("{value:.2}{suffix}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::store::SettingsState;
+    use serde_json::json;
+
+    fn state_json() -> Value {
+        serde_json::to_value(SettingsState::default()).unwrap()
+    }
+
+    #[test]
+    fn every_row_path_exists_in_settings_state() {
+        let root = state_json();
+        for s in SECTIONS {
+            for r in rows(s) {
+                let path = match r.ctl {
+                    Ctl::Toggle(p) | Ctl::Seg(p, _) | Ctl::Drop(p, _) | Ctl::Text(p, _) => Some(p),
+                    Ctl::Slider { path, .. } => Some(path),
+                    _ => None,
+                };
+                if let Some(p) = path {
+                    assert!(json_at(&root, p).is_some(), "missing path {p} in {s:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn patch_for_toggle_slider_and_choice() {
+        let root = state_json();
+        assert_eq!(
+            build_patch(&root, "/general/minimal", json!(true)),
+            json!({"general": {"minimal": true}})
+        );
+        // integer fields stay integers, float fields stay floats
+        let v = number_like(json_at(&root, "/appearance/glassTint"), 72.0);
+        assert_eq!(build_patch(&root, "/appearance/glassTint", v), json!({"appearance": {"glassTint": 72}}));
+        let v = number_like(json_at(&root, "/appearance/cornerRadiusScale"), 1.2500001);
+        assert_eq!(v, json!(1.25));
+        assert_eq!(coerce(json_at(&root, "/appearance/openClick"), "true"), json!(true));
+        assert_eq!(coerce(json_at(&root, "/music/lyricsEarlier"), "0.6"), json!(0.6));
+        assert_eq!(coerce(json_at(&root, "/general/size"), "115"), json!("115"));
+        assert_eq!(coerce(json_at(&root, "/todo/snoozeMin"), "15"), json!(15));
+    }
+
+    #[test]
+    fn patch_for_array_element_replaces_whole_array() {
+        let root = state_json();
+        let p = build_patch(&root, "/widgets/worldClockCities/1", json!("Europe/London"));
+        assert_eq!(p, json!({"widgets": {"worldClockCities": ["America/New_York", "Europe/London"]}}));
+    }
+
+    #[test]
+    fn patched_values_apply_through_store() {
+        let tmp = std::env::temp_dir().join(format!("xarr_settings_win_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let store = crate::services::store::SettingsStore::open_at(tmp.clone());
+        let root = serde_json::to_value(store.get()).unwrap();
+        let p1 = build_patch(&root, "/shelf/clipboardMax", number_like(json_at(&root, "/shelf/clipboardMax"), 30.0));
+        let p2 = build_patch(&root, "/widgets/worldClockCities/0", json!("Asia/Tokyo"));
+        let p3 = pages_patch(&["prayer".to_string(), "music".to_string()], &["todo".to_string()]);
+        store.update_patch(p1).unwrap();
+        store.update_patch(p2).unwrap();
+        let s = store.update_patch(p3).unwrap();
+        assert_eq!(s.shelf.clipboard_max, 30);
+        assert_eq!(s.widgets.world_clock_cities[0], "Asia/Tokyo");
+        assert_eq!(s.pages.order[0], "prayer");
+        assert_eq!(s.pages.hidden, ["todo"]);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn option_matching() {
+        assert!(opt_matches(&json!("100"), "100"));
+        assert!(opt_matches(&json!(0.3), "0.3"));
+        assert!(opt_matches(&json!(0.0), "0.0"));
+        assert!(opt_matches(&json!(false), "false"));
+        assert!(!opt_matches(&json!(true), "false"));
+    }
+
+    #[test]
+    fn layout_and_hit_testing() {
+        let rs = rows(Section::General);
+        let (lay, total) = layout_rows(&rs);
+        assert_eq!(lay[0].y, L::HEADER_H);
+        assert!(total > lay[lay.len() - 1].y);
+        let n = |_i: usize| 0usize;
+        // Toggle on first row
+        let t = control_rect(&rs[0].ctl, 0, lay[0]);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, t.x + 5.0, t.y + 5.0, 600.0),
+            Some(Hit::Toggle(0))
+        );
+        // Left of the toggle is not a hit
+        assert_eq!(hit_test(&rs, &lay, &n, None, inner_left() + 2.0, t.y + 5.0, 600.0), None);
+        // Dropdown row (notch size)
+        let nd = |i: usize| if i == 1 { SIZE_OPTS.len() } else { 0 };
+        let d = control_rect(&rs[1].ctl, SIZE_OPTS.len(), lay[1]);
+        assert_eq!(hit_test(&rs, &lay, &nd, None, d.x + 3.0, d.y + 3.0, 600.0), Some(Hit::Drop(1)));
+        // Open popup option wins over rows underneath
+        let popup = popup_rect(d, SIZE_OPTS.len(), 1000.0);
+        assert_eq!(
+            hit_test(&rs, &lay, &nd, Some(1), popup.x + 6.0, popup.y + 4.0 + L::DROP_OPT_H * 2.0 + 3.0, 1000.0),
+            Some(Hit::DropOpt(1, 2))
+        );
+    }
+
+    #[test]
+    fn pages_list_hit_testing() {
+        let rs = rows(Section::Pages);
+        let (lay, _) = layout_rows(&rs);
+        let n = |_i: usize| 0usize;
+        let list = control_rect(&Ctl::Pages, 0, lay[1]);
+        let row3 = page_row_rect(list, 3);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, row3.x + 40.0, row3.y + 5.0, 600.0),
+            Some(Hit::PageRow(3))
+        );
+        let tg = page_toggle_rect(row3);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, tg.x + 2.0, tg.y + 2.0, 600.0),
+            Some(Hit::PageToggle(3))
+        );
+    }
+
+    #[test]
+    fn segment_and_slider_hits() {
+        let rs = rows(Section::Appearance);
+        let (lay, _) = layout_rows(&rs);
+        let n = |i: usize| match rs[i].ctl {
+            Ctl::Seg(_, o) | Ctl::Drop(_, o) => o.len(),
+            _ => 0,
+        };
+        let seg = control_rect(&rs[0].ctl, 2, lay[0]);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, seg.right() - 3.0, seg.y + 3.0, 600.0),
+            Some(Hit::Seg(0, 1))
+        );
+        let sl = control_rect(&rs[2].ctl, 0, lay[2]);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, sl.x + 40.0, sl.y + 10.0, 600.0),
+            Some(Hit::Slider(2))
+        );
+    }
+
+    #[test]
+    fn slider_format() {
+        assert_eq!(format_slider(85.0, 1.0, "%"), "85%");
+        assert_eq!(format_slider(1.25, 0.05, "x"), "1.25x");
+    }
+}

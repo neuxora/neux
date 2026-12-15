@@ -206,3 +206,66 @@ pub mod typography {
     pub const CAPTION_SIZE: f32 = 11.0;
     pub const HUD_LABEL_SIZE: f32 = 12.5;
 }
+
+/// Native Settings window layout, typography and palette (logical px / DIPs).
+pub mod settings_layout {
+    use super::Rgba;
+
+    pub const WIN_W: f32 = 654.0;
+    pub const WIN_H: f32 = 584.0;
+    pub const WIN_RADIUS: f32 = 12.0;
+    pub const TITLEBAR_H: f32 = 48.0;
+    pub const SIDEBAR_W: f32 = 172.0;
+    pub const SIDEBAR_ITEM_H: f32 = 32.0;
+    pub const SIDEBAR_PAD: f32 = 10.0;
+    pub const PAD: f32 = 24.0;
+    pub const SCROLLBAR_W: f32 = 4.0;
+    pub const HEADER_H: f32 = 56.0;
+    pub const ROW_H: f32 = 46.0;
+    pub const PAGE_ROW_H: f32 = 38.0;
+    pub const KEY_ROW_H: f32 = 92.0;
+    pub const INFO_ROW_H: f32 = 26.0;
+    pub const TOGGLE_W: f32 = 44.0;
+    pub const TOGGLE_H: f32 = 26.0;
+    pub const SLIDER_W: f32 = 168.0;
+    pub const SLIDER_LABEL_W: f32 = 52.0;
+    pub const SLIDER_H: f32 = 26.0;
+    pub const SLIDER_TRACK_H: f32 = 4.0;
+    pub const SLIDER_KNOB_R: f32 = 8.0;
+    pub const SEG_MAX_W: f32 = 264.0;
+    pub const SEG_H: f32 = 30.0;
+    pub const DROP_W: f32 = 210.0;
+    pub const DROP_H: f32 = 30.0;
+    pub const DROP_OPT_H: f32 = 30.0;
+    pub const TEXT_W: f32 = 240.0;
+    pub const TEXT_H: f32 = 30.0;
+    pub const BUTTON_W: f32 = 76.0;
+    pub const BUTTON_H: f32 = 30.0;
+    pub const CTL_RADIUS: f32 = 8.0;
+    pub const CLOSE_BTN: f32 = 32.0;
+
+    pub const FONT_BODY: f32 = 13.0;
+    pub const FONT_SMALL: f32 = 11.5;
+    pub const FONT_TITLE: f32 = 22.0;
+
+    pub const BG: Rgba = Rgba::hex(0x1C1C1E, 1.0);
+    pub const TITLEBAR_BG: Rgba = Rgba::hex(0x232326, 1.0);
+    pub const SIDEBAR_BG: Rgba = Rgba::hex(0x18181A, 1.0);
+    pub const SIDEBAR_SEL: Rgba = Rgba::hex(0xFFFFFF, 0.10);
+    pub const HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.06);
+    pub const SEPARATOR: Rgba = Rgba::hex(0xFFFFFF, 0.08);
+    pub const TEXT: Rgba = Rgba::hex(0xF5F5F7, 1.0);
+    pub const TEXT_DIM: Rgba = Rgba::hex(0xA1A1A6, 1.0);
+    pub const TEXT_FAINT: Rgba = Rgba::hex(0x6E6E73, 1.0);
+    pub const ACCENT: Rgba = Rgba::hex(0x0A84FF, 1.0);
+    pub const ACCENT_TEXT: Rgba = Rgba::hex(0xFFFFFF, 1.0);
+    pub const CONTROL_BG: Rgba = Rgba::hex(0xFFFFFF, 0.09);
+    pub const CONTROL_BG_HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.14);
+    pub const CONTROL_STROKE: Rgba = Rgba::hex(0xFFFFFF, 0.12);
+    pub const TOGGLE_OFF: Rgba = Rgba::hex(0x48484A, 1.0);
+    pub const KNOB: Rgba = Rgba::hex(0xFFFFFF, 1.0);
+    pub const POPUP_BG: Rgba = Rgba::hex(0x2C2C2E, 1.0);
+    pub const DANGER: Rgba = Rgba::hex(0xFF453A, 1.0);
+    pub const OK: Rgba = Rgba::hex(0x32D74B, 1.0);
+    pub const CLOSE_HOVER: Rgba = Rgba::hex(0xFF453A, 0.85);
+}

@@ -80,6 +80,7 @@ pub enum TrayCommand {
     SetMonitorSpecific(String),
     ToggleAutostart,
     ToggleExpand,
+    OpenSettings,
     Exit,
 }
 

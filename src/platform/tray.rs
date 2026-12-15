@@ -21,6 +21,7 @@ const CMD_MON_PRIMARY: u32 = 1020;
 const CMD_MON_FOLLOW: u32 = 1021;
 const CMD_MON_SPECIFIC_BASE: u32 = 1100;
 const CMD_AUTOSTART: u32 = 1030;
+const CMD_SETTINGS: u32 = 1040;
 const CMD_EXIT: u32 = 1099;
 
 #[cfg(windows)]
@@ -107,6 +108,10 @@ pub fn show_tray_context_menu(
         let display_menu = CreatePopupMenu().ok()?;
 
         let checked = |b: bool| if b { MF_STRING | MF_CHECKED } else { MF_STRING | MF_UNCHECKED };
+
+        let lbl_settings = wide("Settings\u{2026}");
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, PCWSTR(lbl_settings.as_ptr()));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
         // Minimal notch
         let lbl = wide("Minimal notch");
@@ -216,6 +221,7 @@ pub fn show_tray_context_menu(
             CMD_MON_PRIMARY => Some(TrayCommand::SetMonitorPrimary),
             CMD_MON_FOLLOW => Some(TrayCommand::SetMonitorFollowCursor),
             CMD_AUTOSTART => Some(TrayCommand::ToggleAutostart),
+            CMD_SETTINGS => Some(TrayCommand::OpenSettings),
             CMD_EXIT => Some(TrayCommand::Exit),
             id if id >= CMD_MON_SPECIFIC_BASE => {
                 let idx = (id - CMD_MON_SPECIFIC_BASE) as usize;
