@@ -995,7 +995,7 @@ mod win_impl {
         /// Draw the island shell: pure black, continuous corners, **no stroke**. Notch style = flush
         /// top + concave ears + squircle bottom corners; Pill style = floating squircle capsule.
         /// Glass (when active) is the host backdrop tinted black at `glass_tint_pct`, never gray.
-        pub fn draw_pill_shell(&self, pill: &PillRect, glass_active: bool, glass_tint_pct: u8) {
+        pub fn draw_pill_shell(&self, pill: &PillRect, glass_active: bool, glass_tint_pct: u8, day_tint: Rgba) {
             let Ok(geom) = self.path_geometry(&pill.outline()) else {
                 return;
             };
@@ -1003,8 +1003,10 @@ mod win_impl {
                 self.draw_shadow(pill, &geom, sh);
             }
             let fill = if glass_active {
-                colors::GLASS_TINT_BASE
-                    .with_alpha((glass_tint_pct as f32 / 100.0).clamp(0.3, 1.0))
+                crate::services::day_tint::apply(
+                    colors::GLASS_TINT_BASE.with_alpha((glass_tint_pct as f32 / 100.0).clamp(0.3, 1.0)),
+                    day_tint,
+                )
             } else {
                 colors::ISLAND_BG
             };
