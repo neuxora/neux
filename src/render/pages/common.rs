@@ -1,21 +1,241 @@
-//! Shared Direct2D helpers for pages 3-5: progress ring, text field.
+//! Shared Direct2D helpers for the expanded pages (design-spec §6 "Dynamic Island" language):
+//! progress ring, round controls with hover/press springs, segmented control with a sliding
+//! capsule, borderless list rows, tracks, empty states. No strokes, no gray cards.
 
-use crate::render::compositor::NativeCompositor;
+use std::cell::RefCell;
+
+use crate::render::compositor::{rect, Align, LayerFx, NativeCompositor};
+use crate::render::icons::{self, Icon};
+use crate::render::motion::{Motion, MotionPreset};
 use crate::render::text_input::TextBuffer;
-use crate::render::tokens::{colors, page_layout, Rgba};
-use crate::render::ui_expanded::{fill_rrect, HitRect};
+use crate::render::tokens::{colors, expanded_layout as el, icon_size, page_layout, Rgba, TextStyle};
+use crate::render::ui_expanded::{fill_rrect, ExpandedViewModel, HitRect};
 
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_ELLIPSE, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
-/// Circular progress: full track plus a clockwise arc from 12 o'clock covering `frac`.
+fn rect_f(r: HitRect) -> D2D_RECT_F {
+    D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+/// Linear blend of two colors (`t` clamped to 0..1).
+pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+pub fn is_hot(p: Option<(f32, f32)>, r: HitRect) -> bool {
+    p.is_some_and(|(x, y)| r.contains(x, y))
+}
+
+/// Type-ramp text inside `r` (vertically centered, ellipsis-trimmed) with `alpha` applied.
+pub fn put_text(
+    comp: &NativeCompositor,
+    s: &str,
+    style: TextStyle,
+    r: HitRect,
+    col: Rgba,
+    align: Align,
+    alpha: f32,
+) {
+    comp.text(s, style, rect_f(r), col.fade(alpha), align);
+}
+
+/// Same with tabular figures (timers, times, counters).
+pub fn put_text_tnum(
+    comp: &NativeCompositor,
+    s: &str,
+    style: TextStyle,
+    r: HitRect,
+    col: Rgba,
+    align: Align,
+    alpha: f32,
+) {
+    comp.text_tnum(s, style, rect_f(r), col.fade(alpha), align);
+}
+
+/// Horizontal offset (px, content moves left by this much) of a ping-pong marquee at time `t`:
+/// pause, scroll at 30 px/s, pause, scroll back. 0 when the text fits.
+pub fn marquee_offset(t: f32, text_w: f32, avail: f32) -> f32 {
+    let travel = text_w - avail;
+    if travel <= 0.5 {
+        return 0.0;
+    }
+    let (pause, speed) = (el::MARQUEE_PAUSE, el::MARQUEE_SPEED);
+    let run = travel / speed;
+    let m = t.rem_euclid(2.0 * (pause + run));
+    if m < pause {
+        0.0
+    } else if m < pause + run {
+        (m - pause) * speed
+    } else if m < 2.0 * pause + run {
+        travel
+    } else {
+        travel - (m - 2.0 * pause - run) * speed
+    }
+}
+
+/// Everything a control needs to animate: the keyed spring store plus pointer / press position.
+pub struct Ui<'a> {
+    pub fx: &'a RefCell<Motion>,
+    pub hover: Option<(f32, f32)>,
+    pub press: Option<(f32, f32)>,
+}
+
+impl<'a> Ui<'a> {
+    pub fn from_vm(vm: &'a ExpandedViewModel<'_>) -> Self {
+        Ui { fx: vm.fx, hover: vm.hover_logical, press: vm.press }
+    }
+
+    pub fn spring(&self, key: &str, target: f32, preset: MotionPreset) -> f32 {
+        self.fx.borrow_mut().spring(key, target, preset)
+    }
+
+    /// Hover amount 0..1 of `r` (spring).
+    pub fn hover_t(&self, key: &str, r: HitRect) -> f32 {
+        self.spring(&format!("{key}.h"), is_hot(self.hover, r) as u8 as f32, MotionPreset::Content)
+    }
+}
+
+/// Glyph inside a round control.
+#[derive(Clone, Copy)]
+pub enum Glyph {
+    Icon(Icon),
+    /// `PlayPauseMorph` at `t` (0 = play, 1 = pause).
+    PlayPause(f32),
+}
+
+/// Round control: FILL circle (FILL_HOVER on hover via spring, `accent` = filled primary button),
+/// press scale 0.90 with a spring back, icon 20 px.
+pub fn round_button(
+    comp: &NativeCompositor,
+    ui: &Ui<'_>,
+    key: &str,
+    r: HitRect,
+    glyph: Glyph,
+    accent: Option<Rgba>,
+    alpha: f32,
+) {
+    let h = ui.hover_t(key, r);
+    let p = ui.spring(&format!("{key}.p"), is_hot(ui.press, r) as u8 as f32, MotionPreset::Press);
+    let scale = 1.0 - (1.0 - el::PRESS_SCALE) * p.clamp(0.0, 1.2);
+    let center = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    let size = r.right - r.left;
+    let (fill, ink) = match accent {
+        Some(a) => (mix(a, colors::TEXT_PRIMARY, 0.18 * h), colors::ISLAND_BG),
+        None => (mix(colors::FILL, colors::FILL_HOVER, h), colors::TEXT_PRIMARY),
+    };
+    comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
+        c.fill_squircle((r.left, r.top, r.right, r.bottom), size * 0.5, fill.fade(alpha));
+        match glyph {
+            Glyph::Icon(ic) => icons::draw(c, ic, center, icon_size::BUTTON, ink, alpha),
+            Glyph::PlayPause(t) => icons::play_pause_morph(c, center, icon_size::BUTTON, t, ink, alpha),
+        }
+    });
+}
+
+/// Small borderless icon button (clear, remove, nav chevrons): no fill at rest, FILL circle on
+/// hover (spring), icon `px` big, press scale 0.90.
+pub fn icon_button(comp: &NativeCompositor, ui: &Ui<'_>, key: &str, r: HitRect, icon: Icon, px: f32, alpha: f32) {
+    let h = ui.hover_t(key, r);
+    let p = ui.spring(&format!("{key}.p"), is_hot(ui.press, r) as u8 as f32, MotionPreset::Press);
+    let scale = 1.0 - (1.0 - el::PRESS_SCALE) * p.clamp(0.0, 1.2);
+    let center = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
+        c.fill_squircle((r.left, r.top, r.right, r.bottom), (r.right - r.left) * 0.5, colors::FILL.fade(alpha * h.clamp(0.0, 1.0)));
+        icons::draw(c, icon, center, px, mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, h), alpha);
+    });
+}
+
+/// Borderless list row hover: FILL, rounded 10, fading with a spring. Returns the hover amount.
+pub fn row_hover(comp: &NativeCompositor, ui: &Ui<'_>, key: &str, r: HitRect, alpha: f32) -> f32 {
+    let h = ui.hover_t(key, r);
+    if h > 0.01 {
+        comp.fill_squircle((r.left, r.top, r.right, r.bottom), el::ROW_RADIUS, colors::FILL.fade(alpha * h));
+    }
+    h
+}
+
+/// Hairline list separator (0.08 white).
+pub fn separator(comp: &NativeCompositor, x0: f32, x1: f32, y: f32, alpha: f32) {
+    comp.fill_squircle((x0, y, x1, y + 1.0), 0.0, colors::SEPARATOR.fade(alpha));
+}
+
+/// Segmented control with a sliding selection capsule (spring on `key`). Returns one rect per label.
+pub fn segmented(
+    comp: &NativeCompositor,
+    ui: &Ui<'_>,
+    key: &str,
+    r: HitRect,
+    labels: &[&str],
+    sel: usize,
+    alpha: f32,
+) -> Vec<HitRect> {
+    let n = labels.len().max(1);
+    let seg_w = (r.right - r.left) / n as f32;
+    let h = r.bottom - r.top;
+    comp.fill_squircle((r.left, r.top, r.right, r.bottom), h * 0.5, colors::FILL.fade(alpha));
+    let t = ui.spring(key, sel as f32, MotionPreset::Content);
+    let l = r.left + t * seg_w + 2.0;
+    comp.fill_squircle((l, r.top + 2.0, l + seg_w - 4.0, r.bottom - 2.0), (h - 4.0) * 0.5, colors::SEGMENT_ACTIVE.fade(alpha));
+    let mut out = Vec::with_capacity(n);
+    for (i, lab) in labels.iter().enumerate() {
+        let cell = HitRect::new(r.left + i as f32 * seg_w, r.top, r.left + (i + 1) as f32 * seg_w, r.bottom);
+        let on = 1.0 - (t - i as f32).abs().min(1.0);
+        let col = mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, on);
+        put_text(comp, lab, TextStyle::Caption, cell, col, Align::Center, alpha);
+        out.push(cell);
+    }
+    out
+}
+
+/// 4 px rounded track with an accent fill covering `frac` (0..1).
+pub fn progress_bar(comp: &NativeCompositor, left: f32, right: f32, top: f32, frac: f32, accent: Rgba, alpha: f32) {
+    let h = el::TRACK_H;
+    comp.fill_squircle((left, top, right, top + h), h * 0.5, colors::TRACK_BG.fade(alpha));
+    let frac = frac.clamp(0.0, 1.0);
+    if frac > 0.001 {
+        let w = ((right - left) * frac).max(h);
+        comp.fill_squircle((left, top, left + w, top + h), h * 0.5, accent.fade(alpha));
+    }
+}
+
+/// FILL tile with a centered Fluent icon (`tint` = icon color), e.g. missing art / empty states.
+pub fn icon_tile(comp: &NativeCompositor, r: HitRect, radius: f32, icon: Icon, size: f32, tint: Rgba, alpha: f32) {
+    comp.fill_squircle((r.left, r.top, r.right, r.bottom), radius, colors::FILL.fade(alpha));
+    icons::draw(comp, icon, ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5), size, tint, alpha);
+}
+
+/// Clean empty state: 56 px icon tile + title + subtitle, centered in `area`.
+pub fn empty_state(comp: &NativeCompositor, area: HitRect, icon: Icon, title: &str, subtitle: &str, tint: Rgba, alpha: f32) {
+    let cx = (area.left + area.right) * 0.5;
+    let total = el::ART + 8.0 + 20.0 + 16.0;
+    let top = ((area.top + area.bottom) * 0.5 - total * 0.5).max(area.top);
+    icon_tile(
+        comp,
+        HitRect::new(cx - el::ART * 0.5, top, cx + el::ART * 0.5, top + el::ART),
+        el::ART_RADIUS + 4.0,
+        icon,
+        icon_size::LEADING,
+        tint,
+        alpha,
+    );
+    let ty = top + el::ART + 8.0;
+    put_text(comp, title, TextStyle::Title, HitRect::new(area.left, ty, area.right, ty + 20.0), colors::TEXT_PRIMARY, Align::Center, alpha);
+    put_text(comp, subtitle, TextStyle::Caption, HitRect::new(area.left, ty + 20.0, area.right, ty + 36.0), colors::TEXT_SECONDARY, Align::Center, alpha);
+}
+
+/// Circular progress: full track plus a clockwise round-capped arc from 12 o'clock covering `frac`.
 pub unsafe fn draw_arc_ring(
     comp: &NativeCompositor,
     cx: f32,
@@ -61,7 +281,7 @@ pub unsafe fn draw_arc_ring(
     });
     sink.EndFigure(D2D1_FIGURE_END_OPEN);
     if sink.Close().is_ok() {
-        ctx.DrawGeometry(&geom, &brush, width, None);
+        ctx.DrawGeometry(&geom, &brush, width, &comp.round_stroke);
     }
 }
 
@@ -93,11 +313,20 @@ pub unsafe fn stroke_circle(
     }
 }
 
-fn rect_f(r: HitRect) -> D2D_RECT_F {
-    D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+/// Checkbox: empty ring (`TEXT_TERTIARY`) that fills with `accent` while a check draws on
+/// (`t` 0..1, spring). `dim` fades the whole thing (locked rows).
+pub unsafe fn checkbox(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, accent: Rgba, dim: f32, alpha: f32) {
+    let r = el::CHECK * 0.5;
+    let t = t.clamp(0.0, 1.0);
+    stroke_circle(comp, cx, cy, r - 0.75, 1.5, colors::TEXT_TERTIARY, alpha * dim * (1.0 - t));
+    if t > 0.01 {
+        fill_circle(comp, cx, cy, r, accent, alpha * t);
+        icons::check(comp, (cx, cy), r * 1.15, t, colors::TEXT_PRIMARY, alpha);
+    }
 }
 
-/// Single-line text field with placeholder, focus outline and caret (scrolls to keep it visible).
+/// Single-line text field: FILL capsule (FILL_HOVER while focused, no outline), leading add icon,
+/// placeholder, caret (scrolls to stay visible).
 pub unsafe fn draw_text_field(
     comp: &NativeCompositor,
     r: HitRect,
@@ -106,28 +335,18 @@ pub unsafe fn draw_text_field(
     focused: bool,
     alpha: f32,
 ) {
+    use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+    use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP;
+
     let ctx = &comp.d2d_ctx;
-    fill_rrect(comp, r, page_layout::FIELD_RADIUS, colors::FIELD_BG, alpha);
-    if focused {
-        if let Ok(b) = comp.create_brush(
-            colors::FIELD_FOCUS_STROKE.with_alpha(colors::FIELD_FOCUS_STROKE.a * alpha).to_d2d(),
-        ) {
-            ctx.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: rect_f(r),
-                    radiusX: page_layout::FIELD_RADIUS,
-                    radiusY: page_layout::FIELD_RADIUS,
-                },
-                &b,
-                1.2,
-                None,
-            );
-        }
-    }
-    let inner = HitRect::new(r.left + 10.0, r.top, r.right - 10.0, r.bottom);
+    let bg = if focused { colors::FILL_HOVER } else { colors::FIELD_BG };
+    fill_rrect(comp, r, page_layout::FIELD_RADIUS, bg, alpha);
+    let mid_y = (r.top + r.bottom) * 0.5;
+    icons::draw(comp, Icon::Add, (r.left + 15.0, mid_y), el::LIST_ICON, if focused { colors::TEXT_PRIMARY } else { colors::TEXT_TERTIARY }, alpha);
+    let inner = HitRect::new(r.left + 30.0, r.top, r.right - 10.0, r.bottom);
     let fmt = &comp.formats.expanded_subtitle;
     let (text, col) = if input.is_empty() {
-        (placeholder, colors::TEXT_MUTED)
+        (placeholder, colors::TEXT_TERTIARY)
     } else {
         (input.text(), colors::TEXT_PRIMARY)
     };
@@ -166,4 +385,34 @@ pub unsafe fn draw_text_field(
         }
     }
     ctx.PopAxisAlignedClip();
+}
+
+/// Rect helper kept for pages that build D2D rects from logical coordinates.
+pub fn d2d_rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    rect(l, t, r, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marquee_pauses_scrolls_and_returns() {
+        // avail 100, text 160 -> travel 60 px = 2 s at 30 px/s.
+        assert_eq!(marquee_offset(0.0, 160.0, 100.0), 0.0);
+        assert_eq!(marquee_offset(1.4, 160.0, 100.0), 0.0);
+        assert!((marquee_offset(2.5, 160.0, 100.0) - 30.0).abs() < 1e-3);
+        assert_eq!(marquee_offset(3.6, 160.0, 100.0), 60.0);
+        assert!((marquee_offset(6.1, 160.0, 100.0) - 27.0).abs() < 1e-3);
+        // Loops, and never moves when the text fits.
+        assert_eq!(marquee_offset(7.0, 160.0, 100.0), marquee_offset(0.0, 160.0, 100.0));
+        assert_eq!(marquee_offset(5.0, 90.0, 100.0), 0.0);
+    }
+
+    #[test]
+    fn mix_blends_and_clamps() {
+        let m = mix(colors::FILL, colors::FILL_HOVER, 0.5);
+        assert!((m.a - 0.13).abs() < 1e-5);
+        assert_eq!(mix(colors::FILL, colors::FILL_HOVER, 2.0).a, colors::FILL_HOVER.a);
+    }
 }

@@ -195,6 +195,15 @@ mod win_app {
         motion: Motion,
         /// Page sliding out during a page switch: (index, direction).
         page_out: Option<(usize, i32)>,
+        // ---- D3 ----
+        /// Control hover / press / selection springs of the expanded pages (drawn through `&`).
+        ctl_motion: std::cell::RefCell<Motion>,
+        /// Where the left button went down (press scale on round controls).
+        press_logical: Option<(f32, f32)>,
+        /// Album-art dominant color cache: (art hash, color).
+        art_accent: Option<(String, Option<crate::render::tokens::Rgba>)>,
+        /// Current synced lyric line (restarts the slide-up when it changes).
+        lyric_key: String,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -940,6 +949,10 @@ mod win_app {
             if !self.springs.is_settled() || self.motion.is_animating() {
                 return true;
             }
+            // ---- D3 ---- control springs, marquee / equalizer on the current expanded page.
+            if self.ctl_motion.borrow().is_animating() || self.expanded_hits.keep_animating {
+                return true;
+            }
             if self.settings.appearance.reduced_motion {
                 return false;
             }
@@ -1039,6 +1052,12 @@ mod win_app {
             self.motion.configure(reduced, self.settings.appearance.fast_animation);
             self.compositor.reduced_motion.set(reduced);
             self.motion.step(dt);
+            {
+                // ---- D3 ----
+                let mut ctl = self.ctl_motion.borrow_mut();
+                ctl.configure(reduced, self.settings.appearance.fast_animation);
+                ctl.step(dt);
+            }
             let expanded = self.overlay_state.is_expanded();
             let bump_on = self.pointer_inside && !expanded && self.mode != 4;
             self.motion.spring("bump", bump_on as u8 as f32, MotionPreset::Bump);
@@ -1061,6 +1080,19 @@ mod win_app {
             let album_bmp = self
                 .compositor
                 .resolve_album_art(self.media.art_hash.as_deref(), art_bytes.as_deref());
+            // ---- D3 ---- album accent: sampled once per art hash (fallback pink).
+            if let (Some(h), Some(b)) = (self.media.art_hash.as_deref(), art_bytes.as_deref()) {
+                if self.art_accent.as_ref().map(|(k, _)| k.as_str()) != Some(h) {
+                    self.art_accent = Some((h.to_string(), crate::render::ui_expanded::dominant_from_bytes(b)));
+                }
+            } else if self.media.art_hash.is_none() {
+                self.art_accent = None;
+            }
+            let music_accent = self
+                .art_accent
+                .as_ref()
+                .and_then(|(_, c)| *c)
+                .unwrap_or(crate::render::tokens::colors::PINK);
 
             let expand_t = self.springs.expand_t();
             let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0);
@@ -1183,7 +1215,22 @@ mod win_app {
                 let playing = self.media.has_session && self.media.playing;
                 let play_morph =
                     self.motion.spring("play", playing as u8 as f32, MotionPreset::Press);
+                // ---- D3 ---- lyric line change restarts the slide-up / crossfade.
+                let lyric_now = self.current_lyric_line().unwrap_or("").to_string();
+                let lyric_t = {
+                    let mut ctl = self.ctl_motion.borrow_mut();
+                    if lyric_now != self.lyric_key {
+                        self.lyric_key = lyric_now;
+                        ctl.snap("lyric", 0.0);
+                    }
+                    ctl.spring("lyric", 1.0, MotionPreset::Content)
+                };
                 let vm = ExpandedViewModel {
+                    fx: &self.ctl_motion,
+                    press: self.press_logical,
+                    accent: music_accent,
+                    lyric_t,
+                    time_secs: anim_secs,
                     outgoing,
                     dot_stretch: &dot_stretch,
                     indicator_hover,
@@ -1752,6 +1799,11 @@ mod win_app {
                 ocr_running: false,
                 motion: Motion::new(),
                 page_out: None,
+                // ---- D3 ----
+                ctl_motion: std::cell::RefCell::new(Motion::new()),
+                press_logical: None,
+                art_accent: None,
+                lyric_key: String::new(),
             };
             app_state
                 .pages
@@ -1998,6 +2050,9 @@ mod win_app {
                     let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let lx = px / app.compositor.effective_scale;
                     let ly = py / app.compositor.effective_scale;
+                    // ---- D3 ---- round-control press scale until the button is released.
+                    app.press_logical = Some((lx, ly));
+                    app.ensure_anim_timer();
                     if app.begin_seek(lx, ly) {
                         let _ = SetCapture(hwnd);
                     } else if app.begin_shelf_press(lx, ly) {
@@ -2010,6 +2065,8 @@ mod win_app {
                 WM_LBUTTONUP => {
                     let px = (lparam.0 & 0xFFFF) as i16 as f32;
                     let lx = px / app.compositor.effective_scale;
+                    app.press_logical = None; // ---- D3 ----
+                    app.ensure_anim_timer();
                     if let Some((id, _, _)) = app.shelf_press.take() {
                         // Click without drag: open. ShellExecute may pump messages, so defer.
                         deferred = Some(Deferred::Open(Arc::clone(&app.shelf), id));

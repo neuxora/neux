@@ -674,3 +674,46 @@ pub mod compact_layout {
     pub const ACCENT_SAT_BOOST: f32 = 1.35;
     pub const ACCENT_VAL_MIN: f32 = 0.70;
 }
+
+// ---- D3 ----
+/// Expanded pages 1-4 layout (design-spec §6): 20 px insets, 56 px leading visual, 40 px round
+/// controls, 4 px tracks, 32 px borderless list rows.
+pub mod expanded_layout {
+    pub const PAD: f32 = 20.0;
+    pub const ART: f32 = 56.0;
+    pub const ART_RADIUS: f32 = 10.0;
+    pub const CTRL: f32 = 40.0;
+    pub const CTRL_GAP: f32 = 14.0;
+    /// Button scale while pressed.
+    pub const PRESS_SCALE: f32 = 0.90;
+    pub const TRACK_H: f32 = 4.0;
+    pub const CAPTION_H: f32 = 14.0;
+    pub const ROW_H: f32 = 32.0;
+    pub const ROW_RADIUS: f32 = 10.0;
+    pub const LIST_ICON: f32 = 14.0;
+    /// Visible rows of the shelf-clipboard list (design-spec: max 4-5).
+    pub const CLIP_ROWS: usize = 5;
+    /// Visible rows of the to-do list.
+    pub const TODO_ROWS: usize = 4;
+    /// Music title marquee: 30 px/s, 1.5 s pause at both ends.
+    pub const MARQUEE_SPEED: f32 = 30.0;
+    pub const MARQUEE_PAUSE: f32 = 1.5;
+    /// Lyrics: new line slides up this far while crossfading; the old one rests at 35%.
+    pub const LYRIC_SLIDE: f32 = 10.0;
+    pub const LYRIC_PREV_ALPHA: f32 = 0.35;
+    pub const LYRIC_LINE_H: f32 = 18.0;
+    pub const SEG_H: f32 = 24.0;
+    pub const SEG_W: f32 = 88.0;
+    pub const SMALL_BTN: f32 = 24.0;
+    /// Shelf item tiles.
+    pub const TILE_W: f32 = 88.0;
+    pub const TILE_H: f32 = 104.0;
+    pub const TILE_GAP: f32 = 10.0;
+    pub const TILE_RADIUS: f32 = 16.0;
+    pub const TILE_ICON: f32 = 36.0;
+    /// Focus ring (leading visual): diameter 56.
+    pub const RING_R: f32 = 25.5;
+    pub const RING_W: f32 = 5.0;
+    pub const FOCUS_DOT: f32 = 8.0;
+    pub const CHECK: f32 = 18.0;
+}
