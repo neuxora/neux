@@ -849,8 +849,9 @@ mod win_app {
                 )
             } else if self.active_hud.is_some() {
                 (5, PILL_HUD)
-            } else if self.active_popup.is_some() {
-                (5, PILL_POPUP)
+            } else if let Some(p) = &self.active_popup {
+                let card = crate::platform::system_hud::is_bluetooth_card(p);
+                (5, if card { crate::render::tokens::PILL_POPUP_CARD } else { PILL_POPUP })
             } else if self.ocr_toast.is_some() {
                 (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
             } else if !self.pages.peeks.is_empty() {
@@ -2150,11 +2151,18 @@ mod win_app {
                             continue;
                         }
                         let p_is_privacy = p.kind == "privacy";
+                        let p_is_card = crate::platform::system_hud::is_bluetooth_card(&p);
                         self.active_popup = Some(p);
                         self.active_hud = None;
                         unsafe {
                             let _ = KillTimer(self.hwnd, TIMER_HUD_DISMISS);
-                            let ms = if p_is_privacy { 2500 } else { POPUP_DISMISS_MS };
+                            let ms = if p_is_privacy {
+                                2500
+                            } else if p_is_card {
+                                3000
+                            } else {
+                                POPUP_DISMISS_MS
+                            };
                             let _ = SetTimer(self.hwnd, TIMER_POPUP_DISMISS, ms, None);
                         }
                         self.sync_target_springs();
