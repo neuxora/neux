@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 
 use crate::render::compositor::{squircle_path, Seg};
+use crate::render::icon_anim::SymbolEffect;
 use crate::render::icons::Icon;
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
@@ -276,20 +277,40 @@ impl Painter<'_> {
     }
 
     /// iOS Settings colored squircle badge (24x24 px, radius 6.5 px) with crisp SF-style Direct2D vector icon.
+    #[allow(dead_code)]
     pub fn ios_badge(&self, r: Rect, bg: Rgba, ic: Icon) {
+        self.ios_badge_animated(r, bg, ic, SymbolEffect::None, 0.0, false);
+    }
+
+    /// iOS Settings colored squircle badge (24x24 px, radius 6.5 px) with an animated
+    /// SF Symbols-style Direct2D vector icon.
+    pub fn ios_badge_animated(
+        &self,
+        r: Rect,
+        bg: Rgba,
+        ic: Icon,
+        effect: SymbolEffect,
+        t: f32,
+        reduced_motion: bool,
+    ) {
         let rad = 6.5;
         let radii = [rad; 4];
         let bounds = (r.x, r.y, r.right(), r.bottom());
         self.squircle(bounds, radii, 0.0, bg);
         self.stroke_squircle(bounds, radii, 0.0, Rgba::hex(0xFFFFFF, 0.24), 0.75);
-        crate::render::icons::draw_icon_on_ctx(
+        crate::render::icons::draw_icon_on_ctx_animated(
             self.ctx,
             self.factory,
+            Some(self.brush),
+            None,
             ic,
             (r.x + r.w * 0.5, r.y + r.h * 0.5),
             D4::SIDEBAR_ICON,
             Rgba::hex(0xFFFFFF, 1.0),
             1.0,
+            effect,
+            t,
+            reduced_motion,
         );
     }
 
@@ -504,7 +525,15 @@ impl Painter<'_> {
     }
 
     /// Rounded frosted glass popover menu for dropdown pickers.
-    pub fn popup(&self, popup: Rect, labels: &[String], sel: Option<usize>, hover: Option<usize>) {
+    pub fn popup(
+        &self,
+        popup: Rect,
+        labels: &[String],
+        sel: Option<usize>,
+        hover: Option<usize>,
+        check_progress: f32,
+        reduced_motion: bool,
+    ) {
         let rad = 14.0;
         // Soft popover drop shadow.
         self.fill_rr(
@@ -528,14 +557,24 @@ impl Painter<'_> {
             let col = if sel == Some(i) { Rgba::hex(0xFFFFFF, 1.0) } else { L::TEXT };
             self.text(label, Rect::new(r.x + 26.0, r.y, r.w - 30.0, r.h), &self.f.label, col);
             if sel == Some(i) {
-                crate::render::icons::draw_icon_on_ctx(
+                let (effect, t) = if check_progress < 1.0 {
+                    (SymbolEffect::DrawOn(check_progress), check_progress)
+                } else {
+                    (SymbolEffect::None, 0.0)
+                };
+                crate::render::icons::draw_icon_on_ctx_animated(
                     self.ctx,
                     self.factory,
+                    Some(self.brush),
+                    None,
                     Icon::Check,
                     (r.x + 12.0, r.y + r.h * 0.5),
                     11.5,
                     L::ACCENT,
                     1.0,
+                    effect,
+                    t,
+                    reduced_motion,
                 );
             }
         }

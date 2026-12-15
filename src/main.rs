@@ -1540,6 +1540,16 @@ mod win_app {
             if self.settings.appearance.reduced_motion {
                 return false;
             }
+            // Keep 60 fps icon animations alive while transient HUD, Popup, Peek, or quick pills are visible.
+            if self.active_hud.is_some()
+                || self.active_popup.is_some()
+                || !self.pages.peeks.is_empty()
+                || self.clip_pill.is_some()
+                || self.shot_pill.is_some()
+                || self.ocr_toast.is_some()
+            {
+                return true;
+            }
             // Equalizer bars animate while media is actively playing in compact mode.
             if self.media.has_session && self.media.playing && !self.overlay_state.is_expanded() {
                 return true;

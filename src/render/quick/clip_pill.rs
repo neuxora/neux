@@ -92,7 +92,18 @@ pub fn draw(
     let (icon, accent) = look(&p.sugg);
     let tile = 28.0;
     comp.fill_squircle((left, cy - tile * 0.5, left + tile, cy + tile * 0.5), tile * 0.5, accent.fade(0.20 * alpha));
-    icons::draw(comp, icon, (left + tile * 0.5, cy), icon_size::COMPACT, accent, alpha);
+    let elapsed = p.since.elapsed().as_secs_f32();
+    icons::draw_animated(
+        comp,
+        icon,
+        (left + tile * 0.5, cy),
+        icon_size::COMPACT,
+        accent,
+        alpha,
+        crate::render::icon_anim::SymbolEffect::Bounce,
+        elapsed,
+        comp.reduced_motion.get(),
+    );
 
     let b = cl::BTN;
     let chip_w = 56.0;

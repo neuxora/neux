@@ -126,7 +126,23 @@ pub fn draw(
     let (icon, accent) = look(&toast.kind);
     let tile = 32.0;
     comp.fill_squircle((left, cy - tile * 0.5, left + tile, cy + tile * 0.5), tile * 0.5, accent.fade(0.20 * alpha));
-    icons::draw(comp, icon, (left + tile * 0.5, cy), icon_size::COMPACT, accent, alpha);
+    let elapsed = toast.since.elapsed().as_secs_f32();
+    let eff = match toast.kind {
+        ToastKind::Capturing => crate::render::icon_anim::SymbolEffect::VariableWave,
+        ToastKind::Done { .. } => crate::render::icon_anim::SymbolEffect::DrawOn((elapsed / 0.35).clamp(0.0, 1.0)),
+        ToastKind::Failed(_) => crate::render::icon_anim::SymbolEffect::Wiggle,
+    };
+    icons::draw_animated(
+        comp,
+        icon,
+        (left + tile * 0.5, cy),
+        icon_size::COMPACT,
+        accent,
+        alpha,
+        eff,
+        elapsed,
+        comp.reduced_motion.get(),
+    );
 
     // Round controls on the right: [Ask] [x].
     let b = cl::BTN;

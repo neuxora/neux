@@ -914,6 +914,7 @@ unsafe fn draw_music_page(
         crate::render::motion::MotionPreset::Press,
     );
     let lyr_s = 1.0 - (1.0 - el::PRESS_SCALE) * lyr_p;
+    let reduced = comp.reduced_motion.get();
     comp.with_layer(LayerFx::new(1.0, lyr_s, (0.0, 0.0), 0.0, (lyr_cx, ctrl_cy)), |c| {
         if split {
             c.fill_squircle(
@@ -921,10 +922,30 @@ unsafe fn draw_music_page(
                 7.0,
                 colors::TEXT_PRIMARY.fade(alpha),
             );
-            icons::draw(c, Icon::Lyrics, (lyr_cx, ctrl_cy), 15.0, colors::ISLAND_BG, alpha);
+            icons::draw_animated(
+                c,
+                Icon::Lyrics,
+                (lyr_cx, ctrl_cy),
+                15.0,
+                colors::ISLAND_BG,
+                alpha,
+                if lyr_h > 0.02 { crate::render::icon_anim::SymbolEffect::Bounce } else { crate::render::icon_anim::SymbolEffect::None },
+                lyr_h * 0.14,
+                reduced,
+            );
         } else {
             let a = (0.72 + 0.28 * lyr_h) * alpha;
-            icons::draw(c, Icon::Lyrics, (lyr_cx, ctrl_cy), 17.0, colors::TEXT_PRIMARY, a);
+            icons::draw_animated(
+                c,
+                Icon::Lyrics,
+                (lyr_cx, ctrl_cy),
+                17.0,
+                colors::TEXT_PRIMARY,
+                a,
+                if lyr_h > 0.02 { crate::render::icon_anim::SymbolEffect::Bounce } else { crate::render::icon_anim::SymbolEffect::None },
+                lyr_h * 0.14,
+                reduced,
+            );
         }
     });
 
@@ -968,7 +989,12 @@ unsafe fn draw_music_page(
         draw_glyph_btn("music.mute", mute_cx, mute_hit, &|c, a| {
             let ic = if vm.music_muted { Icon::VolumeMute } else { Icon::Volume };
             let col = if vm.music_muted { colors::TEXT_TERTIARY } else { colors::TEXT_PRIMARY };
-            icons::draw(c, ic, (mute_cx, ctrl_cy), 16.0, col, a);
+            let (eff, t) = if !vm.music_muted && vm.media.playing {
+                (crate::render::icon_anim::SymbolEffect::VariableWave, vm.marquee_secs)
+            } else {
+                (crate::render::icon_anim::SymbolEffect::None, 0.0)
+            };
+            icons::draw_animated(c, ic, (mute_cx, ctrl_cy), 16.0, col, a, eff, t, reduced);
         });
     }
 
@@ -1362,7 +1388,17 @@ unsafe fn draw_shelf_page(
             );
             let pin_a = if item.pinned { 1.0 } else { 0.55 * h };
             let pin_col = if item.pinned { colors::ORANGE } else { colors::TEXT_SECONDARY };
-            icons::draw(comp, Icon::Pin, ((pin.left + pin.right) * 0.5, cy), el::LIST_ICON, pin_col, alpha * pin_a);
+            icons::draw_animated(
+                comp,
+                Icon::Pin,
+                ((pin.left + pin.right) * 0.5, cy),
+                el::LIST_ICON,
+                pin_col,
+                alpha * pin_a,
+                if h > 0.02 { crate::render::icon_anim::SymbolEffect::Bounce } else { crate::render::icon_anim::SymbolEffect::None },
+                h * 0.14,
+                comp.reduced_motion.get(),
+            );
             if slot + 1 < shown {
                 separator(comp, left + 34.0, right - 6.0, top + el::ROW_H - 0.5, alpha);
             }

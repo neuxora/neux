@@ -81,6 +81,7 @@ use crate::platform::autostart;
 use crate::platform::events::{AppEvent, EventBus};
 use crate::platform::monitors::{enumerate_monitors, MonitorInfo};
 use crate::render::fonts::{self, ResolvedFonts};
+use crate::render::icon_anim::SymbolEffect;
 use crate::render::icons::{self, Icon};
 use crate::render::motion::{Motion, MotionPreset};
 use crate::render::tokens::settings_d4 as D4;
@@ -106,6 +107,10 @@ const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
 /// Animation frame timer (springs: toggle knobs, segmented capsule, sidebar highlight, preview).
 const TIMER_ANIM: usize = 1;
 const ANIM_FRAME_MS: u32 = 16;
+/// Duration of one-shot SF Symbols-style icon animations (sidebar badges & search bar).
+const ICON_ANIM_DUR_SECS: f32 = 0.55;
+/// Duration of dropdown checkmark `DrawOn` reveal.
+const POPUP_CHECK_ANIM_DUR_SECS: f32 = 0.35;
 
 // iPadOS 26 / macOS Tahoe Dark Liquid Glass palette for the Settings window.
 const CANVAS_BG: Rgba = Rgba::hex(0x0D0D0F, 1.0);
@@ -395,6 +400,20 @@ struct Win {
     side_pos: f32,
     /// Shape preview morph: 0 = Notch, 1 = Pill.
     preview_t: f32,
+    /// Per-section sidebar icon animation start timestamp (cleared after `ICON_ANIM_DUR_SECS`).
+    side_anim_at: [Option<Instant>; SECTIONS.len()],
+    /// Cached normalized progress `0.0..=1.0` for each active sidebar icon animation.
+    side_anim_t: [Option<f32>; SECTIONS.len()],
+    /// Search bar icon `Bounce` start timestamp when search gains focus.
+    search_anim_at: Option<Instant>,
+    /// Cached normalized progress `0.0..=1.0` for search icon animation.
+    search_anim_t: Option<f32>,
+    /// Dropdown popover `Icon::Check` `DrawOn` start timestamp.
+    popup_anim_at: Option<Instant>,
+    /// Cached normalized progress `0.0..=1.0` for dropdown checkmark animation.
+    popup_anim_t: Option<f32>,
+    /// Cached `/appearance/reducedMotion` flag refreshed every frame.
+    reduced_motion: bool,
     /// True when Windows 11 DWM Transient/Acrylic system backdrop is active.
     backdrop_active: bool,
 }
@@ -478,6 +497,28 @@ fn valid_hex_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Map a sidebar icon to its signature SF Symbols-style [`SymbolEffect`].
+/// `progress` is normalized `0.0..=1.0` over [`ICON_ANIM_DUR_SECS`].
+pub(crate) fn sidebar_icon_effect(icon: Icon, progress: f32) -> SymbolEffect {
+    match icon {
+        Icon::Settings | Icon::Sun | Icon::Brightness | Icon::Globe => SymbolEffect::Rotate,
+        Icon::Bell | Icon::Timer => SymbolEffect::Wiggle,
+        Icon::Volume | Icon::MusicNote | Icon::Wifi => SymbolEffect::VariableWave,
+        Icon::CheckboxChecked => SymbolEffect::DrawOn(progress),
+        _ => SymbolEffect::Bounce,
+    }
+}
+
+/// Evaluate a one-shot animation's normalized progress in `0.0..=1.0`, returning `None`
+/// once `elapsed >= duration` so the animation stops cleanly and returns to 0% CPU.
+pub(crate) fn anim_progress(elapsed: f32, duration: f32) -> Option<f32> {
+    if !elapsed.is_finite() || duration <= 0.0 || elapsed >= duration {
+        None
+    } else {
+        Some((elapsed / duration).clamp(0.0, 1.0))
+    }
+}
+
 impl Win {
     fn is_searching(&self) -> bool {
         !self.search_query.trim().is_empty()
@@ -496,6 +537,25 @@ impl Win {
         self.side_scroll = clamp_scroll(self.side_scroll, sidebar_content_h(), list.h);
     }
 
+    fn start_anim_timer(&self) {
+        unsafe {
+            let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
+        }
+    }
+
+    fn trigger_side_anim(&mut self, idx: usize) {
+        if let Some(slot) = self.side_anim_at.get_mut(idx) {
+            *slot = Some(Instant::now());
+            self.start_anim_timer();
+        }
+    }
+
+    fn has_active_icon_anims(&self) -> bool {
+        self.side_anim_at.iter().any(Option::is_some)
+            || self.search_anim_at.is_some()
+            || self.popup_anim_at.is_some()
+    }
+
     fn set_section(&mut self, s: Section) {
         self.commit_text();
         self.search_query.clear();
@@ -508,12 +568,16 @@ impl Win {
         self.content_h = h;
         self.scroll = 0.0;
         self.open_dd = None;
+        self.popup_anim_at = None;
         self.focus = None;
         self.key_focus = false;
         self.key_buf.clear();
         self.status.clear();
         self.hover = None;
         self.ensure_section_visible_in_sidebar(s);
+        if let Some(idx) = SECTIONS.iter().position(|x| *x == s) {
+            self.trigger_side_anim(idx);
+        }
         match s {
             Section::Display => self.monitors = enumerate_monitors(),
             Section::AskXarr => self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path()),
@@ -871,6 +935,7 @@ impl Win {
             || hsc != self.hover_search_clear
             || hi != self.hover_identity
         {
+            let prev_side = self.hover_side;
             self.hover = hover;
             self.hover_side = side;
             self.hover_close = hc;
@@ -878,6 +943,11 @@ impl Win {
             self.hover_search = hs;
             self.hover_search_clear = hsc;
             self.hover_identity = hi;
+            if side != prev_side {
+                if let Some(i) = side {
+                    self.trigger_side_anim(i);
+                }
+            }
             self.invalidate();
         }
     }
@@ -905,6 +975,11 @@ impl Win {
         if search_rect().contains(lx, ly) {
             self.commit_text();
             self.open_dd = None;
+            self.popup_anim_at = None;
+            if !self.search_focus {
+                self.search_anim_at = Some(Instant::now());
+                self.start_anim_timer();
+            }
             self.search_focus = true;
             self.invalidate();
             return false;
@@ -924,6 +999,7 @@ impl Win {
 
         // An open dropdown consumes the click (select an option or just close).
         if let Some(open) = self.open_dd.take() {
+            self.popup_anim_at = None;
             self.invalidate();
             match hit {
                 Some(Hit::DropOpt(i, o)) => self.pick_option(i, o),
@@ -968,6 +1044,8 @@ impl Win {
                     self.monitors = enumerate_monitors();
                 }
                 self.open_dd = Some(i);
+                self.popup_anim_at = Some(Instant::now());
+                self.start_anim_timer();
             }
             Some(Hit::Text(i)) => self.focus_text(i),
             Some(Hit::KeyField(_)) => {
@@ -1011,6 +1089,7 @@ impl Win {
 
     fn on_wheel(&mut self, delta: i16) {
         self.open_dd = None;
+        self.popup_anim_at = None;
         if self.cursor_x < L::SIDEBAR_W {
             let next = self.side_scroll - (delta as f32 / 120.0) * 34.0;
             self.side_scroll = clamp_scroll(next, sidebar_content_h(), sidebar_list_rect().h);
@@ -1039,6 +1118,7 @@ impl Win {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         if vk == VK_ESCAPE.0 {
             if self.open_dd.take().is_some() {
+                self.popup_anim_at = None;
             } else if self.search_focus || self.is_searching() {
                 self.clear_search();
             } else if self.focus.take().is_some() {
@@ -1086,6 +1166,7 @@ impl Win {
     fn step_anim(&mut self) {
         let flag = |s: &Self, p: &str| s.cur(p).and_then(|v| v.as_bool()).unwrap_or(false);
         let (reduced, fast) = (flag(self, "/appearance/reducedMotion"), flag(self, "/appearance/fastAnimation"));
+        self.reduced_motion = reduced;
         self.motion.configure(reduced, fast);
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
@@ -1121,6 +1202,39 @@ impl Win {
         self.side_pos = self.motion.spring("side", idx as f32, MotionPreset::Page);
         let pill = self.cur("/appearance/notchStyle").and_then(|v| v.as_str()) == Some("floating");
         self.preview_t = self.motion.spring("shape", pill as u8 as f32, MotionPreset::Content);
+
+        for i in 0..SECTIONS.len() {
+            self.side_anim_t[i] = match self.side_anim_at[i] {
+                Some(started) => match anim_progress(started.elapsed().as_secs_f32(), ICON_ANIM_DUR_SECS) {
+                    Some(t) => Some(t),
+                    None => {
+                        self.side_anim_at[i] = None;
+                        None
+                    }
+                },
+                None => None,
+            };
+        }
+        self.search_anim_t = match self.search_anim_at {
+            Some(started) => match anim_progress(started.elapsed().as_secs_f32(), ICON_ANIM_DUR_SECS) {
+                Some(t) => Some(t),
+                None => {
+                    self.search_anim_at = None;
+                    None
+                }
+            },
+            None => None,
+        };
+        self.popup_anim_t = match self.popup_anim_at {
+            Some(started) => match anim_progress(started.elapsed().as_secs_f32(), POPUP_CHECK_ANIM_DUR_SECS) {
+                Some(t) => Some(t),
+                None => {
+                    self.popup_anim_at = None;
+                    None
+                }
+            },
+            None => None,
+        };
     }
 
     /// Draw a rounded rectangle with a crisp 135-deg diagonal Liquid Glass specular rim.
@@ -1302,14 +1416,23 @@ impl Win {
         };
         p.fill_rr(sr, sr_rad, sr_bg);
         p.stroke_rr(sr, sr_rad, sr_border, 1.0);
-        icons::draw_icon_on_ctx(
+        let (search_effect, search_t) = match self.search_anim_t {
+            Some(t) => (SymbolEffect::Bounce, t),
+            None => (SymbolEffect::None, 0.0),
+        };
+        icons::draw_icon_on_ctx_animated(
             p.ctx,
             p.factory,
+            Some(p.brush),
+            None,
             Icon::Search,
             (sr.x + 15.0, sr.y + sr.h * 0.5),
             12.5,
             if self.search_focus { L::TEXT } else { L::TEXT_DIM },
             1.0,
+            search_effect,
+            search_t,
+            self.reduced_motion,
         );
         let text_right_pad = if self.search_query.is_empty() { 10.0 } else { 26.0 };
         let sr_text_r = Rect::new(sr.x + 28.0, sr.y, sr.w - 28.0 - text_right_pad, sr.h);
@@ -1410,7 +1533,12 @@ impl Win {
                 BADGE_SIZE,
                 BADGE_SIZE,
             );
-            p.ios_badge(badge, s.badge_color(), s.icon());
+            let ic = s.icon();
+            let (effect, t) = match self.side_anim_t[i] {
+                Some(progress) => (sidebar_icon_effect(ic, progress), progress),
+                None => (SymbolEffect::None, 0.0),
+            };
+            p.ios_badge_animated(badge, s.badge_color(), ic, effect, t, self.reduced_motion);
             let col = if selected {
                 Rgba::hex(0xFFFFFF, 1.0)
             } else {
@@ -1586,8 +1714,8 @@ impl Win {
             let _ = p.ctx.EndDraw(None, None);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
-            // Keep frames coming only while a spring is moving (idle = 0 % CPU).
-            if self.motion.is_animating() {
+            // Keep frames coming only while a spring or icon effect is moving (idle = 0 % CPU).
+            if self.motion.is_animating() || self.has_active_icon_anims() {
                 let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
             } else {
                 let _ = KillTimer(self.hwnd, TIMER_ANIM);
@@ -1907,7 +2035,15 @@ impl Win {
                 Some(Hit::DropOpt(h, o)) if h == i => Some(o),
                 _ => None,
             };
-            p.popup(popup, &self.option_labels(i), self.selected_option(i), hov);
+            let check_progress = self.popup_anim_t.unwrap_or(1.0);
+            p.popup(
+                popup,
+                &self.option_labels(i),
+                self.selected_option(i),
+                hov,
+                check_progress,
+                self.reduced_motion,
+            );
         }
     }
 }
@@ -2071,6 +2207,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
         let rows = sections::rows(section);
         let (lay, content_h) = sections::layout_rows(&rows);
         let json = serde_json::to_value(store.get()).unwrap_or(Value::Null);
+        let reduced_motion = flag_at(&json, "/appearance/reducedMotion");
         let win = Win {
             hwnd,
             gfx,
@@ -2114,6 +2251,13 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             page_anim: Vec::new(),
             side_pos: 0.0,
             preview_t: 0.0,
+            side_anim_at: [None; SECTIONS.len()],
+            side_anim_t: [None; SECTIONS.len()],
+            search_anim_at: None,
+            search_anim_t: None,
+            popup_anim_at: None,
+            popup_anim_t: None,
+            reduced_motion,
             backdrop_active,
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
@@ -2302,5 +2446,51 @@ mod tests {
         assert!(close_rect().bottom() < search_rect().y);
         assert!(search_rect().bottom() < identity_card_rect().y);
         assert!(identity_card_rect().bottom() < sidebar_list_rect().y);
+    }
+
+    #[test]
+    fn sidebar_icon_effects_match_signature_mapping() {
+        for ic in [Icon::Settings, Icon::Sun, Icon::Brightness, Icon::Globe] {
+            assert_eq!(sidebar_icon_effect(ic, 0.5), SymbolEffect::Rotate);
+        }
+        for ic in [Icon::Bell, Icon::Timer] {
+            assert_eq!(sidebar_icon_effect(ic, 0.5), SymbolEffect::Wiggle);
+        }
+        for ic in [Icon::Volume, Icon::MusicNote, Icon::Wifi] {
+            assert_eq!(sidebar_icon_effect(ic, 0.5), SymbolEffect::VariableWave);
+        }
+        assert_eq!(
+            sidebar_icon_effect(Icon::CheckboxChecked, 0.42),
+            SymbolEffect::DrawOn(0.42)
+        );
+        for ic in [
+            Icon::Copy,
+            Icon::Sparkle,
+            Icon::Scan,
+            Icon::Folder,
+            Icon::WaterDrop,
+            Icon::Cloud,
+            Icon::Grid,
+            Icon::Moon,
+            Icon::Search,
+            Icon::Document,
+        ] {
+            assert_eq!(sidebar_icon_effect(ic, 0.5), SymbolEffect::Bounce);
+        }
+        // Every section in SECTIONS produces a non-None signature effect.
+        for s in SECTIONS {
+            assert_ne!(sidebar_icon_effect(s.icon(), 0.25), SymbolEffect::None);
+        }
+    }
+
+    #[test]
+    fn anim_progress_clamps_and_terminates_cleanly() {
+        assert_eq!(anim_progress(0.0, 0.55), Some(0.0));
+        let mid = anim_progress(0.275, 0.55).unwrap();
+        assert!((mid - 0.5).abs() < 1e-4);
+        assert_eq!(anim_progress(0.55, 0.55), None);
+        assert_eq!(anim_progress(1.0, 0.55), None);
+        assert_eq!(anim_progress(f32::NAN, 0.55), None);
+        assert_eq!(anim_progress(0.1, 0.0), None);
     }
 }
