@@ -20,3 +20,31 @@ cargo build
 if ($LASTEXITCODE -eq 0) { & $x activity --id build --label "Build done" --done }
 else { & $x activity --id build --label "Build failed" --fail }
 ```
+
+## Local API
+
+Off by default; enable Settings > General > Local API and restart. XarrIsland then serves the named pipe
+`\\.\pipe\xarrisland` (current user only, no remote clients). Send one JSON object per line (max 4 KiB);
+each line is answered with `ok` or `error: <reason>`.
+
+```
+{"type":"activity","id":"build","label":"cargo build","value":40,"done":false,"fail":false,"clear":false}
+{"type":"notify","title":"Hello","body":"From a script"}
+```
+
+```powershell
+$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'xarrisland', 'InOut')
+$p.Connect(2000)
+$w = New-Object System.IO.StreamWriter($p); $w.AutoFlush = $true
+$r = New-Object System.IO.StreamReader($p)
+$w.WriteLine('{"type":"notify","title":"Hello","body":"From PowerShell"}')
+$r.ReadLine()   # ok
+$p.Dispose()
+```
+
+```python
+import json
+with open(r'\\.\pipe\xarrisland', 'r+b', buffering=0) as f:
+    f.write((json.dumps({"type": "notify", "title": "Hello", "body": "From Python"}) + "\n").encode())
+    print(f.readline().decode().strip())  # ok
+```

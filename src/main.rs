@@ -2938,6 +2938,9 @@ mod win_app {
             if settings.general.download_activities {
                 crate::platform::downloads::spawn(bus.clone());
             }
+            if settings.general.local_api {
+                crate::platform::local_api::spawn(bus.clone());
+            }
             service_registry.sync_with_settings(&bus, &settings);
 
             // Debug-only smoke hook: open the Settings window at startup.
