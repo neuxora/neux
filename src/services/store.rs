@@ -65,6 +65,8 @@ pub struct GeneralSettings {
     /// Show compact CPU/Net telemetry in the idle pill.
     pub compact_sys_pulse: bool,
     pub mascot: bool,
+    /// Show `xarrisland.exe activity ...` progress in the compact island.
+    pub live_activities: bool,
     pub show_clock: bool,
     /// "battery" | "water" | "tasks" | "none"
     pub status_ring: String,
@@ -82,6 +84,7 @@ impl Default for GeneralSettings {
             minimal: true,
             compact_sys_pulse: false,
             mascot: true,
+            live_activities: true,
             show_clock: true,
             status_ring: "battery".to_string(),
             sound: true,

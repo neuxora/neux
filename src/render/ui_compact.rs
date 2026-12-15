@@ -299,8 +299,22 @@ pub struct CompactViewModel<'a> {
     pub fx: &'a CompactFx,
 }
 
+/// Live Activity (F2) draw input.
+pub struct ActivityView<'a> {
+    pub label: &'a str,
+    pub value: Option<u8>,
+    pub state: crate::services::activities::ActState,
+    /// Other concurrent activities (`+N` badge).
+    pub extra: usize,
+    /// Done/Failed icon pop scale (0.8 -> 1 with overshoot).
+    pub pop: f32,
+    pub anim_time_secs: f32,
+    pub reduced_motion: bool,
+    pub opacity: f32,
+}
+
 #[cfg(windows)]
-pub use win::{control_button, draw_compact_pill, Face};
+pub use win::{control_button, draw_activity, draw_compact_pill, Face};
 
 #[cfg(windows)]
 mod win {
@@ -381,6 +395,68 @@ mod win {
         if fx.w_idle > 0.02 {
             comp.with_layer(layer(fx.w_idle), |c| draw_idle(c, pill, vm, alpha));
         }
+    }
+
+    /// Live Activity: leading ring (spinner when no value) + label + `NN%` + `+N` badge.
+    pub fn draw_activity(comp: &NativeCompositor, pill: &PillRect, v: &ActivityView<'_>) {
+        use crate::services::activities::ActState;
+        let alpha = v.opacity.clamp(0.0, 1.0);
+        if alpha <= 0.02 {
+            return;
+        }
+        let cy = cy_of(pill);
+        let right = pill.right() - cl::INSET;
+        let mut x = pill.left + cl::INSET;
+        let (rcx, r) = (x + cl::RING_R, cl::RING_R - cl::RING_W * 0.5);
+        let done = v.state == ActState::Done;
+        let failed = v.state == ActState::Failed;
+        let frac = if done || failed {
+            1.0
+        } else if let Some(p) = v.value {
+            p as f32 / 100.0
+        } else if v.reduced_motion {
+            0.3
+        } else {
+            // Indeterminate: the arc sweeps 0 -> full on an ease-in-out loop.
+            let ph = (v.anim_time_secs / 1.4).fract();
+            0.5 - 0.5 * (ph * std::f32::consts::TAU).cos()
+        };
+        let col = if done {
+            colors::GREEN
+        } else if failed {
+            colors::RED
+        } else {
+            colors::CYAN
+        };
+        unsafe {
+            crate::render::pages::common::draw_arc_ring(comp, rcx, cy, r, cl::RING_W, frac, col, alpha);
+        }
+        if done {
+            icons::check(comp, (rcx, cy), cl::RING_R * 1.5 * v.pop, 1.0, col, alpha);
+        } else if failed {
+            let d = r * 0.42 * v.pop;
+            comp.stroke_polyline(&[(rcx - d, cy - d), (rcx + d, cy + d)], 1.6, col.fade(alpha), false);
+            comp.stroke_polyline(&[(rcx - d, cy + d), (rcx + d, cy - d)], 1.6, col.fade(alpha), false);
+        }
+        x += cl::RING_R * 2.0 + cl::GAP;
+
+        let mut r_edge = right;
+        if v.extra > 0 {
+            let badge = format!("+{}", v.extra);
+            let w = comp.measure_text(&badge, TextStyle::Caption, true).ceil() + 2.0;
+            put(comp, &badge, TextStyle::Caption, (r_edge - w, r_edge), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, true);
+            r_edge -= w + cl::GAP;
+        }
+        let trailing = match (v.state, v.value) {
+            (ActState::Running, Some(p)) | (ActState::Done, Some(p)) => Some(format!("{p}%")),
+            _ => None,
+        };
+        if let Some(t) = trailing {
+            let w = comp.measure_text(&t, TextStyle::Compact, true).ceil() + 2.0;
+            put(comp, &t, TextStyle::Compact, (r_edge - w, r_edge), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, true);
+            r_edge -= w + cl::GAP;
+        }
+        put(comp, v.label, TextStyle::Compact, (x, r_edge), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
     }
 
     fn cy_of(pill: &PillRect) -> f32 {

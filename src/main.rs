@@ -8,6 +8,18 @@ mod settings_window;
 
 #[cfg(windows)]
 fn main() {
+    // `xarrisland.exe activity ...` is a one-shot client: parse before any GUI init.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(parsed) = services::activities::parse_cli(&args) {
+        let code = match parsed.and_then(win_app::send_activity) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("xarrisland: {e}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
     if let Err(e) = win_app::run() {
         eprintln!("XarrIsland error: {e}");
     }
@@ -182,6 +194,8 @@ mod win_app {
         pages: PagesRuntime,
         /// Text-input focus change to apply once the `APP` borrow is released.
         pending_focus: Option<FocusReq>,
+        /// Live Activities (F2) pushed through WM_COPYDATA.
+        activities: crate::services::activities::Activities,
         // ---- C2: Today / Widgets Hub / Prayer runtime state ----
         notif_svc: Arc<NotificationService>,
         /// Raw (unredacted) Windows notifications; privacy is applied at render time.
@@ -791,6 +805,8 @@ mod win_app {
                 (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
             } else if !self.pages.peeks.is_empty() {
                 (4, PILL_REMINDER)
+            } else if self.settings.general.live_activities && self.activities.primary().is_some() {
+                (3, crate::render::tokens::PILL_ACTIVITY)
             } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
                 if self.settings.music.compact_lyrics {
                     let (w, _) = self.compact_lyric_target_width();
@@ -1222,6 +1238,10 @@ mod win_app {
             if self.media.has_session && self.media.playing && self.overlay_state.is_expanded() {
                 return true;
             }
+            // Live Activity indeterminate spinner.
+            if self.mode == 3 && self.activities.spinner_visible() {
+                return true;
+            }
             // Gentle mascot breathing in compact idle mode.
             if !self.overlay_state.is_expanded()
                 && !self.settings.general.minimal
@@ -1367,6 +1387,7 @@ mod win_app {
                 && self.active_hud.is_none()
                 && self.active_popup.is_none()
                 && self.mode != 4
+                && self.mode != 3
                 && compact_opacity > 0.02;
             let glow_alpha = if expanded_glow {
                 crate::render::tokens::AMBIENT_GLOW_ALPHA * expanded_opacity
@@ -1432,6 +1453,31 @@ mod win_app {
                         p,
                         self.hover_logical,
                         compact_opacity,
+                    );
+                }
+            } else if compact_opacity > 0.02 && self.mode == 3 && self.activities.primary().is_some() {
+                if let Some((a, extra)) = self.activities.primary() {
+                    use crate::services::activities::ActState;
+                    // Done / Failed icon pops 0.8 -> 1 with overshoot; rests at 0.8 while running.
+                    let finished = a.state != ActState::Running;
+                    let pop = self.motion.spring(
+                        "act_pop",
+                        if finished { 1.0 } else { 0.8 },
+                        MotionPreset::Press,
+                    );
+                    crate::render::ui_compact::draw_activity(
+                        &self.compositor,
+                        &pill,
+                        &crate::render::ui_compact::ActivityView {
+                            label: &a.label,
+                            value: a.value,
+                            state: a.state,
+                            extra,
+                            pop,
+                            anim_time_secs: anim_secs,
+                            reduced_motion: reduced,
+                            opacity: compact_opacity,
+                        },
                     );
                 }
             } else if compact_opacity > 0.02 {
@@ -2131,6 +2177,24 @@ mod win_app {
         }
     }
 
+    /// CLI client: deliver an activity update to the running overlay window.
+    pub fn send_activity(m: crate::services::activities::ActivityMsg) -> Result<(), String> {
+        use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW, WM_COPYDATA};
+        let json = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+        unsafe {
+            let hwnd = FindWindowW(w!("XarrIslandOverlayWindow"), None)
+                .map_err(|_| "XarrIsland is not running".to_string())?;
+            let cds = COPYDATASTRUCT {
+                dwData: crate::services::activities::COPYDATA_TAG,
+                cbData: json.len() as u32,
+                lpData: json.as_ptr() as *mut _,
+            };
+            SendMessageW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize));
+        }
+        Ok(())
+    }
+
     pub fn run() -> Result<(), String> {
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2289,6 +2353,7 @@ mod win_app {
                 prayer_rt: PrayerRuntime::new(&settings.prayer, Local::now().naive_local()),
                 ask: None,
                 ocr_toast: None,
+                activities: Default::default(),
                 ocr_running: false,
                 motion: Motion::new(),
                 page_out: None,
@@ -2407,6 +2472,21 @@ mod win_app {
                     app.process_events();
                     handled = true;
                 }
+                windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA => {
+                    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+                    let cds = lparam.0 as *const COPYDATASTRUCT;
+                    if !cds.is_null() && (*cds).dwData == crate::services::activities::COPYDATA_TAG {
+                        let bytes = std::slice::from_raw_parts(
+                            (*cds).lpData as *const u8,
+                            (*cds).cbData as usize,
+                        );
+                        if let Ok(m) = serde_json::from_slice(bytes) {
+                            app.activities.apply(m, Instant::now());
+                            app.render_frame();
+                        }
+                    }
+                    handled = true;
+                }
                 crate::settings_window::WM_APP_OPEN_SETTINGS => {
                     deferred = Some(Deferred::Settings(
                         Arc::clone(&app.settings_store),
@@ -2438,6 +2518,7 @@ mod win_app {
                         }
                         TIMER_CLOCK => {
                             app.refresh_clock();
+                            app.activities.prune(Instant::now());
                             app.tick_pages();
                             app.tick_c2();
                             app.tick_quick();

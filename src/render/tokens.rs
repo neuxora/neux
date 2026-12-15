@@ -98,6 +98,13 @@ pub fn lyric_mode_width(text_w: f32, chrome_w: f32) -> f32 {
     q.clamp(LYRIC_W_MIN, LYRIC_W_MAX)
 }
 
+/// Live Activity compact pill (progress ring + label + percent).
+pub const PILL_ACTIVITY: PillGeometry = PillGeometry {
+    width: 252.0,
+    height: NOTCH_COMPACT_H,
+    corner_radius: 10.0,
+};
+
 pub const PILL_HUD: PillGeometry = PillGeometry {
     width: 236.0,
     height: 34.0,
