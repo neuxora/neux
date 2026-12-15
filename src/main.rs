@@ -3,6 +3,8 @@
 pub mod platform;
 pub mod render;
 pub mod services;
+#[cfg(windows)]
+mod settings_window;
 
 #[cfg(windows)]
 fn main() {
@@ -226,6 +228,7 @@ mod win_app {
     enum Deferred {
         Open(Arc<ShelfStore>, String),
         Drag(Arc<ShelfStore>, String),
+        Settings(Arc<SettingsStore>, EventBus),
     }
 
     /// Run `f` on the app state if it is not currently borrowed.
@@ -1210,6 +1213,15 @@ mod win_app {
                     let next = !self.overlay_state.is_expanded();
                     self.set_expanded(next);
                 }
+                TrayCommand::OpenSettings => unsafe {
+                    // Deferred: the Settings window must not be created while APP is borrowed.
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        self.hwnd,
+                        crate::settings_window::WM_APP_OPEN_SETTINGS,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                },
                 TrayCommand::Exit => unsafe {
                     let _ = DestroyWindow(self.hwnd);
                 },
@@ -1510,6 +1522,16 @@ mod win_app {
             spawn_system_hud_watchers(bus.clone(), Arc::clone(&settings_store));
             service_registry.sync_with_settings(&bus, &settings);
 
+            // Debug-only smoke hook: open the Settings window at startup.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("XARR_OPEN_SETTINGS").is_some() {
+                if let Err(e) =
+                    crate::settings_window::open(Arc::clone(&settings_store), bus.clone())
+                {
+                    eprintln!("XARR_OPEN_SETTINGS failed: {e}");
+                }
+            }
+
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -1558,6 +1580,13 @@ mod win_app {
             match msg {
                 WM_APP_WAKE => {
                     app.process_events();
+                    handled = true;
+                }
+                crate::settings_window::WM_APP_OPEN_SETTINGS => {
+                    deferred = Some(Deferred::Settings(
+                        Arc::clone(&app.settings_store),
+                        app.bus.clone(),
+                    ));
                     handled = true;
                 }
                 WM_APP_TRAY => {
@@ -1777,6 +1806,9 @@ mod win_app {
                 set_dragging_out(true);
                 let _ = shelf.start_drag_blocking(vec![id]);
                 set_dragging_out(false);
+            }
+            Some(Deferred::Settings(store, bus)) => {
+                let _ = crate::settings_window::open(store, bus);
             }
             None => {}
         }
