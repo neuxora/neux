@@ -9,8 +9,10 @@ use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 
 use crate::render::compositor::{rect, Align, LayerFx, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
+use crate::render::motion::MotionPreset;
+use crate::render::pages::common::{is_hot, mix, Ui};
 use crate::render::text_input::{classify_key, KeyAction, TextBuffer};
-use crate::render::tokens::{ask_layout as al, colors, d4_layout as dl, icon_size, Rgba, TextStyle};
+use crate::render::tokens::{ask_layout as al, colors, d4_layout as dl, expanded_layout as el, icon_size, Rgba, TextStyle};
 use crate::render::ui_expanded::{truncate_chars, HitRect};
 use crate::services::ask::{self, compose_prompt, fmt_number, wrap_lines, Intent, Job};
 use crate::services::translate;
@@ -332,7 +334,7 @@ pub unsafe fn draw(
     pill: &PillRect,
     ask: &AskUi,
     input_focused: bool,
-    hover: Option<(f32, f32)>,
+    ui: &Ui<'_>,
     alpha: f32,
 ) -> AskHits {
     comp.fill_squircle(
@@ -343,12 +345,19 @@ pub unsafe fn draw(
     let e = alpha.clamp(0.0, 1.0);
     let pivot = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
     let fx = LayerFx::new(e, 0.97 + 0.03 * e, (0.0, -6.0 * (1.0 - e)), 0.0, pivot);
-    comp.with_layer(fx, |c| draw_body(c, pill, ask, input_focused, hover))
+    comp.with_layer(fx, |c| draw_body(c, pill, ask, input_focused, ui))
 }
 
-/// Segment / chip / round-control fill: FILL, FILL_HOVER while hovered.
-fn fill_for(hovered: bool) -> Rgba {
-    if hovered { colors::FILL_HOVER } else { colors::FILL }
+/// Segment / chip / round-control fill: FILL -> FILL_HOVER by hover amount `t` (spring).
+fn fill_t(t: f32) -> Rgba {
+    mix(colors::FILL, colors::FILL_HOVER, t)
+}
+
+/// Press scale (spring) of `r` around its center.
+fn press_fx(ui: &Ui<'_>, key: &str, r: HitRect) -> LayerFx {
+    let p = ui.spring(&format!("{key}.p"), is_hot(ui.press, r) as u8 as f32, MotionPreset::Press);
+    let scale = 1.0 - (1.0 - el::PRESS_SCALE) * p.clamp(0.0, 1.2);
+    LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5))
 }
 
 fn draw_body(
@@ -356,32 +365,36 @@ fn draw_body(
     pill: &PillRect,
     ask: &AskUi,
     input_focused: bool,
-    hover: Option<(f32, f32)>,
+    ui: &Ui<'_>,
 ) -> AskHits {
     let left = pill.left + dl::INSET;
     let right = pill.right() - dl::INSET;
-    let hot = |r: HitRect| hover.is_some_and(|(x, y)| r.contains(x, y));
     let mut hits = AskHits::default();
 
-    // Tabs: one capsule track with the selection capsule under the active segment, + round close.
+    // Tabs: one capsule track with a selection capsule that slides (spring) between segments.
     let ty = pill.top + 16.0;
     let (ask_w, tr_w, th) = (72.0, 98.0, 28.0);
     hits.ask_tab = HitRect::new(left, ty, left + ask_w, ty + th);
     hits.translate_tab = HitRect::new(left + ask_w, ty, left + ask_w + tr_w, ty + th);
     comp.fill_squircle((left, ty, left + ask_w + tr_w, ty + th), th * 0.5, colors::FILL);
-    let sel = if ask.translate { hits.translate_tab } else { hits.ask_tab };
-    comp.fill_squircle((sel.left + 2.0, sel.top + 2.0, sel.right - 2.0, sel.bottom - 2.0), th * 0.5 - 2.0, colors::FILL_PRESSED);
-    for (r, icon, label, on) in [
-        (hits.ask_tab, Icon::Sparkle, "Ask", !ask.translate),
-        (hits.translate_tab, Icon::Globe, "Translate", ask.translate),
-    ] {
-        let col = if on { colors::TEXT_PRIMARY } else if hot(r) { colors::TEXT_PRIMARY.fade(0.8) } else { colors::TEXT_SECONDARY };
+    let t = ui.spring("ask.tab", ask.translate as u8 as f32, MotionPreset::Content);
+    let (a, b) = (hits.ask_tab, hits.translate_tab);
+    let (sl, sr) = (a.left + (b.left - a.left) * t, a.right + (b.right - a.right) * t);
+    comp.fill_squircle((sl + 2.0, ty + 2.0, sr - 2.0, ty + th - 2.0), th * 0.5 - 2.0, colors::FILL_PRESSED);
+    for (i, (r, icon, label)) in [(a, Icon::Sparkle, "Ask"), (b, Icon::Globe, "Translate")].into_iter().enumerate() {
+        let on = 1.0 - (t - i as f32).abs().min(1.0);
+        let h = ui.hover_t(&format!("ask.tab{i}"), r);
+        let col = mix(mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY.fade(0.8), h), colors::TEXT_PRIMARY, on);
         icons::draw(comp, icon, (r.left + 18.0, ty + th * 0.5), icon_size::INLINE, col, 1.0);
         comp.text(label, TextStyle::Caption, rect(r.left + 32.0, r.top, r.right - 6.0, r.bottom), col, Align::Leading);
     }
     hits.close = HitRect::new(right - th, ty, right, ty + th);
-    comp.fill_squircle((hits.close.left, ty, hits.close.right, ty + th), th * 0.5, fill_for(hot(hits.close)));
-    icons::draw(comp, Icon::Close, (right - th * 0.5, ty + th * 0.5), 12.0, colors::TEXT_PRIMARY, 1.0);
+    let c = hits.close;
+    let ch = ui.hover_t("ask.close", c);
+    comp.with_layer(press_fx(ui, "ask.close", c), |comp| {
+        comp.fill_squircle((c.left, ty, c.right, ty + th), th * 0.5, fill_t(ch));
+        icons::draw(comp, Icon::Close, (right - th * 0.5, ty + th * 0.5), 12.0, colors::TEXT_PRIMARY, 1.0);
+    });
 
     // Input field: capsule FILL (no focus stroke), leading search glyph, text + caret.
     let fy = pill.top + 56.0;
@@ -390,7 +403,7 @@ fn draw_body(
     comp.fill_squircle(
         (f.left, f.top, f.right, f.bottom),
         dl::ASK_FIELD_H * 0.5,
-        fill_for(input_focused || hot(f)),
+        fill_t(ui.hover_t("ask.field", f).max(input_focused as u8 as f32)),
     );
     let cy = fy + dl::ASK_FIELD_H * 0.5;
     icons::draw(comp, Icon::Search, (f.left + 20.0, cy), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
@@ -427,10 +440,17 @@ fn draw_body(
         hits.from_chip = HitRect::new(left, sy, left + chip_w, sy + dl::ASK_CHIP_H);
         let c2 = left + col_w + al::COL_GAP;
         hits.to_chip = HitRect::new(c2, sy, c2 + chip_w, sy + dl::ASK_CHIP_H);
-        for (r, name) in [(hits.from_chip, translate::lang_name(&ask.from)), (hits.to_chip, translate::lang_name(&ask.to))] {
-            comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ASK_CHIP_H * 0.5, fill_for(hot(r)));
-            icons::draw(comp, Icon::Globe, (r.left + 16.0, r.top + dl::ASK_CHIP_H * 0.5), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
-            comp.text(name, TextStyle::Caption, rect(r.left + 30.0, r.top, r.right - 10.0, r.bottom), colors::TEXT_PRIMARY, Align::Leading);
+        for (i, (r, name)) in [(hits.from_chip, translate::lang_name(&ask.from)), (hits.to_chip, translate::lang_name(&ask.to))]
+            .into_iter()
+            .enumerate()
+        {
+            let key = if i == 0 { "ask.from" } else { "ask.to" };
+            let h = ui.hover_t(key, r);
+            comp.with_layer(press_fx(ui, key, r), |comp| {
+                comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ASK_CHIP_H * 0.5, fill_t(h));
+                icons::draw(comp, Icon::Globe, (r.left + 16.0, r.top + dl::ASK_CHIP_H * 0.5), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
+                comp.text(name, TextStyle::Caption, rect(r.left + 30.0, r.top, r.right - 10.0, r.bottom), colors::TEXT_PRIMARY, Align::Leading);
+            });
         }
         icons::chevron(comp, (left + col_w + al::COL_GAP * 0.5, sy + dl::ASK_CHIP_H * 0.5), 12.0, icons::Dir::Right, colors::TEXT_SECONDARY, 1.0);
     } else if let Some(c) = &ask.context {

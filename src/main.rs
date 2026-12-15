@@ -1643,9 +1643,12 @@ mod win_app {
                 });
                 if let Some(a) = self.ask.as_mut() {
                     let focused = self.overlay_state.is_input_focused();
-                    let hits = unsafe {
-                        askui::draw(&self.compositor, &pill, a, focused, self.hover_logical, expanded_opacity)
+                    let ui = crate::render::pages::common::Ui {
+                        fx: &self.ctl_motion,
+                        hover: self.hover_logical,
+                        press: self.press_logical,
                     };
+                    let hits = unsafe { askui::draw(&self.compositor, &pill, a, focused, &ui, expanded_opacity) };
                     a.hits = hits;
                 }
             } else {
