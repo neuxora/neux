@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, Timelike};
 
-use crate::platform::events::{AppEvent, EventBus};
 use crate::render::pages::peek::header_for;
 use crate::render::pages::water::fmt_litres;
 use crate::render::pages::{
@@ -17,7 +16,7 @@ use crate::render::tokens::{colors, peek_layout as kl, Rgba};
 use crate::services::agenda::{due_stage, meeting_text, parse_ical_start, Stage};
 use crate::render::ui_expanded::HitRect;
 use crate::services::focus::{fmt_mmss, FocusService, Phase};
-use crate::services::ical::{fetch_ical_urls, IcalEvent};
+use crate::services::ical::IcalEvent;
 use crate::services::store::SettingsState;
 use crate::services::todo::{date_of, now_naive, shift_anchor, TodoService};
 use crate::services::water::{goal_ml, WaterService};
@@ -26,7 +25,6 @@ use crate::services::water::{goal_ml, WaterService};
 const PEEK_TTL: Duration = Duration::from_secs(30);
 /// Longest tick gap counted as timer time (a sleeping PC must not finish a phase).
 const MAX_TICK_MS: u128 = 10_000;
-const ICAL_REFRESH: Duration = Duration::from_secs(30 * 60);
 
 pub fn today_str() -> String {
     Local::now().format("%Y-%m-%d").to_string()
@@ -47,8 +45,6 @@ pub struct PagesRuntime {
     pub todo: TodoService,
     pub water: WaterService,
     pub ical: Vec<IcalEvent>,
-    ical_url: String,
-    ical_fetched: Option<Instant>,
     pub cal: CalendarUi,
     pub input: TextBuffer,
     pub peeks: VecDeque<Peek>,
@@ -67,8 +63,6 @@ impl PagesRuntime {
             todo: TodoService::open_default(),
             water: WaterService::open_default(&today),
             ical: Vec::new(),
-            ical_url: String::new(),
-            ical_fetched: None,
             cal: CalendarUi {
                 view: if s.todo.calendar_week { CalView::Week } else { CalView::Month },
                 anchor: now,
@@ -203,29 +197,6 @@ impl PagesRuntime {
             subtitle: header_for(PeekSource::Focus).to_string(),
             shown_at: None,
             url: None,
-        });
-    }
-
-    /// Fetch the iCal feed when the URL changed or the cache window passed.
-    pub fn maybe_fetch_ical(&mut self, s: &SettingsState, bus: &EventBus, rt: &tokio::runtime::Runtime) {
-        let url = s.todo.calendar_ics_url.trim().to_string();
-        if url.is_empty() {
-            self.ical.clear();
-            self.ical_url.clear();
-            self.ical_fetched = None;
-            return;
-        }
-        let stale = self.ical_fetched.is_none_or(|t| t.elapsed() > ICAL_REFRESH);
-        if url == self.ical_url && !stale {
-            return;
-        }
-        self.ical_url = url.clone();
-        self.ical_fetched = Some(Instant::now());
-        let bus = bus.clone();
-        rt.spawn(async move {
-            if let Ok(events) = fetch_ical_urls(vec![url]).await {
-                bus.emit(AppEvent::CalendarUpdated(events));
-            }
         });
     }
 

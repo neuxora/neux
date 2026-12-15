@@ -168,27 +168,44 @@ impl AgendaStore {
     }
 
     /// Fetch the configured `.ics` URL when stale (or when the URL changed).
+    /// Single source of truth for iCal fetching: updates both `AgendaStore` and `PagesRuntime`
+    /// via `AppEvent::CalendarUpdated`.
     pub fn refresh_if_due(self: &Arc<Self>, rt: &tokio::runtime::Runtime, bus: &EventBus, url: &str) {
-        let url = url.trim().to_string();
+        let url = url.trim();
         if url.is_empty() {
-            if let Ok(mut e) = self.events.lock() {
-                e.clear();
+            let cleared = self
+                .events
+                .lock()
+                .map(|mut e| {
+                    let was = !e.is_empty();
+                    e.clear();
+                    was
+                })
+                .unwrap_or(false);
+            let had_fetched = self.fetched.lock().map(|mut f| f.take().is_some()).unwrap_or(false);
+            if cleared || had_fetched {
+                bus.emit(AppEvent::CalendarUpdated(Vec::new()));
             }
             return;
         }
-        let due = match self.fetched.lock().ok().and_then(|g| g.clone()) {
-            Some((at, u)) => u != url || at.elapsed() >= REFRESH_EVERY,
-            None => true,
+        let due = match self.fetched.lock() {
+            Ok(g) => match g.as_ref() {
+                Some((at, u)) => u != url || at.elapsed() >= REFRESH_EVERY,
+                None => true,
+            },
+            Err(_) => false,
         };
         if !due || self.inflight.swap(true, Ordering::SeqCst) {
             return;
         }
+        let url = url.to_string();
         let me = Arc::clone(self);
         let bus = bus.clone();
         rt.spawn(async move {
-            if let Ok(events) = fetch_ical_urls(vec![url.clone()]).await {
+            let fetched_events = fetch_ical_urls(vec![url.clone()]).await.ok();
+            if let Some(ref events) = fetched_events {
                 if let Ok(mut e) = me.events.lock() {
-                    *e = events;
+                    *e = events.clone();
                 }
             }
             // Mark attempted even on failure so a bad URL is not hammered every second.
@@ -196,7 +213,9 @@ impl AgendaStore {
                 *f = Some((Instant::now(), url));
             }
             me.inflight.store(false, Ordering::SeqCst);
-            bus.emit(AppEvent::DataRefreshed);
+            if let Some(events) = fetched_events {
+                bus.emit(AppEvent::CalendarUpdated(events));
+            }
         });
     }
 }

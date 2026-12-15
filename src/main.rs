@@ -268,13 +268,14 @@ mod win_app {
         sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler,
         sys_pulse: crate::services::sys_pulse::SystemPulse,
         /// F8: mascot is happy until this instant (Pomodoro phase done / water goal first reached).
-        /// F4: last loopback level and the flag that gates the capture thread.
+        /// F4: last loopback level and the Condvar gate for the capture thread.
         audio_level: f32,
-        audio_pulse_active: Arc<std::sync::atomic::AtomicBool>,
+        audio_pulse_gate: Arc<crate::platform::audio_pulse::AudioPulseGate>,
         happy_until: Option<Instant>,
         /// F8: whether today's water goal was already met at the last tick (None = not sampled yet).
         water_goal_met: Option<bool>,
         /// F1: apps using the microphone / camera, foreground category, Code-focus timing, last nudge.
+        context_gate: Arc<crate::platform::privacy::ContextGate>,
         privacy_mic: Option<String>,
         privacy_cam: Option<String>,
         fg_category: crate::platform::foreground::AppCategory,
@@ -1573,8 +1574,6 @@ mod win_app {
             if peeks_changed || nudge {
                 self.sync_target_springs();
             }
-            self.pages
-                .maybe_fetch_ical(&self.settings, &self.bus, &self.tokio_rt);
         }
 
         /// Smart Flow Mode: true when Pomodoro is actively focusing and popup muting is enabled.
@@ -2105,7 +2104,7 @@ mod win_app {
                 && !expanded
                 && self.media.has_session
                 && self.media.playing;
-            self.audio_pulse_active.store(pulse_on, Ordering::Relaxed);
+            self.audio_pulse_gate.set_active(pulse_on);
             let pulse_lvl = self.motion.spring(
                 "pulse_lvl",
                 if pulse_on { self.audio_level } else { 0.0 },
@@ -2702,9 +2701,13 @@ mod win_app {
                     }
                     AppEvent::SettingsChanged => {
                         self.settings = self.settings_store.get();
+                        self.context_gate.set_enabled(self.settings.general.context_aware);
                         self.pages.focus.timer.apply_settings(&self.settings.pomodoro);
-                        self.pages
-                            .maybe_fetch_ical(&self.settings, &self.bus, &self.tokio_rt);
+                        self.agenda.refresh_if_due(
+                            &self.tokio_rt,
+                            &self.bus,
+                            &self.settings.todo.calendar_ics_url,
+                        );
                         self.prayer_rt
                             .recompute(&self.settings.prayer, Local::now().naive_local());
                         self.service_registry
@@ -2815,7 +2818,7 @@ mod win_app {
                         if onset {
                             self.motion.snap("pulse_kick", 1.0);
                         }
-                        need_render |= self.audio_pulse_active.load(Ordering::Relaxed);
+                        need_render |= self.audio_pulse_gate.is_active();
                     }
                     AppEvent::Activity(m) => {
                         self.activities.apply(m, Instant::now());
@@ -3346,6 +3349,7 @@ mod win_app {
 
             let tokio_rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
+                .thread_name("neux-async")
                 .enable_all()
                 .build()
                 .map_err(|e| format!("tokio runtime failed: {e}"))?;
@@ -3416,7 +3420,10 @@ mod win_app {
             .for_style(classic);
             let top_off = if classic { 0.0 } else { FLOATING_TOP_OFFSET };
 
-            let audio_pulse_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let audio_pulse_gate = Arc::new(crate::platform::audio_pulse::AudioPulseGate::new());
+            let context_gate = Arc::new(crate::platform::privacy::ContextGate::new(
+                settings.general.context_aware,
+            ));
             let mut app_state = AppState {
                 hwnd,
                 taskbar_created_msg,
@@ -3499,9 +3506,10 @@ mod win_app {
                 sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler::new(),
                 sys_pulse: crate::services::sys_pulse::SystemPulse::default(),
                 audio_level: 0.0,
-                audio_pulse_active: Arc::clone(&audio_pulse_active),
+                audio_pulse_gate: Arc::clone(&audio_pulse_gate),
                 happy_until: None,
                 water_goal_met: None,
+                context_gate: Arc::clone(&context_gate),
                 privacy_mic: None,
                 privacy_cam: None,
                 fg_category: Default::default(),
@@ -3519,9 +3527,11 @@ mod win_app {
                 eyedropper_active: false,
                 eyedropper_arm_released: false,
             };
-            app_state
-                .pages
-                .maybe_fetch_ical(&app_state.settings, &app_state.bus, &app_state.tokio_rt);
+            app_state.agenda.refresh_if_due(
+                &app_state.tokio_rt,
+                &app_state.bus,
+                &app_state.settings.todo.calendar_ics_url,
+            );
             app_state.refresh_clock();
             app_state.render_frame();
 
@@ -3553,9 +3563,12 @@ mod win_app {
                 Arc::clone(&settings_store),
             );
             spawn_system_hud_watchers(bus.clone(), Arc::clone(&settings_store));
-            crate::platform::audio_pulse::spawn(bus.clone(), audio_pulse_active);
-            crate::platform::privacy::spawn_privacy_watcher(bus.clone());
-            crate::platform::foreground::spawn_foreground_watcher(bus.clone());
+            crate::platform::audio_pulse::spawn(bus.clone(), audio_pulse_gate);
+            crate::platform::privacy::spawn_privacy_watcher(
+                bus.clone(),
+                Arc::clone(&context_gate),
+            );
+            crate::platform::foreground::spawn_foreground_watcher(bus.clone(), context_gate);
             if settings.general.download_activities {
                 crate::platform::downloads::spawn(bus.clone());
             }

@@ -5,10 +5,57 @@
 //! follower + onset detector) and posts `AppEvent::AudioLevel` at <= 30 Hz.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::platform::events::{AppEvent, EventBus};
+
+/// Shared active gate for the WASAPI loopback capture thread.
+/// Steady-state per-frame updates are lock-free; when inactive the capture thread parks on a
+/// `Condvar` (0 wakeups while media is paused/stopped).
+#[derive(Default)]
+pub struct AudioPulseGate {
+    active: AtomicBool,
+    lock: Mutex<bool>,
+    cvar: Condvar,
+}
+
+impl AudioPulseGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// Update active state; only acquires the mutex and notifies on an edge transition.
+    pub fn set_active(&self, on: bool) {
+        if self.active.load(Ordering::Relaxed) == on {
+            return;
+        }
+        if let Ok(mut guard) = self.lock.lock() {
+            *guard = on;
+            self.active.store(on, Ordering::Release);
+            if on {
+                self.cvar.notify_one();
+            }
+        }
+    }
+
+    /// Block until `active` becomes true.
+    pub fn wait_active(&self) {
+        let Ok(mut guard) = self.lock.lock() else {
+            return;
+        };
+        while !*guard {
+            match self.cvar.wait(guard) {
+                Ok(g) => guard = g,
+                Err(_) => return,
+            }
+        }
+    }
+}
 
 /// Root-mean-square of a block of samples (0 for an empty block).
 pub fn rms(samples: &[f32]) -> f32 {
@@ -69,27 +116,27 @@ impl Pulse {
     }
 }
 
-/// Start the capture thread. It idles (no audio client held) while `active` is false.
+/// Start the capture thread. It parks (0 wakeups, no audio client held) while `gate` is inactive.
 #[cfg(windows)]
-pub fn spawn(bus: EventBus, active: Arc<AtomicBool>) {
+pub fn spawn(bus: EventBus, gate: Arc<AudioPulseGate>) {
     let _ = std::thread::Builder::new()
         .name("audio-pulse".into())
-        .spawn(move || unsafe { thread_main(bus, active) });
+        .spawn(move || unsafe { thread_main(bus, gate) });
 }
 
 #[cfg(windows)]
-unsafe fn thread_main(bus: EventBus, active: Arc<AtomicBool>) {
+unsafe fn thread_main(bus: EventBus, gate: Arc<AudioPulseGate>) {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
     if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
         return;
     }
     loop {
-        if !active.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(150));
+        gate.wait_active();
+        if !gate.is_active() {
             continue;
         }
-        if capture_session(&bus, &active).is_err() {
-            // Device removed / format error: retry after a second.
+        if capture_session(&bus, &gate).is_err() && gate.is_active() {
+            // Device removed / format error: retry after a second while still active.
             std::thread::sleep(Duration::from_secs(1));
         }
     }
@@ -109,9 +156,9 @@ unsafe fn default_endpoint_id() -> windows::core::Result<(windows::Win32::Media:
     Ok((dev, id))
 }
 
-/// One capture session; returns Ok when `active` dropped, Err on any device problem.
+/// One capture session; returns Ok when `gate` dropped, Err on any device problem.
 #[cfg(windows)]
-unsafe fn capture_session(bus: &EventBus, active: &AtomicBool) -> windows::core::Result<()> {
+unsafe fn capture_session(bus: &EventBus, gate: &AudioPulseGate) -> windows::core::Result<()> {
     use std::time::Instant;
     use windows::Win32::Media::Audio::{
         IAudioCaptureClient, IAudioClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
@@ -146,7 +193,7 @@ unsafe fn capture_session(bus: &EventBus, active: &AtomicBool) -> windows::core:
     let mut last_post = Instant::now();
     let mut last_dev_check = Instant::now();
     let mut result = Ok(());
-    'run: while active.load(Ordering::Relaxed) {
+    'run: while gate.is_active() {
         std::thread::sleep(Duration::from_millis(20));
         let (mut sum_sq, mut n) = (0.0f64, 0usize);
         loop {
@@ -200,11 +247,30 @@ unsafe fn capture_session(bus: &EventBus, active: &AtomicBool) -> windows::core:
 }
 
 #[cfg(not(windows))]
-pub fn spawn(_bus: EventBus, _active: Arc<AtomicBool>) {}
+pub fn spawn(_bus: EventBus, _gate: Arc<AudioPulseGate>) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gate_parks_until_activated() {
+        let gate = Arc::new(AudioPulseGate::new());
+        let g = Arc::clone(&gate);
+        let woke = Arc::new(AtomicBool::new(false));
+        let w = Arc::clone(&woke);
+        let handle = std::thread::spawn(move || {
+            g.wait_active();
+            w.store(g.is_active(), Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!woke.load(Ordering::SeqCst));
+        gate.set_active(true);
+        handle.join().unwrap();
+        assert!(woke.load(Ordering::SeqCst));
+        gate.set_active(false);
+        assert!(!gate.is_active());
+    }
 
     #[test]
     fn rms_of_known_blocks() {

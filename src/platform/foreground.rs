@@ -1,6 +1,10 @@
 //! F1 foreground-app awareness: exe name of the foreground window every second -> category.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use crate::platform::events::{AppEvent, EventBus};
+use crate::platform::privacy::ContextGate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppCategory {
@@ -17,10 +21,9 @@ pub fn categorize(exe: &str) -> AppCategory {
         "pycharm64.exe", "rider64.exe", "sublime_text.exe", "zed.exe",
     ];
     const MEETING: [&str; 3] = ["zoom.exe", "ms-teams.exe", "teams.exe"];
-    let e = exe.to_ascii_lowercase();
-    if CODE.contains(&e.as_str()) {
+    if CODE.iter().any(|c| exe.eq_ignore_ascii_case(c)) {
         AppCategory::Code
-    } else if MEETING.contains(&e.as_str()) {
+    } else if MEETING.iter().any(|m| exe.eq_ignore_ascii_case(m)) {
         AppCategory::Meeting
     } else {
         AppCategory::Other
@@ -44,26 +47,40 @@ pub fn should_nudge(
         && since_last_nudge.is_none_or(|s| s >= NUDGE_GAP_SECS)
 }
 
-/// Spawn the 1 s poller; posts only when the category changes.
-pub fn spawn_foreground_watcher(bus: EventBus) {
+/// Spawn the foreground-app poller; parks with 0 wakeups when `context_aware` is disabled,
+/// caches the last foreground HWND/PID to skip redundant `OpenProcess` queries, and posts only on change.
+pub fn spawn_foreground_watcher(bus: EventBus, gate: Arc<ContextGate>) {
     std::thread::Builder::new()
         .name("neux-foreground".to_string())
         .spawn(move || {
             let mut last = AppCategory::Other;
+            let mut last_hwnd: isize = 0;
+            let mut last_pid: u32 = 0;
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                let now = foreground_exe().map(|e| categorize(&e)).unwrap_or_default();
-                if now != last {
-                    last = now;
-                    bus.emit(AppEvent::ForegroundChanged(now));
+                if !gate.is_enabled() {
+                    last_hwnd = 0;
+                    last_pid = 0;
+                    if last != AppCategory::Other {
+                        last = AppCategory::Other;
+                        bus.emit(AppEvent::ForegroundChanged(AppCategory::Other));
+                    }
+                    gate.wait_enabled();
+                    continue;
                 }
+                if let Some(now) = poll_foreground_category(&mut last_hwnd, &mut last_pid) {
+                    if now != last {
+                        last = now;
+                        bus.emit(AppEvent::ForegroundChanged(now));
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
             }
         })
         .ok();
 }
 
 #[cfg(windows)]
-fn foreground_exe() -> Option<String> {
+fn poll_foreground_category(last_hwnd: &mut isize, last_pid: &mut u32) -> Option<AppCategory> {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
@@ -72,27 +89,47 @@ fn foreground_exe() -> Option<String> {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null() {
+        let fg_raw = fg.0 as isize;
+        if fg_raw == *last_hwnd {
             return None;
+        }
+        *last_hwnd = fg_raw;
+        if fg.0.is_null() {
+            *last_pid = 0;
+            return Some(AppCategory::Other);
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
         if pid == 0 {
+            *last_pid = 0;
+            return Some(AppCategory::Other);
+        }
+        if pid == *last_pid {
             return None;
         }
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        *last_pid = pid;
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return Some(AppCategory::Other);
+        };
         let mut buf = [0u16; 520];
         let mut len = buf.len() as u32;
         let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
         let _ = CloseHandle(h);
-        r.ok()?;
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        path.rsplit(['\\', '/']).next().map(str::to_string)
+        if r.is_err() {
+            return Some(AppCategory::Other);
+        }
+        let slice = &buf[..len as usize];
+        let start = slice
+            .iter()
+            .rposition(|&c| c == b'\\' as u16 || c == b'/' as u16)
+            .map_or(0, |i| i + 1);
+        let exe = String::from_utf16_lossy(&slice[start..]);
+        Some(categorize(&exe))
     }
 }
 
 #[cfg(not(windows))]
-fn foreground_exe() -> Option<String> {
+fn poll_foreground_category(_last_hwnd: &mut isize, _last_pid: &mut u32) -> Option<AppCategory> {
     None
 }
 
