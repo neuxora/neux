@@ -78,6 +78,8 @@ pub enum Icon {
     External,
     /// Widgets page (GridView).
     Grid,
+    /// Lyrics quote-bubble toggle.
+    Lyrics,
 }
 
 impl Icon {
@@ -92,7 +94,7 @@ impl Icon {
     }
 
     /// One of every variant (batteries at a few levels) - used by tests and icon galleries.
-    pub const SAMPLES: [Icon; 57] = [
+    pub const SAMPLES: [Icon; 58] = [
         Icon::Play, Icon::Pause, Icon::Previous, Icon::Next, Icon::Volume, Icon::VolumeMute,
         Icon::Brightness, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth, Icon::Battery(0),
         Icon::Battery(5), Icon::Battery(10), Icon::BatteryCharging(0), Icon::BatteryCharging(4),
@@ -103,7 +105,7 @@ impl Icon {
         Icon::Rain, Icon::Snow, Icon::Storm, Icon::Fog, Icon::Night, Icon::Bell, Icon::Sparkle,
         Icon::Search, Icon::Settings, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown,
         Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Scan, Icon::Copy, Icon::External,
-        Icon::Battery(7), Icon::Grid,
+        Icon::Battery(7), Icon::Grid, Icon::Lyrics,
     ];
 
     /// `(Segoe Fluent Icons, Segoe MDL2 Assets)` code points. Both fonts are private-use glyphs;
@@ -167,6 +169,7 @@ impl Icon {
             Icon::Copy => (0xE8C8, 0xE8C8),
             Icon::External => (0xE8A7, 0xE8A7),
             Icon::Grid => (0xE80A, 0xE80A),
+            Icon::Lyrics => (0xE90A, 0xE90A),
         }
     }
 
@@ -263,6 +266,27 @@ pub fn equalizer(
     for (i, h) in equalizer_heights(levels, size).iter().enumerate() {
         let l = x0 + i as f32 * (bw + gap);
         comp.fill_squircle((l, center.1 - h * 0.5, l + bw, center.1 + h * 0.5), 1.5, color.fade(alpha));
+    }
+}
+
+/// 5-bar mini waveform centered on `center`; `size` = max bar height (used in the D6 status bar).
+#[cfg(windows)]
+pub fn waveform(
+    comp: &crate::render::compositor::NativeCompositor,
+    center: (f32, f32),
+    size: f32,
+    levels: [f32; 5],
+    color: Rgba,
+    alpha: f32,
+) {
+    let (bw, gap) = (2.0, 2.0);
+    let total = 5.0 * bw + 4.0 * gap;
+    let x0 = center.0 - total * 0.5;
+    let max = size.max(3.0);
+    for (i, &lvl) in levels.iter().enumerate() {
+        let h = 3.0 + (max - 3.0) * lvl.clamp(0.0, 1.0);
+        let l = x0 + i as f32 * (bw + gap);
+        comp.fill_squircle((l, center.1 - h * 0.5, l + bw, center.1 + h * 0.5), 1.0, color.fade(alpha));
     }
 }
 

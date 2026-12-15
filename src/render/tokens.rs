@@ -127,20 +127,35 @@ pub const PILL_EXPANDED: PillGeometry = PillGeometry {
     corner_radius: 24.0,
 };
 
-/// Preferred expanded height of each page id (content-fit, logical px). Includes the top inset
-/// (12), bottom inset (24, page indicator) and the page body. Unknown ids get a mid-size default.
+/// Expanded island width when Music 2-column synced lyrics split is toggled on.
+pub const PILL_EXPANDED_LYRICS_W: f32 = 590.0;
+
+/// Bottom alpha of the warm album-art ambient gradient glow.
+pub const AMBIENT_GLOW_ALPHA: f32 = 0.32;
+
+/// Preferred expanded height of each page id (content-fit, logical px). Includes the top status
+/// bar (34), bottom inset (24, page indicator) and the page body. Unknown ids get a mid-size default.
 pub fn page_height(page_id: &str) -> f32 {
     match page_id {
-        "music" => 168.0,
-        "shelf" => 180.0,
-        "pomodoro" => 160.0,
-        "todo" => 212.0,
-        "water" => 160.0,
-        "today" => 190.0,
-        "widgets" => 180.0,
-        "prayer" => 190.0,
+        "music" => 184.0,
+        "shelf" => 184.0,
+        "pomodoro" => 182.0,
+        "todo" => 206.0,
+        "water" => 182.0,
+        "today" => 188.0,
+        "widgets" => 188.0,
+        "prayer" => 188.0,
         _ => PILL_EXPANDED.height,
     }
+}
+
+/// Top status bar + edge chevrons layout (D6 Nusa-style shell chrome).
+pub mod header_layout {
+    pub const TOP_PAD: f32 = 8.0;
+    pub const HEIGHT: f32 = 24.0;
+    pub const SIDE_PAD: f32 = 24.0;
+    pub const CHEVRON_W: f32 = 20.0;
+    pub const BATTERY_R: f32 = 6.5;
 }
 
 /// Extra music-page height when the track has synced lyrics (two lyric rows).
@@ -834,15 +849,16 @@ mod tests {
             );
             assert!(h + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
         }
-        assert_eq!(page_height("music"), 168.0);
-        assert_eq!(page_height("shelf"), 180.0);
-        assert_eq!(page_height("pomodoro"), 160.0);
-        assert_eq!(page_height("todo"), 212.0);
-        assert_eq!(page_height("water"), 160.0);
-        assert_eq!(page_height("today"), 190.0);
-        assert_eq!(page_height("widgets"), 180.0);
-        assert_eq!(page_height("prayer"), 190.0);
+        assert_eq!(page_height("music"), 184.0);
+        assert_eq!(page_height("shelf"), 184.0);
+        assert_eq!(page_height("pomodoro"), 182.0);
+        assert_eq!(page_height("todo"), 206.0);
+        assert_eq!(page_height("water"), 182.0);
+        assert_eq!(page_height("today"), 188.0);
+        assert_eq!(page_height("widgets"), 188.0);
+        assert_eq!(page_height("prayer"), 188.0);
         assert_eq!(page_height("unknown"), PILL_EXPANDED.height);
+        assert!(PILL_EXPANDED_LYRICS_W <= MAX_ACTIVE_LOGICAL_W);
         assert!(page_height("music") + MUSIC_LYRIC_EXTRA + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
         assert!(ASK_PANEL_H + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
     }

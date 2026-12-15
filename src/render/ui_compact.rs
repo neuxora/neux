@@ -40,7 +40,7 @@ pub fn choose_state(hud: bool, popup: bool, music: bool, minimal: bool) -> CStat
 }
 
 /// Instrumental gap placeholder shown in compact lyric mode when synced lyrics have a silent gap.
-pub const INSTRUMENTAL_GAP: &str = "\u{266A} \u{00B7} \u{00B7} \u{00B7}";
+pub const INSTRUMENTAL_GAP: &str = "\u{266A}";
 
 /// Horizontal chrome in compact lyric mode: art + insets + gaps + equalizer + overhang padding.
 pub const COMPACT_LYRIC_CHROME_W: f32 = 80.0;
@@ -507,7 +507,7 @@ mod win {
         let cur = vm.synced_lyric_line.unwrap_or(&vm.media.title);
         let t = fx.lyric_t;
         if t >= 0.999 || fx.lyric_prev.is_empty() {
-            put(comp, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+            put(comp, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Center, false);
         } else {
             let clip = rect(span.0, pill.top, span.1.max(span.0 + 2.0), pill.bottom());
             unsafe {
@@ -515,11 +515,11 @@ mod win {
             }
             let prev = LayerFx::new(cl::LYRIC_PREV_ALPHA * (1.0 - t), 1.0, (0.0, -cl::LYRIC_SLIDE * t), 0.0, (0.0, 0.0));
             comp.with_layer(prev, |c| {
-                put(c, &fx.lyric_prev, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false)
+                put(c, &fx.lyric_prev, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Center, false)
             });
             let next = LayerFx::new(t, 1.0, (0.0, cl::LYRIC_SLIDE * (1.0 - t)), 0.0, (0.0, 0.0));
             comp.with_layer(next, |c| {
-                put(c, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false)
+                put(c, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Center, false)
             });
             unsafe {
                 comp.d2d_ctx.PopAxisAlignedClip();
