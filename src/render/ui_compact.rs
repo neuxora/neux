@@ -39,10 +39,35 @@ pub fn choose_state(hud: bool, popup: bool, music: bool, minimal: bool) -> CStat
     }
 }
 
+/// Instrumental gap placeholder shown in compact lyric mode when synced lyrics have a silent gap.
+pub const INSTRUMENTAL_GAP: &str = "\u{266A} \u{00B7} \u{00B7} \u{00B7}";
+
+/// Horizontal chrome in compact lyric mode: art + insets + gaps + equalizer + overhang padding.
+pub const COMPACT_LYRIC_CHROME_W: f32 = 80.0;
+
 /// Line shown next to the album art: synced lyric when enabled & present, else the title.
 pub fn display_line<'a>(show_lyrics: bool, lyric: Option<&'a str>, title: &'a str) -> &'a str {
     if show_lyrics {
         lyric.unwrap_or(title)
+    } else {
+        title
+    }
+}
+
+/// Line rendered in compact lyric mode:
+/// - `show_lyrics && has_synced`: current non-empty lyric line, or `"♪ · · ·"` during an instrumental gap.
+/// - otherwise: falls back to the track title.
+pub fn compact_lyric_display<'a>(
+    show_lyrics: bool,
+    has_synced: bool,
+    current_line: Option<&'a str>,
+    title: &'a str,
+) -> &'a str {
+    if show_lyrics && has_synced {
+        match current_line.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(line) => line,
+            None => INSTRUMENTAL_GAP,
+        }
     } else {
         title
     }
@@ -472,13 +497,22 @@ mod win {
         let eq_a = if vm.media.playing { 1.0 } else { 0.55 };
         icons::equalizer(comp, (right - eq_w * 0.5, cy), cl::EQ_MAX_H, fx.eq, fx.accent, alpha * eq_a);
 
-        // Title / lyric with slide-up + crossfade; the previous line fades to 35% and out.
+        // Normal compact music mode: album art + equalizer only.
+        if !vm.settings.music.compact_lyrics {
+            return;
+        }
+
+        // Lyric mode: current synced lyric / instrumental gap / title with 10 px slide-up + crossfade.
         let span = (left + cl::LEADING + cl::GAP, right - eq_w - cl::GAP);
-        let cur = display_line(vm.settings.music.show_lyrics, vm.synced_lyric_line, &vm.media.title);
+        let cur = vm.synced_lyric_line.unwrap_or(&vm.media.title);
         let t = fx.lyric_t;
         if t >= 0.999 || fx.lyric_prev.is_empty() {
             put(comp, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
         } else {
+            let clip = rect(span.0, pill.top, span.1.max(span.0 + 2.0), pill.bottom());
+            unsafe {
+                comp.d2d_ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
             let prev = LayerFx::new(cl::LYRIC_PREV_ALPHA * (1.0 - t), 1.0, (0.0, -cl::LYRIC_SLIDE * t), 0.0, (0.0, 0.0));
             comp.with_layer(prev, |c| {
                 put(c, &fx.lyric_prev, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false)
@@ -487,6 +521,9 @@ mod win {
             comp.with_layer(next, |c| {
                 put(c, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false)
             });
+            unsafe {
+                comp.d2d_ctx.PopAxisAlignedClip();
+            }
         }
     }
 
@@ -785,5 +822,14 @@ mod tests {
         let f = CompactFx::compute(&mut m, &inp("two"));
         assert_eq!(f.lyric_prev, "one");
         assert!(f.lyric_t < 0.01);
+    }
+
+    #[test]
+    fn compact_lyric_display_handles_gap_and_title_fallback() {
+        assert_eq!(compact_lyric_display(true, true, Some("Hello"), "Song"), "Hello");
+        assert_eq!(compact_lyric_display(true, true, Some("   "), "Song"), INSTRUMENTAL_GAP);
+        assert_eq!(compact_lyric_display(true, true, None, "Song"), INSTRUMENTAL_GAP);
+        assert_eq!(compact_lyric_display(true, false, None, "Song"), "Song");
+        assert_eq!(compact_lyric_display(false, true, Some("Hello"), "Song"), "Song");
     }
 }

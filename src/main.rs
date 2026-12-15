@@ -119,6 +119,7 @@ mod win_app {
     const TIMER_HOVER_CLOSE: usize = 4;
     const TIMER_HUD_DISMISS: usize = 5;
     const TIMER_POPUP_DISMISS: usize = 6;
+    const TIMER_DOCK_HOLD: usize = 7;
 
     const ANIM_FRAME_MS: u32 = 16;
     const CLOCK_TICK_MS: u32 = 1000;
@@ -204,6 +205,13 @@ mod win_app {
         art_accent: Option<(String, Option<crate::render::tokens::Rgba>)>,
         /// Current synced lyric line (restarts the slide-up when it changes).
         lyric_key: String,
+        // ---- D5 ----
+        /// Pointer is currently resting over the page indicator row.
+        indicator_hot: bool,
+        /// Page indicator has expanded into the hover-hold icon dock.
+        dock_open: bool,
+        /// Last non-gap compact lyric pill width (preserved across instrumental gaps).
+        last_lyric_width: f32,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -385,6 +393,59 @@ mod win_app {
         fn current_lyric_line(&self) -> Option<&str> {
             let i = self.current_lyric_index()?;
             Some(self.lyrics.as_ref()?.synced[i].text.as_str())
+        }
+
+        fn has_synced_lyrics(&self) -> bool {
+            self.lyrics.as_ref().is_some_and(|r| !r.synced.is_empty())
+        }
+
+        /// `(current non-empty lyric, next non-empty lyric)` for compact lyric mode.
+        fn compact_lyric_pair(&self) -> (Option<&str>, Option<&str>) {
+            if !self.settings.music.show_lyrics || !self.media.has_session {
+                return (None, None);
+            }
+            let Some(res) = self.lyrics.as_ref() else {
+                return (None, None);
+            };
+            if res.synced.is_empty() {
+                return (None, None);
+            }
+            let cur_idx = self.current_lyric_index();
+            let cur = cur_idx
+                .and_then(|i| res.synced.get(i))
+                .map(|l| l.text.trim())
+                .filter(|s| !s.is_empty());
+            let start_next = cur_idx.map_or(0, |i| i + 1);
+            let next = res.synced[start_next..]
+                .iter()
+                .map(|l| l.text.trim())
+                .find(|s| !s.is_empty());
+            (cur, next)
+        }
+
+        /// Target width for compact lyric mode and whether it comes from a real line (vs gap).
+        fn compact_lyric_target_width(&self) -> (f32, bool) {
+            use crate::render::tokens::{lyric_mode_width, TextStyle, LYRIC_W_MIN};
+            use crate::render::ui_compact::COMPACT_LYRIC_CHROME_W;
+
+            if self.settings.music.show_lyrics && self.has_synced_lyrics() {
+                let (cur, next) = self.compact_lyric_pair();
+                match cur {
+                    Some(c) => {
+                        let wc = self.compositor.measure_text(c, TextStyle::Compact, false);
+                        let wn = next
+                            .map(|n| self.compositor.measure_text(n, TextStyle::Compact, false))
+                            .unwrap_or(0.0);
+                        (lyric_mode_width(wc.max(wn), COMPACT_LYRIC_CHROME_W), true)
+                    }
+                    None => (self.last_lyric_width.max(LYRIC_W_MIN), false),
+                }
+            } else {
+                let wt = self
+                    .compositor
+                    .measure_text(&self.media.title, TextStyle::Compact, false);
+                (lyric_mode_width(wt, COMPACT_LYRIC_CHROME_W), true)
+            }
         }
 
         /// Previous / current / next synced lines for the expanded music page.
@@ -666,36 +727,71 @@ mod win_app {
         }
 
         fn compute_target_mode_and_pill(&self) -> (u8, crate::render::tokens::PillGeometry) {
-            if self.overlay_state.is_expanded() {
-                return (6, PILL_EXPANDED);
-            }
-            if self.active_hud.is_some() {
-                return (5, PILL_HUD);
-            }
-            if self.active_popup.is_some() {
-                return (5, PILL_POPUP);
-            }
-            if self.ocr_toast.is_some() {
-                return (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST);
-            }
-            if !self.pages.peeks.is_empty() {
-                return (4, PILL_REMINDER);
-            }
-            if self.media.has_session && !self.media.title.is_empty() {
-                if self.current_lyric_line().is_some() {
-                    return (0, PILL_COMPACT_LYRICS);
+            let classic = self.is_classic();
+            let (mode, pill) = if self.overlay_state.is_expanded() {
+                let h = if self.ask.is_some() {
+                    crate::render::tokens::ASK_PANEL_H
+                } else {
+                    let pages = self.visible_pages();
+                    let id = pages
+                        .get(self.active_page_idx)
+                        .map(|s| s.as_str())
+                        .unwrap_or("music");
+                    let mut h = crate::render::tokens::page_height(id);
+                    if id == "music"
+                        && self.media.has_session
+                        && !self.media.title.is_empty()
+                        && self.lyric_window().iter().any(|l| l.is_some())
+                    {
+                        h += crate::render::tokens::MUSIC_LYRIC_EXTRA;
+                    }
+                    h
+                };
+                (
+                    6,
+                    crate::render::tokens::PillGeometry {
+                        height: h,
+                        ..PILL_EXPANDED
+                    },
+                )
+            } else if self.active_hud.is_some() {
+                (5, PILL_HUD)
+            } else if self.active_popup.is_some() {
+                (5, PILL_POPUP)
+            } else if self.ocr_toast.is_some() {
+                (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
+            } else if !self.pages.peeks.is_empty() {
+                (4, PILL_REMINDER)
+            } else if self.media.has_session && !self.media.title.is_empty() {
+                if self.settings.music.compact_lyrics {
+                    let (w, _) = self.compact_lyric_target_width();
+                    (
+                        0,
+                        crate::render::tokens::PillGeometry {
+                            width: w,
+                            ..PILL_COMPACT_LYRICS
+                        },
+                    )
+                } else {
+                    (1, PILL_COMPACT_MEDIA)
                 }
-                return (1, PILL_COMPACT_MEDIA);
-            }
-            if self.settings.general.minimal {
-                return (2, PILL_MINIMAL);
-            }
-            (1, PILL_COMPACT_IDLE)
+            } else if self.settings.general.minimal {
+                (2, PILL_MINIMAL)
+            } else {
+                (1, PILL_COMPACT_IDLE)
+            };
+            (mode, pill.for_style(classic))
         }
 
         fn sync_target_springs(&mut self) {
             let prev_mode = self.mode;
             let (next_mode, target_pill) = self.compute_target_mode_and_pill();
+            if next_mode == 0 {
+                let (w, is_line) = self.compact_lyric_target_width();
+                if is_line {
+                    self.last_lyric_width = w;
+                }
+            }
             let preset = SpringPreset::for_transition(prev_mode, next_mode);
             self.mode = next_mode;
             self.overlay_state
@@ -717,12 +813,47 @@ mod win_app {
             self.overlay_state.set_expanded(expanded);
             if !expanded {
                 self.ask = None;
+                self.reset_indicator_dock();
                 self.end_input(true);
             }
             self.sync_target_springs();
         }
 
         // ---- Quick tools: Ask Xarr + Smart OCR ----
+
+        fn reset_indicator_dock(&mut self) {
+            self.indicator_hot = false;
+            self.dock_open = false;
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_DOCK_HOLD);
+            }
+        }
+
+        fn update_indicator_hover(&mut self) {
+            let enabled = self.overlay_state.is_expanded()
+                && self.ask.is_none()
+                && self.settings.appearance.page_icons
+                && self.visible_pages().len() >= 2;
+            let hot = enabled
+                && self
+                    .hover_logical
+                    .is_some_and(|(x, y)| self.expanded_hits.indicator.contains(x, y));
+            if hot && !self.indicator_hot {
+                self.indicator_hot = true;
+                unsafe {
+                    let _ = SetTimer(
+                        self.hwnd,
+                        TIMER_DOCK_HOLD,
+                        crate::render::tokens::indicator_layout::HOLD_MS,
+                        None,
+                    );
+                }
+                self.ensure_anim_timer();
+            } else if !hot && self.indicator_hot {
+                self.reset_indicator_dock();
+                self.ensure_anim_timer();
+            }
+        }
 
         /// Hover must not auto-expand the island over a reminder peek or the OCR toast.
         fn hover_open_allowed(&self) -> bool {
@@ -743,6 +874,7 @@ mod win_app {
                     self.ask = Some(AskUi::new(ctx, &s.translate_from, &s.translate_to));
                 }
             }
+            self.reset_indicator_dock();
             self.set_expanded(true);
             self.begin_input();
             self.sync_target_springs();
@@ -752,6 +884,7 @@ mod win_app {
         fn close_ask(&mut self) {
             self.ask = None;
             self.end_input(true);
+            self.sync_target_springs();
             self.render_frame();
         }
 
@@ -938,6 +1071,9 @@ mod win_app {
                 self.ensure_anim_timer();
             }
             self.active_page_idx = idx;
+            if self.overlay_state.is_expanded() {
+                self.sync_target_springs();
+            }
         }
 
         fn step_page(&mut self, dir: i32) {
@@ -1023,11 +1159,11 @@ mod win_app {
         }
 
         fn current_pill_rect(&self) -> PillRect {
-            // Hover "bump" (design-spec §7): +6 px width, +2 px height while hovering compact.
+            // Hover "bump" (design-spec §7): +BUMP_DW width, +BUMP_DH height while hovering compact.
             let bump = self.motion.value("bump");
             PillRect::centered(
-                self.springs.width.value + self.springs.hud_bounce.value + 6.0 * bump,
-                self.springs.height.value + 2.0 * bump,
+                self.springs.width.value + self.springs.hud_bounce.value + crate::render::tokens::BUMP_DW * bump,
+                self.springs.height.value + crate::render::tokens::BUMP_DH * bump,
                 self.springs.corner_radius.value,
                 self.springs.top_offset.value,
                 self.is_classic(),
@@ -1035,8 +1171,13 @@ mod win_app {
         }
 
         fn render_frame(&mut self) {
-            // Lyric line appearing/disappearing switches compact pill width.
-            if self.compute_target_mode_and_pill().0 != self.mode {
+            // Re-sync springs when mode or dynamic target dimensions (page height, lyrics) change.
+            let (next_mode, next_pill) = self.compute_target_mode_and_pill();
+            if next_mode != self.mode
+                || (next_pill.width - self.springs.width.target).abs() > 0.5
+                || (next_pill.height - self.springs.height.target).abs() > 0.5
+                || (next_pill.corner_radius - self.springs.corner_radius.target).abs() > 0.5
+            {
                 self.sync_target_springs();
             }
             let now = Instant::now();
@@ -1127,11 +1268,22 @@ mod win_app {
                     );
                 }
             } else if compact_opacity > 0.02 {
-                let lyric_owned = self.current_lyric_line().map(str::to_owned);
-                let lyric = lyric_owned.as_deref();
+                let (cur_lyric, _) = self.compact_lyric_pair();
+                let compact_line = crate::render::ui_compact::compact_lyric_display(
+                    self.settings.music.show_lyrics,
+                    self.has_synced_lyrics(),
+                    cur_lyric,
+                    &self.media.title,
+                )
+                .to_string();
                 let focus_label = self.pages.focus_label();
                 // ---- D2 ---- compact animation values (dissolve, icon pop, equalizer, lyric slide).
                 let music = self.media.has_session && !self.media.title.is_empty();
+                let fx_display = if self.settings.music.compact_lyrics {
+                    compact_line.as_str()
+                } else {
+                    ""
+                };
                 let compact_fx = crate::render::ui_compact::CompactFx::compute(
                     &mut self.motion,
                     &crate::render::ui_compact::FxInput {
@@ -1140,11 +1292,7 @@ mod win_app {
                         music,
                         minimal: self.settings.general.minimal,
                         playing: self.media.playing,
-                        display: crate::render::ui_compact::display_line(
-                            self.settings.music.show_lyrics,
-                            lyric,
-                            &self.media.title,
-                        ),
+                        display: fx_display,
                         t: anim_secs,
                         art_accent: crate::render::ui_compact::album_accent(
                             &self.compositor,
@@ -1163,7 +1311,7 @@ mod win_app {
                     active_hud: self.active_hud.as_ref(),
                     active_popup: self.active_popup.as_ref(),
                     hud_level_anim: self.springs.hud_level.value,
-                    synced_lyric_line: lyric,
+                    synced_lyric_line: Some(compact_line.as_str()),
                     clock_text: &self.clock_text,
                     date_text: &self.date_text,
                     anim_time_secs: anim_secs,
@@ -1212,6 +1360,25 @@ mod win_app {
                     .is_some_and(|(x, y)| self.expanded_hits.indicator.contains(x, y));
                 let indicator_hover =
                     self.motion.spring("ind_hover", ind_hot as u8 as f32, MotionPreset::Content);
+                let dock_want =
+                    self.dock_open && self.settings.appearance.page_icons && self.ask.is_none();
+                let dock_t =
+                    self.motion.spring("ind_dock", dock_want as u8 as f32, MotionPreset::Content);
+                let dock_icons: Vec<f32> = (0..pages.len())
+                    .map(|i| {
+                        let delay = if dock_want && !reduced {
+                            i as f32 * crate::render::tokens::indicator_layout::DOCK_STAGGER_SECS
+                        } else {
+                            0.0
+                        };
+                        self.motion.spring_delayed(
+                            &format!("ind_ic{i}"),
+                            dock_want as u8 as f32,
+                            MotionPreset::Content,
+                            delay,
+                        )
+                    })
+                    .collect();
                 let playing = self.media.has_session && self.media.playing;
                 let play_morph =
                     self.motion.spring("play", playing as u8 as f32, MotionPreset::Press);
@@ -1234,6 +1401,8 @@ mod win_app {
                     outgoing,
                     dot_stretch: &dot_stretch,
                     indicator_hover,
+                    dock_t,
+                    dock_icons: &dock_icons,
                     play_morph,
                     pages: &pages_vm,
                     today_view,
@@ -1292,6 +1461,7 @@ mod win_app {
             }
             self.lyrics_track_key = key.clone();
             self.lyrics = None;
+            self.last_lyric_width = crate::render::tokens::LYRIC_W_MIN;
 
             let title = self.media.title.clone();
             let artist = self.media.artist.clone();
@@ -1565,6 +1735,31 @@ mod win_app {
             true
         }
 
+        fn can_toggle_compact_lyrics(&self) -> bool {
+            !self.overlay_state.is_expanded()
+                && self.active_hud.is_none()
+                && self.active_popup.is_none()
+                && self.mode != 4
+                && self.media.has_session
+                && !self.media.title.is_empty()
+        }
+
+        fn toggle_compact_lyrics(&mut self) {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_HOVER_OPEN);
+            }
+            let next = !self.settings.music.compact_lyrics;
+            if !next {
+                self.last_lyric_width = crate::render::tokens::LYRIC_W_MIN;
+            }
+            let _ = self
+                .settings_store
+                .update_patch(serde_json::json!({ "music": { "compactLyrics": next } }));
+            self.settings = self.settings_store.get();
+            self.sync_target_springs();
+            self.render_frame();
+        }
+
         fn handle_left_click(&mut self, lx: f32, ly: f32) {
             if !self.overlay_state.is_expanded() {
                 if self.mode == 4 {
@@ -1585,8 +1780,12 @@ mod win_app {
                     }
                 }
                 if self.current_pill_rect().contains_logical(lx, ly) {
-                    self.set_expanded(true);
-                    self.render_frame();
+                    if !self.settings.appearance.open_click && self.can_toggle_compact_lyrics() {
+                        self.toggle_compact_lyrics();
+                    } else {
+                        self.set_expanded(true);
+                        self.render_frame();
+                    }
                 }
                 return;
             }
@@ -1730,20 +1929,17 @@ mod win_app {
             let taskbar_created_msg = register_taskbar_created_message();
             let _ = add_tray_icon(hwnd);
 
+            let classic = !settings
+                .appearance
+                .notch_style
+                .eq_ignore_ascii_case("floating");
             let init_pill = if settings.general.minimal {
                 PILL_MINIMAL
             } else {
                 PILL_COMPACT_IDLE
-            };
-            let top_off = if settings
-                .appearance
-                .notch_style
-                .eq_ignore_ascii_case("floating")
-            {
-                FLOATING_TOP_OFFSET
-            } else {
-                0.0
-            };
+            }
+            .for_style(classic);
+            let top_off = if classic { 0.0 } else { FLOATING_TOP_OFFSET };
 
             let mut app_state = AppState {
                 hwnd,
@@ -1804,6 +2000,9 @@ mod win_app {
                 press_logical: None,
                 art_accent: None,
                 lyric_key: String::new(),
+                indicator_hot: false,
+                dock_open: false,
+                last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
             };
             app_state
                 .pages
@@ -1975,6 +2174,18 @@ mod win_app {
                             app.sync_target_springs();
                             app.render_frame();
                         }
+                        TIMER_DOCK_HOLD => {
+                            let _ = KillTimer(hwnd, TIMER_DOCK_HOLD);
+                            if app.indicator_hot
+                                && app.overlay_state.is_expanded()
+                                && app.ask.is_none()
+                                && app.settings.appearance.page_icons
+                            {
+                                app.dock_open = true;
+                                app.ensure_anim_timer();
+                                app.render_frame();
+                            }
+                        }
                         _ => {}
                     }
                     handled = true;
@@ -1985,6 +2196,7 @@ mod win_app {
                     let lx = px / app.compositor.effective_scale;
                     let ly = py / app.compositor.effective_scale;
                     app.hover_logical = Some((lx, ly));
+                    app.update_indicator_hover();
 
                     if app.seek_drag_ms.is_some() {
                         app.seek_drag_ms = Some(app.seek_ms_at(lx));
@@ -2038,6 +2250,7 @@ mod win_app {
                     app.tracking_leave = false;
                     app.pointer_inside = false;
                     app.hover_logical = None;
+                    app.reset_indicator_dock();
                     app.ensure_anim_timer(); // bump / indicator hover settle back
                     let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
                     if app.overlay_state.is_expanded() {
@@ -2075,6 +2288,19 @@ mod win_app {
                         // ReleaseCapture sends WM_CAPTURECHANGED synchronously (re-entrant
                         // borrow of APP), so it is called after the borrow ends.
                         release_capture = true;
+                    }
+                    handled = true;
+                }
+                WM_RBUTTONUP => {
+                    let px = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let lx = px / app.compositor.effective_scale;
+                    let ly = py / app.compositor.effective_scale;
+                    if app.settings.appearance.open_click
+                        && app.can_toggle_compact_lyrics()
+                        && app.current_pill_rect().contains_logical(lx, ly)
+                    {
+                        app.toggle_compact_lyrics();
                     }
                     handled = true;
                 }

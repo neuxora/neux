@@ -42,7 +42,12 @@ impl SpringPreset {
             Self::PeekIn
         } else if from_mode == 4 && (to_mode == 1 || to_mode == 2) {
             Self::PeekOut
-        } else if (from_mode == 1 && to_mode == 2) || (from_mode == 2 && to_mode == 1) {
+        } else if (from_mode == 0 && to_mode == 0)
+            || (from_mode == 0 && to_mode == 1)
+            || (from_mode == 1 && to_mode == 0)
+            || (from_mode == 1 && to_mode == 2)
+            || (from_mode == 2 && to_mode == 1)
+        {
             Self::IdleMini
         } else {
             Self::Hud
@@ -284,5 +289,22 @@ mod tests {
         assert_eq!(SpringPreset::for_transition(4, 2), SpringPreset::PeekOut);
         assert_eq!(SpringPreset::for_transition(1, 2), SpringPreset::IdleMini);
         assert_eq!(SpringPreset::for_transition(1, 5), SpringPreset::Hud);
+        // Lyric mode line-to-line and toggle transitions use overdamped IdleMini (no overshoot).
+        assert_eq!(SpringPreset::for_transition(0, 0), SpringPreset::IdleMini);
+        assert_eq!(SpringPreset::for_transition(1, 0), SpringPreset::IdleMini);
+        assert_eq!(SpringPreset::for_transition(0, 1), SpringPreset::IdleMini);
+    }
+
+    #[test]
+    fn lyric_width_spring_has_no_overshoot() {
+        let mut s = Spring1D::new(220.0, SpringPreset::IdleMini);
+        s.set_target(360.0, SpringPreset::IdleMini);
+        let mut max_val = s.value;
+        for _ in 0..180 {
+            s.step(1.0 / 60.0, false, false);
+            max_val = max_val.max(s.value);
+        }
+        assert!(max_val <= 360.05, "IdleMini should not overshoot, got {max_val}");
+        assert!(s.is_settled());
     }
 }

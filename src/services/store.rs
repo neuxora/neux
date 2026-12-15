@@ -194,6 +194,8 @@ pub struct MusicSettings {
     pub show_lyrics: bool,
     /// Lead offset in seconds: 0.0, 0.3, 0.6, 1.0
     pub lyrics_earlier: f32,
+    /// Compact island shows the live lyric line (click toggles) instead of art + equalizer only.
+    pub compact_lyrics: bool,
 }
 
 impl Default for MusicSettings {
@@ -201,6 +203,7 @@ impl Default for MusicSettings {
         Self {
             show_lyrics: true,
             lyrics_earlier: 0.3,
+            compact_lyrics: false,
         }
     }
 }
@@ -662,5 +665,13 @@ mod tests {
         assert_eq!(reset, SettingsState::default());
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn music_compact_lyrics_defaults_false_when_absent() {
+        let parsed: MusicSettings =
+            serde_json::from_str(r#"{"showLyrics":true,"lyricsEarlier":0.6}"#).unwrap();
+        assert!(parsed.show_lyrics);
+        assert!(!parsed.compact_lyrics);
     }
 }

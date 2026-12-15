@@ -76,6 +76,8 @@ pub enum Icon {
     Copy,
     /// Open in new window.
     External,
+    /// Widgets page (GridView).
+    Grid,
 }
 
 impl Icon {
@@ -90,7 +92,7 @@ impl Icon {
     }
 
     /// One of every variant (batteries at a few levels) - used by tests and icon galleries.
-    pub const SAMPLES: [Icon; 56] = [
+    pub const SAMPLES: [Icon; 57] = [
         Icon::Play, Icon::Pause, Icon::Previous, Icon::Next, Icon::Volume, Icon::VolumeMute,
         Icon::Brightness, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth, Icon::Battery(0),
         Icon::Battery(5), Icon::Battery(10), Icon::BatteryCharging(0), Icon::BatteryCharging(4),
@@ -101,7 +103,7 @@ impl Icon {
         Icon::Rain, Icon::Snow, Icon::Storm, Icon::Fog, Icon::Night, Icon::Bell, Icon::Sparkle,
         Icon::Search, Icon::Settings, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown,
         Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Scan, Icon::Copy, Icon::External,
-        Icon::Battery(7),
+        Icon::Battery(7), Icon::Grid,
     ];
 
     /// `(Segoe Fluent Icons, Segoe MDL2 Assets)` code points. Both fonts are private-use glyphs;
@@ -164,6 +166,7 @@ impl Icon {
             Icon::Scan => (0xE8FE, 0xE8FE),
             Icon::Copy => (0xE8C8, 0xE8C8),
             Icon::External => (0xE8A7, 0xE8A7),
+            Icon::Grid => (0xE80A, 0xE80A),
         }
     }
 

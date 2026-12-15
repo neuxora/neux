@@ -36,8 +36,7 @@ pub unsafe fn draw(
     let ui = Ui::from_vm(vm);
     let left = pill.left + el::PAD;
     let right = pill.right() - el::PAD;
-    // The three rows are ~138 px tall inside a ~196 px area: nudge down so it sits optically centered.
-    let y0 = content_top + 12.0;
+    let y0 = content_top + 2.0;
     let accent = if t.phase == Phase::Focus { colors::FOCUS_RING } else { colors::BREAK_RING };
 
     // ---- Row 1: ring + timer + phase line, session dots on the right
@@ -54,12 +53,12 @@ pub unsafe fn draw(
     } else {
         "Ready"
     };
-    let text_l = left + el::ART + 16.0;
+    let text_l = left + el::ART + 14.0;
     put_text(
         comp,
         &fmt_mmss(t.remaining_ms),
         TextStyle::Display,
-        HitRect::new(text_l, y0 - 2.0, text_l + 170.0, y0 + 36.0),
+        HitRect::new(text_l, y0 - 2.0, text_l + 160.0, y0 + 32.0),
         colors::TEXT_PRIMARY,
         Align::Leading,
         alpha,
@@ -68,7 +67,7 @@ pub unsafe fn draw(
         comp,
         &format!("{} \u{00B7} {}", t.phase.label(), state),
         TextStyle::Body,
-        HitRect::new(text_l, y0 + 35.0, text_l + 200.0, y0 + 53.0),
+        HitRect::new(text_l, y0 + 31.0, text_l + 190.0, y0 + 48.0),
         colors::TEXT_SECONDARY,
         Align::Leading,
         alpha,
@@ -79,7 +78,7 @@ pub unsafe fn draw(
         comp,
         &session_caption(t.phase, t.done_in_round),
         TextStyle::Caption,
-        HitRect::new(right - 190.0, y0 + 10.0, right, y0 + 26.0),
+        HitRect::new(right - 180.0, y0 + 6.0, right, y0 + 22.0),
         colors::TEXT_SECONDARY,
         Align::Trailing,
         alpha,
@@ -89,12 +88,12 @@ pub unsafe fn draw(
     for i in 0..SESSIONS_PER_ROUND {
         let x = right - el::FOCUS_DOT * 0.5 - (SESSIONS_PER_ROUND - 1 - i) as f32 * gap;
         let on = ui.spring(&format!("focus.dot{i}"), (i < filled) as u8 as f32, MotionPreset::Content);
-        fill_circle(comp, x, y0 + 38.0, el::FOCUS_DOT * 0.5, colors::FILL_HOVER, alpha);
-        fill_circle(comp, x, y0 + 38.0, el::FOCUS_DOT * 0.5 * on.clamp(0.0, 1.0), accent, alpha);
+        fill_circle(comp, x, y0 + 34.0, el::FOCUS_DOT * 0.5, colors::FILL_HOVER, alpha);
+        fill_circle(comp, x, y0 + 34.0, el::FOCUS_DOT * 0.5 * on.clamp(0.0, 1.0), accent, alpha);
     }
 
     // ---- Row 2: progress + elapsed / total + today's stats
-    let bar_y = y0 + el::ART + 14.0;
+    let bar_y = y0 + el::ART + 10.0;
     progress_bar(comp, left, right, bar_y, t.progress(s), accent, alpha);
     let total = phase_ms(t.phase, s);
     let cap_y = bar_y + el::TRACK_H + 4.0;

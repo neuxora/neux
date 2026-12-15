@@ -245,27 +245,27 @@ pub fn draw(
             colors::TEXT_SECONDARY.fade(alpha),
             Align::Leading,
         );
-        let mut y = r.top + 44.0;
+        let mut y = r.top + 38.0;
         if !content.big.is_empty() {
             let big_style = if comp.measure_text(&content.big, TextStyle::Display, true) <= inner_r - inner_l {
                 TextStyle::Display
             } else {
                 TextStyle::Large
             };
-            let h = if big_style == TextStyle::Display { 42.0 } else { 30.0 };
+            let h = if big_style == TextStyle::Display { 34.0 } else { 26.0 };
             comp.text_tnum(&content.big, big_style, rect(inner_l, y, inner_r, y + h), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
-            y += h + 6.0;
+            y += h + 4.0;
         }
         for line in content.sub.lines().take(3) {
-            comp.text_tnum(line, TextStyle::Caption, rect(inner_l, y, inner_r, y + 16.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
-            y += 16.0;
+            comp.text_tnum(line, TextStyle::Caption, rect(inner_l, y, inner_r, y + 15.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
+            y += 15.0;
         }
         if hot {
-            icons::draw(comp, icons::Icon::ChevronRight, (inner_r - 6.0, r.bottom - 20.0), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+            icons::draw(comp, icons::Icon::ChevronRight, (inner_r - 6.0, r.bottom - 16.0), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
             comp.text(
                 "Tap to change",
                 TextStyle::Caption,
-                rect(inner_l, r.bottom - 30.0, inner_r - 16.0, r.bottom - 10.0),
+                rect(inner_l, r.bottom - 24.0, inner_r - 16.0, r.bottom - 8.0),
                 colors::TEXT_TERTIARY.fade(alpha),
                 Align::Leading,
             );
