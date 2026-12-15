@@ -1,6 +1,7 @@
 pub mod compositor;
 pub mod fonts;
 pub mod gestures;
+pub mod icon_anim;
 pub mod icons;
 pub mod motion;
 pub mod pages;
