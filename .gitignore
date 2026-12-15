@@ -4,3 +4,4 @@ dist/
 src-tauri/target/
 *.log
 target/
+.claude/worktrees/
