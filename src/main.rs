@@ -45,7 +45,8 @@ mod win_app {
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
+        TRACKMOUSEEVENT, VK_CONTROL,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
@@ -53,7 +54,7 @@ mod win_app {
         ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, IDC_ARROW,
         MSG, SW_SHOWNOACTIVATE, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE,
         WM_CAPTURECHANGED, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
         WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
@@ -91,7 +92,10 @@ mod win_app {
     use crate::render::pages::peek;
     use crate::render::pages::PageAction;
     use crate::render::pages::runtime::{PageEffect, PagesRuntime};
+    use crate::render::quick::ask::{self as askui, AskEffect, AskUi};
+    use crate::render::quick::ocr_toast::{self, OcrToast, ToastAction, ToastKind};
     use crate::render::text_input::{classify_key, KeyAction};
+    use crate::services::ask as ask_svc;
     use crate::render::tokens::{
         FLOATING_TOP_OFFSET, PILL_COMPACT_IDLE, PILL_COMPACT_LYRICS, PILL_COMPACT_MEDIA,
         PILL_EXPANDED, PILL_HUD, PILL_MINIMAL, PILL_POPUP, PILL_REMINDER,
@@ -181,6 +185,10 @@ mod win_app {
         agenda: Arc<AgendaStore>,
         weather: Arc<WeatherStore>,
         prayer_rt: PrayerRuntime,
+        /// Quick tools: Ask Xarr panel, Smart OCR toast, OCR capture in flight.
+        ask: Option<AskUi>,
+        ocr_toast: Option<OcrToast>,
+        ocr_running: bool,
     }
 
     thread_local! {
@@ -645,6 +653,9 @@ mod win_app {
             if self.active_popup.is_some() {
                 return (5, PILL_POPUP);
             }
+            if self.ocr_toast.is_some() {
+                return (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST);
+            }
             if !self.pages.peeks.is_empty() {
                 return (4, PILL_REMINDER);
             }
@@ -683,9 +694,121 @@ mod win_app {
             }
             self.overlay_state.set_expanded(expanded);
             if !expanded {
+                self.ask = None;
                 self.end_input(true);
             }
             self.sync_target_springs();
+        }
+
+        // ---- Quick tools: Ask Xarr + Smart OCR ----
+
+        /// Hover must not auto-expand the island over a reminder peek or the OCR toast.
+        fn hover_open_allowed(&self) -> bool {
+            self.pages.peeks.is_empty() && self.ocr_toast.is_none()
+        }
+
+        /// Ctrl+Alt+Space (toggle) or OCR handoff (`context`): open the Ask Xarr panel in input mode.
+        fn open_ask(&mut self, context: Option<String>) {
+            self.ocr_toast = None;
+            match (self.ask.as_mut(), context) {
+                (Some(_), None) => {
+                    self.close_ask();
+                    return;
+                }
+                (Some(a), Some(c)) => a.set_context(c),
+                (None, ctx) => {
+                    let s = &self.settings.ask_xarr;
+                    self.ask = Some(AskUi::new(ctx, &s.translate_from, &s.translate_to));
+                }
+            }
+            self.set_expanded(true);
+            self.begin_input();
+            self.sync_target_springs();
+            self.render_frame();
+        }
+
+        fn close_ask(&mut self) {
+            self.ask = None;
+            self.end_input(true);
+            self.render_frame();
+        }
+
+        fn apply_ask_effect(&mut self, fx: AskEffect) {
+            match fx {
+                AskEffect::None => return,
+                AskEffect::Redraw => {}
+                AskEffect::Close => {
+                    self.close_ask();
+                    return;
+                }
+                AskEffect::Focus => self.begin_input(),
+                AskEffect::Send(id, job) => {
+                    let model = self.settings.ask_xarr.model.clone();
+                    ask_svc::spawn_job(&self.tokio_rt, self.bus.clone(), id, job, model);
+                }
+                AskEffect::Copy(text) => {
+                    // Clipboard writes happen off the UI thread.
+                    self.tokio_rt.spawn_blocking(move || {
+                        let _ = crate::platform::clipboard::set_clipboard_unicode_text(&text);
+                    });
+                }
+                AskEffect::SaveLangs(from, to) => {
+                    let _ = self.settings_store.update_patch(serde_json::json!({
+                        "askXarr": { "translateFrom": from, "translateTo": to }
+                    }));
+                    self.settings = self.settings_store.get();
+                }
+            }
+            self.render_frame();
+        }
+
+        /// Ctrl+Alt+T: launch the screen clip + offline OCR on the tokio runtime.
+        fn start_ocr(&mut self) {
+            if self.ocr_running {
+                return;
+            }
+            self.ocr_running = true;
+            self.ocr_toast = Some(OcrToast::new(ToastKind::Capturing));
+            let bus = self.bus.clone();
+            self.tokio_rt.spawn(async move {
+                let _ = crate::platform::ocr::run_smart_ocr_capture(bus).await;
+            });
+            self.sync_target_springs();
+            self.render_frame();
+        }
+
+        fn on_ocr_result(&mut self, r: crate::platform::ocr::SmartOcrResult) {
+            self.ocr_running = false;
+            let toast = OcrToast::from_result(&r);
+            match (self.ask.as_mut(), &toast.kind) {
+                // Ask Xarr already open: hand the text straight in as context.
+                (Some(a), ToastKind::Done { text }) => {
+                    a.set_context(text.clone());
+                    self.ocr_toast = None;
+                }
+                _ => self.ocr_toast = Some(toast),
+            }
+            self.sync_target_springs();
+        }
+
+        fn apply_toast_action(&mut self, act: ToastAction) {
+            match act {
+                ToastAction::None => {}
+                ToastAction::Ask(text) => self.open_ask(Some(text)),
+                ToastAction::Dismiss => {
+                    self.ocr_toast = None;
+                    self.sync_target_springs();
+                    self.render_frame();
+                }
+            }
+        }
+
+        /// 1 Hz: auto-dismiss the OCR toast.
+        fn tick_quick(&mut self) {
+            if self.ocr_toast.as_ref().is_some_and(|t| t.expired(Instant::now())) {
+                self.ocr_toast = None;
+                self.sync_target_springs();
+            }
         }
 
         /// Enter text-input focus mode (field click). Win32 side runs after the borrow.
@@ -908,7 +1031,14 @@ mod win_app {
                 .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint);
 
             self.pages.peek_hits.clear();
-            if compact_opacity > 0.02 && self.mode == 4 && !self.pages.peeks.is_empty() {
+            if compact_opacity > 0.02 && self.mode == 4 && self.ocr_toast.is_some() {
+                if let Some(t) = self.ocr_toast.as_mut() {
+                    let hits = unsafe {
+                        ocr_toast::draw(&self.compositor, &pill, t, self.hover_logical, compact_opacity)
+                    };
+                    t.hits = hits;
+                }
+            } else if compact_opacity > 0.02 && self.mode == 4 && !self.pages.peeks.is_empty() {
                 if let Some(p) = self.pages.peeks.front() {
                     self.pages.peek_hits = unsafe {
                         peek::draw(&self.compositor, &pill, p, self.hover_logical, compact_opacity)
@@ -972,6 +1102,13 @@ mod win_app {
                 };
                 self.expanded_hits =
                     draw_expanded_notch(&self.compositor, &pill, &vm, album_bmp.as_ref());
+                if let Some(a) = self.ask.as_mut() {
+                    let focused = self.overlay_state.is_input_focused();
+                    let hits = unsafe {
+                        askui::draw(&self.compositor, &pill, a, focused, self.hover_logical, expanded_opacity)
+                    };
+                    a.hits = hits;
+                }
             } else {
                 self.expanded_hits = ExpandedHitTargets::default();
             }
@@ -1128,6 +1265,17 @@ mod win_app {
                     AppEvent::DataRefreshed => {
                         need_render = true;
                     }
+                    AppEvent::HotkeyAskXarr => self.open_ask(None),
+                    AppEvent::HotkeySmartOcr => self.start_ocr(),
+                    AppEvent::OcrResult(r) => {
+                        self.on_ocr_result(r);
+                        need_render = true;
+                    }
+                    AppEvent::AskReply { id, result } => {
+                        if self.ask.as_mut().is_some_and(|a| a.apply_reply(id, result)) {
+                            need_render = true;
+                        }
+                    }
                     AppEvent::RequestExit => unsafe {
                         let _ = DestroyWindow(self.hwnd);
                         return;
@@ -1263,6 +1411,11 @@ mod win_app {
         fn handle_left_click(&mut self, lx: f32, ly: f32) {
             if !self.overlay_state.is_expanded() {
                 if self.mode == 4 {
+                    if let Some(t) = &self.ocr_toast {
+                        let act = t.click(lx, ly);
+                        self.apply_toast_action(act);
+                        return;
+                    }
                     let hit = self
                         .pages
                         .peek_hits
@@ -1278,6 +1431,12 @@ mod win_app {
                     self.set_expanded(true);
                     self.render_frame();
                 }
+                return;
+            }
+
+            if let Some(a) = self.ask.as_mut() {
+                let fx = a.click(lx, ly);
+                self.apply_ask_effect(fx);
                 return;
             }
 
@@ -1485,6 +1644,9 @@ mod win_app {
                 agenda: Arc::new(AgendaStore::new()),
                 weather: Arc::new(WeatherStore::new()),
                 prayer_rt: PrayerRuntime::new(&settings.prayer, Local::now().naive_local()),
+                ask: None,
+                ocr_toast: None,
+                ocr_running: false,
             };
             app_state
                 .pages
@@ -1615,6 +1777,7 @@ mod win_app {
                             app.refresh_clock();
                             app.tick_pages();
                             app.tick_c2();
+                            app.tick_quick();
                             app.win_transparency = windows_transparency_enabled();
                             if app.settings.display.monitor_mode == "follow_cursor" {
                                 app.reposition_and_resize();
@@ -1627,7 +1790,7 @@ mod win_app {
                             let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
                             if app.pointer_inside
                                 && !app.settings.appearance.open_click
-                                && app.pages.peeks.is_empty()
+                                && app.hover_open_allowed()
                             {
                                 app.set_expanded(true);
                                 app.render_frame();
@@ -1702,7 +1865,7 @@ mod win_app {
                         let _ = KillTimer(hwnd, TIMER_HOVER_CLOSE);
                         if !app.overlay_state.is_expanded()
                             && !app.settings.appearance.open_click
-                            && app.pages.peeks.is_empty()
+                            && app.hover_open_allowed()
                         {
                             let _ = SetTimer(hwnd, TIMER_HOVER_OPEN, HOVER_OPEN_DELAY_MS, None);
                         }
@@ -1760,13 +1923,30 @@ mod win_app {
                     handled = true;
                 }
                 WM_CHAR if app.overlay_state.is_input_focused() => {
-                    if app.pages.input.push_utf16(wparam.0 as u16) {
+                    if let Some(a) = app.ask.as_mut() {
+                        let fx = a.on_char(wparam.0 as u16);
+                        app.apply_ask_effect(fx);
+                    } else if app.pages.input.push_utf16(wparam.0 as u16) {
                         app.render_frame();
                     }
                     handled = true;
                 }
                 WM_KEYDOWN if app.overlay_state.is_input_focused() => {
-                    app.handle_input_key(wparam.0 as u32);
+                    if let Some(a) = app.ask.as_mut() {
+                        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                        let fx = a.on_key(wparam.0 as u32, ctrl);
+                        app.apply_ask_effect(fx);
+                    } else {
+                        app.handle_input_key(wparam.0 as u32);
+                    }
+                    handled = true;
+                }
+                WM_MOUSEWHEEL if app.ask.is_some() => {
+                    let notches = ((wparam.0 >> 16) as u16 as i16 as i32) / 120;
+                    if let Some(a) = app.ask.as_mut() {
+                        let fx = a.on_wheel(notches);
+                        app.apply_ask_effect(fx);
+                    }
                     handled = true;
                 }
                 WM_KILLFOCUS => {

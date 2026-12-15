@@ -107,6 +107,8 @@ pub enum AppEvent {
     CalendarUpdated(Vec<crate::services::ical::IcalEvent>),
     /// Background data (agenda, weather, notification access) changed: re-render.
     DataRefreshed,
+    /// Ask Xarr background job finished (`id` matches the request the UI issued).
+    AskReply { id: u64, result: Result<String, String> },
     RequestExit,
 }
 
