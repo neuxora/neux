@@ -282,7 +282,7 @@ fn poll_smtc_state(
         GlobalSystemMediaTransportControlsSessionManager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus,
     };
-    use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+    use windows::Storage::Streams::IRandomAccessStreamReference;
 
     let Ok(mgr) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.get())
@@ -316,42 +316,34 @@ fn poll_smtc_state(
         })
         .unwrap_or((0, 0));
 
-    let (title, artist, album, thumb_ref): (
-        String,
-        String,
-        String,
-        Option<IRandomAccessStreamReference>,
-    ) = session
+    let props_res: Option<(String, String, String, Option<IRandomAccessStreamReference>)> = session
         .TryGetMediaPropertiesAsync()
         .and_then(|op| op.get())
+        .ok()
         .map(|props| {
             let t = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
             let a = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
             let al = props.AlbumTitle().map(|s| s.to_string_lossy()).unwrap_or_default();
             let thumb = props.Thumbnail().ok();
             (t, a, al, thumb)
-        })
-        .unwrap_or_default();
-
-    let track_key = format!("{source_app}::{title}::{artist}::{album}");
-    if track_key != *last_art_track_key {
-        *last_art_track_key = track_key;
-        *last_art_hash = thumb_ref.and_then(|thumb| {
-            let stream = thumb.OpenReadAsync().ok()?.get().ok()?;
-            let size = stream.Size().ok()?;
-            if size == 0 || size > 10 * 1024 * 1024 {
-                return None;
-            }
-            let input = stream.GetInputStreamAt(0).ok()?;
-            let reader = DataReader::CreateDataReader(&input).ok()?;
-            let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()?;
-            let mut buf = vec![0u8; loaded as usize];
-            reader.ReadBytes(&mut buf).ok()?;
-            let hash = fnv1a_hex(&buf);
-            let mime = sniff_image_mime(&buf);
-            art_cache.insert(hash.clone(), buf, mime);
-            Some(hash)
         });
+
+    let (title, artist, album, thumb_ref) = match props_res {
+        Some(v) => v,
+        None => (String::new(), String::new(), String::new(), None),
+    };
+
+    // Preserve previous art state on transient SMTC failures or empty titles; on track change
+    // clear art and retry every poll while `last_art_hash` is still None.
+    if !title.is_empty() {
+        let track_key = format!("{source_app}::{title}::{artist}::{album}");
+        if track_key != *last_art_track_key {
+            *last_art_track_key = track_key;
+            *last_art_hash = None;
+        }
+        if last_art_hash.is_none() {
+            *last_art_hash = thumb_ref.and_then(|thumb| read_thumbnail_to_cache(&thumb, art_cache));
+        }
     }
 
     MediaState {
@@ -365,6 +357,44 @@ fn poll_smtc_state(
         source_app,
         has_session: true,
     }
+}
+
+#[cfg(windows)]
+fn read_thumbnail_to_cache(
+    thumb: &windows::Storage::Streams::IRandomAccessStreamReference,
+    art_cache: &ArtCache,
+) -> Option<String> {
+    use windows::Storage::Streams::DataReader;
+
+    let stream = thumb.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > 10 * 1024 * 1024 {
+        return None;
+    }
+    let target = size as usize;
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    let mut buf = Vec::with_capacity(target);
+    while buf.len() < target {
+        let remaining = (target - buf.len()) as u32;
+        let loaded = reader.LoadAsync(remaining).ok()?.get().ok()?;
+        if loaded == 0 {
+            break;
+        }
+        let mut chunk = vec![0u8; loaded as usize];
+        reader.ReadBytes(&mut chunk).ok()?;
+        buf.extend_from_slice(&chunk);
+    }
+    if buf.len() != target {
+        return None;
+    }
+    let mime = sniff_image_mime(&buf);
+    if mime == "application/octet-stream" {
+        return None;
+    }
+    let hash = fnv1a_hex(&buf);
+    art_cache.insert(hash.clone(), buf, mime);
+    Some(hash)
 }
 
 #[cfg(test)]

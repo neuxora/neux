@@ -269,6 +269,36 @@ pub fn equalizer(
     }
 }
 
+/// Solid-filled double-triangle skip glyph (`<<` when `!is_next`, `>>` when `is_next`), matching
+/// `play_pause_morph`'s crisp solid Apple/Nusa transport style.
+#[cfg(windows)]
+pub fn skip_glyph(
+    comp: &crate::render::compositor::NativeCompositor,
+    center: (f32, f32),
+    size: f32,
+    is_next: bool,
+    color: Rgba,
+    alpha: f32,
+) {
+    let dir = if is_next { 1.0f32 } else { -1.0f32 };
+    let hw = size * 0.50;
+    let hh = size * 0.36;
+    let col = color.fade(alpha);
+    // Two adjacent solid triangles pointing in `dir`.
+    let t1 = [
+        (center.0 - dir * hw, center.1 - hh),
+        (center.0, center.1),
+        (center.0 - dir * hw, center.1 + hh),
+    ];
+    let t2 = [
+        (center.0, center.1 - hh),
+        (center.0 + dir * hw, center.1),
+        (center.0, center.1 + hh),
+    ];
+    comp.fill_polygon(&t1, col, 1.0);
+    comp.fill_polygon(&t2, col, 1.0);
+}
+
 /// 5-bar mini waveform centered on `center`; `size` = max bar height (used in the D6 status bar).
 #[cfg(windows)]
 pub fn waveform(

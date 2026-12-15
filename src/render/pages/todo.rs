@@ -14,7 +14,7 @@ use crate::render::pages::common::{
     row_hover, separator, Ui,
 };
 use crate::render::pages::{CalView, PageAction};
-use crate::render::tokens::{colors, expanded_layout as el, page_layout as pl, todo_layout as tl, Rgba, TextStyle};
+use crate::render::tokens::{colors, expanded_layout as el, header_layout as hl, page_layout as pl, todo_layout as tl, Rgba, TextStyle};
 use crate::render::ui_expanded::{truncate_chars, ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::todo::{can_toggle, display_order, items_on, week_start, DayItem};
 
@@ -68,8 +68,8 @@ pub unsafe fn draw(
     hits: &mut ExpandedHitTargets,
 ) {
     let ui = Ui::from_vm(vm);
-    let left = pill.left + 24.0;
-    let right = pill.right() - 24.0;
+    let left = pill.left + hl::SIDE_PAD;
+    let right = pill.right() - hl::SIDE_PAD;
     let total_w = (right - left).max(200.0);
     let h = (content_bottom - content_top).max(96.0);
 
@@ -77,7 +77,7 @@ pub unsafe fn draw(
     let l_right = split_x - 10.0;
     let card_l = split_x + 4.0;
     let card_top = content_top + 4.0;
-    let card_bottom = content_bottom - 4.0;
+    let card_bottom = content_bottom - 6.0;
 
     let (done, total) = vm.pages.todo.progress_today(vm.pages.now_secs);
     let cal_mode = vm.pages.cal.view == CalView::Week && !vm.pages.input_focused;

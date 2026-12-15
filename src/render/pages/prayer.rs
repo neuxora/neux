@@ -185,10 +185,10 @@ pub fn draw(
     use crate::render::compositor::{rect, Align};
     use crate::render::icons::{self, Icon};
     use crate::render::pages::common::progress_bar;
-    use crate::render::tokens::{colors, icon_size, Rgba, TextStyle};
+    use crate::render::tokens::{colors, header_layout as hl, icon_size, Rgba, TextStyle};
 
-    let left = pill.left + 24.0;
-    let right = pill.right() - 24.0;
+    let left = pill.left + hl::SIDE_PAD;
+    let right = pill.right() - hl::SIDE_PAD;
     let h = (content_bottom - content_top).max(96.0);
 
     if !view.enabled {
@@ -215,7 +215,7 @@ pub fn draw(
 
     // Faint vertical hairline divider.
     comp.fill_squircle(
-        (div_x, y0 + 2.0, div_x + 1.0, y0 + 100.0),
+        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 98.0).min(content_bottom - 6.0)),
         0.0,
         hairline.fade(alpha),
     );

@@ -7,7 +7,7 @@ use crate::render::compositor::{squircle_path, Align, LayerFx, NativeCompositor,
 use crate::render::motion::MotionPreset;
 use crate::render::pages::common::{fill_circle, is_hot, mix, progress_bar, put_text, put_text_tnum, Ui};
 use crate::render::pages::PageAction;
-use crate::render::tokens::{colors, expanded_layout as el, Rgba, TextStyle};
+use crate::render::tokens::{colors, expanded_layout as el, header_layout as hl, Rgba, TextStyle};
 use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::focus::{fmt_mmss, phase_ms, Phase, SESSIONS_PER_ROUND};
 use crate::services::store::PomodoroSettings;
@@ -110,8 +110,8 @@ pub unsafe fn draw(
     let t = &f.timer;
     let ui = Ui::from_vm(vm);
 
-    let left = pill.left + 24.0;
-    let right = pill.right() - 24.0;
+    let left = pill.left + hl::SIDE_PAD;
+    let right = pill.right() - hl::SIDE_PAD;
     let total_w = (right - left).max(200.0);
     let h = (content_bottom - content_top).max(96.0);
     let y0 = content_top + ((h - 104.0) * 0.5).max(2.0);
@@ -125,7 +125,7 @@ pub unsafe fn draw(
 
     // Faint 1px vertical hairline divider.
     comp.fill_squircle(
-        (div_x, y0 + 2.0, div_x + 1.0, y0 + 100.0),
+        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 98.0).min(content_bottom - 6.0)),
         0.0,
         HAIRLINE.fade(alpha),
     );
