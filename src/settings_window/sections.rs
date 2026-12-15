@@ -247,6 +247,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Xarr mascot", "/general/mascot"),
             toggle("Live Activities", "/general/liveActivities"),
             toggle("Downloads as activities (restart)", "/general/downloadActivities"),
+            toggle("Local API (restart)", "/general/localApi"),
             toggle("Date & time", "/general/showClock"),
             row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
             toggle("Reminder sounds", "/general/sound"),

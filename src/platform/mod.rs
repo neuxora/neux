@@ -7,6 +7,7 @@ pub mod events;
 pub mod foreground;
 pub mod fullscreen;
 pub mod input_hook;
+pub mod local_api;
 pub mod media;
 pub mod monitors;
 pub mod notifications;
