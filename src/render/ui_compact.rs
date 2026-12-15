@@ -426,7 +426,7 @@ mod win {
             clock_end = x + w + cl::GAP;
         }
         if g.mascot {
-            draw_mascot(comp, right - 8.5, cy, vm.anim_time_secs, alpha);
+            draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, alpha);
         } else if g.show_clock {
             put(comp, vm.date_text, TextStyle::Compact, (clock_end, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
         }
@@ -458,13 +458,13 @@ mod win {
 
     /// Flat vector buddy: solid accent capsule with black eyes (no outline), gentle bob + blink.
     fn draw_mascot(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, alpha: f32) {
-        let y = cy + (t * 2.4).sin() * 1.1;
-        comp.fill_squircle((cx - 8.5, y - 7.0, cx + 8.5, y + 7.0), 6.5, colors::BLUE.fade(0.95 * alpha));
-        let eye_ry = if t % 4.5 > 4.35 { 0.45 } else { 1.6 };
-        for dx in [-3.0_f32, 3.0] {
+        let y = cy + (t * 2.4).sin() * 0.9;
+        comp.fill_squircle((cx - 8.0, y - 6.5, cx + 8.0, y + 6.5), 6.0, colors::BLUE.fade(0.95 * alpha));
+        let eye_ry = if t % 4.5 > 4.35 { 0.45 } else { 1.5 };
+        for dx in [-2.8_f32, 2.8] {
             comp.fill_squircle(
-                (cx + dx - 1.4, y - 0.5 - eye_ry, cx + dx + 1.4, y - 0.5 + eye_ry),
-                1.4,
+                (cx + dx - 1.3, y - 0.5 - eye_ry, cx + dx + 1.3, y - 0.5 + eye_ry),
+                1.3,
                 colors::OBSIDIAN_SOLID.fade(alpha),
             );
         }

@@ -73,32 +73,32 @@ pub unsafe fn draw(
     let total_w = (right - left).max(200.0);
     let h = (content_bottom - content_top).max(96.0);
 
-    let split_x = left + total_w * 0.44;
-    let l_right = split_x - 10.0;
-    let card_l = split_x + 4.0;
+    let split_x = left + total_w * 0.45;
+    let l_right = split_x - 8.0;
+    let card_l = split_x + 2.0;
     let card_top = content_top + 4.0;
-    let card_bottom = content_bottom - 6.0;
+    let card_bottom = content_bottom - 5.0;
 
     let (done, total) = vm.pages.todo.progress_today(vm.pages.now_secs);
     let cal_mode = vm.pages.cal.view == CalView::Week && !vm.pages.input_focused;
 
     // ---- Left column: big bold done/total + circular calendar toggle, subtitle, 2 crisp pills
-    let y0 = content_top + ((h - 98.0) * 0.5).max(2.0);
+    let y0 = content_top + ((h - 90.0) * 0.5).max(2.0);
     let counter = format!("{done}/{total}");
     let counter_w = comp.measure_text(&counter, TextStyle::Display, true);
     put_text_tnum(
         comp,
         &counter,
         TextStyle::Display,
-        HitRect::new(left, y0 - 2.0, (left + counter_w + 8.0).min(l_right - 34.0), y0 + 36.0),
+        HitRect::new(left, y0 - 2.0, (left + counter_w + 8.0).min(l_right - 30.0), y0 + 34.0),
         colors::TEXT_PRIMARY,
         Align::Leading,
         alpha,
     );
 
     // Circular calendar view-toggle button beside done/total.
-    let cal_sz = 28.0;
-    let cal_x = (left + counter_w + 14.0).min(l_right - cal_sz);
+    let cal_sz = 26.0;
+    let cal_x = (left + counter_w + 12.0).min(l_right - cal_sz);
     let cal_r = HitRect::new(cal_x, y0 + 3.0, cal_x + cal_sz, y0 + 3.0 + cal_sz);
     let ch = ui.hover_t("todo.calbtn", cal_r);
     let cp = ui.spring("todo.calbtn.p", is_hot(ui.press, cal_r) as u8 as f32, MotionPreset::Press);
@@ -133,17 +133,17 @@ pub unsafe fn draw(
         comp,
         "Task Done Today",
         TextStyle::Body,
-        HitRect::new(left, y0 + 40.0, l_right, y0 + 58.0),
+        HitRect::new(left, y0 + 36.0, l_right, y0 + 52.0),
         colors::TEXT_SECONDARY,
         Align::Leading,
         alpha,
     );
 
     // 2 crisp pill buttons: [+ Add Task] [Calendar / Tasks]
-    let btn_y = y0 + 66.0;
-    let btn_h = 28.0;
-    let gap = 8.0;
-    let bw = ((l_right - left - gap) * 0.5).max(76.0);
+    let btn_y = y0 + 60.0;
+    let btn_h = 26.0;
+    let gap = 6.0;
+    let bw = ((l_right - left - gap) * 0.5).max(74.0);
     let add_r = HitRect::new(left, btn_y, left + bw, btn_y + btn_h);
     let view_r = HitRect::new(add_r.right + gap, btn_y, (add_r.right + gap + bw).min(l_right), btn_y + btn_h);
 
@@ -161,14 +161,14 @@ pub unsafe fn draw(
         let bd = if vm.pages.input_focused { colors::BLUE.with_alpha(0.65) } else { PILL_BORDER };
         draw_bordered_card(c, (add_r.left, add_r.top, add_r.right, add_r.bottom), btn_h * 0.5, bg, bd, alpha);
         unsafe {
-            fill_circle(c, add_r.left + 14.0, a_center.1, 6.5, colors::TEXT_PRIMARY, alpha);
+            fill_circle(c, add_r.left + 12.0, a_center.1, 6.0, colors::TEXT_PRIMARY, alpha);
         }
-        icons::draw(c, Icon::Add, (add_r.left + 14.0, a_center.1), 9.0, colors::ISLAND_BG, alpha);
+        icons::draw(c, Icon::Add, (add_r.left + 12.0, a_center.1), 8.5, colors::ISLAND_BG, alpha);
         put_text(
             c,
             "Add Task",
             TextStyle::Caption,
-            HitRect::new(add_r.left + 24.0, add_r.top, add_r.right - 6.0, add_r.bottom),
+            HitRect::new(add_r.left + 21.0, add_r.top, add_r.right - 4.0, add_r.bottom),
             colors::TEXT_PRIMARY,
             Align::Leading,
             alpha,
@@ -191,12 +191,12 @@ pub unsafe fn draw(
         let ic = if cal_mode { Icon::CheckboxChecked } else { Icon::Calendar };
         let lbl = if cal_mode { "Tasks" } else { "Calendar" };
         let ink = if cal_mode { colors::TEXT_PRIMARY } else { mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, vh) };
-        icons::draw(c, ic, (view_r.left + 14.0, v_center.1), 11.0, ink, alpha);
+        icons::draw(c, ic, (view_r.left + 12.0, v_center.1), 10.5, ink, alpha);
         put_text(
             c,
             lbl,
             TextStyle::Caption,
-            HitRect::new(view_r.left + 24.0, view_r.top, view_r.right - 6.0, view_r.bottom),
+            HitRect::new(view_r.left + 21.0, view_r.top, view_r.right - 4.0, view_r.bottom),
             ink,
             Align::Leading,
             alpha,
@@ -257,7 +257,7 @@ unsafe fn draw_tasks_card(
         return;
     }
 
-    let row_h = 26.0;
+    let row_h = 24.0;
     let max_rows = (((list_bottom - top) / row_h).floor().max(1.0) as usize).min(4);
     let shown = order.len().min(max_rows);
     for (row, &ti) in order.iter().take(shown).enumerate() {

@@ -121,10 +121,10 @@ pub(crate) unsafe fn draw_week_strip(
             Align::Center,
         );
 
-        let num_cy = top + 25.0;
+        let num_cy = top + 22.0;
         let is_today = date == today;
         if is_today {
-            fill_circle(comp, cx, num_cy, 10.5, colors::BLUE, alpha);
+            fill_circle(comp, cx, num_cy, 9.5, colors::BLUE, alpha);
         }
         let num_col = if is_today {
             colors::TEXT_PRIMARY
@@ -163,17 +163,17 @@ pub fn draw(
     let left = pill.left + hl::SIDE_PAD;
     let right = pill.right() - hl::SIDE_PAD;
     let total_w = (right - left).max(200.0);
-    let h = (content_bottom - content_top).max(96.0);
-    let y0 = content_top + ((h - 104.0) * 0.5).max(2.0);
+    let h = (content_bottom - content_top).max(88.0);
+    let y0 = content_top + ((h - 94.0) * 0.5).max(1.0);
 
-    let div_x = left + total_w * 0.50;
-    let l_right = div_x - 14.0;
-    let r_left = div_x + 14.0;
+    let div_x = left + total_w * 0.48;
+    let l_right = div_x - 10.0;
+    let r_left = div_x + 12.0;
     let hot = |r: HitRect| hover.is_some_and(|(x, y)| r.contains(x, y));
 
     // Faint 1px vertical hairline divider.
     comp.fill_squircle(
-        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 100.0).min(content_bottom - 6.0)),
+        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 92.0).min(content_bottom - 4.0)),
         0.0,
         Rgba::hex(0xFFFFFF, 0.10 * alpha),
     );
@@ -232,9 +232,9 @@ pub fn draw(
             Align::Center,
         );
 
-        let body_top = y0 + 22.0;
-        let row_h = 26.0;
-        let rows = (((content_bottom - 6.0 - body_top) / row_h).floor().max(1.0) as usize).min(3);
+        let body_top = y0 + 20.0;
+        let row_h = 24.0;
+        let rows = (((content_bottom - 4.0 - body_top) / row_h).floor().max(1.0) as usize).min(3);
         let shown = view.notifications.len().min(rows);
         for (i, n) in view.notifications.iter().take(shown).enumerate() {
             let y = body_top + i as f32 * row_h;
@@ -280,12 +280,12 @@ pub fn draw(
 
     let today = chrono::Local::now().date_naive();
     unsafe {
-        draw_week_strip(comp, r_left - 2.0, right + 2.0, y0 + 18.0, today, alpha);
+        draw_week_strip(comp, r_left - 2.0, right + 2.0, y0 + 16.0, today, alpha);
     }
 
     // Bottom summary card (r=12, 4% white fill, 10% white border).
-    let card_t = y0 + 60.0;
-    let card_b = (y0 + 102.0).min(content_bottom - 6.0);
+    let card_t = y0 + 54.0;
+    let card_b = (y0 + 94.0).min(content_bottom - 4.0);
     let card_r = (r_left, card_t, right, card_b);
     comp.fill_squircle(card_r, 12.0, Rgba::hex(0xFFFFFF, 0.04 * alpha));
     if let Ok(g) = comp.path_geometry(&squircle_path((card_r.0 + 0.5, card_r.1 + 0.5, card_r.2 - 0.5, card_r.3 - 0.5), [12.0; 4], 0.0)) {

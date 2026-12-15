@@ -55,18 +55,18 @@ impl PillGeometry {
 
 /// Compact island heights (logical px): Notch / Pill capsule.
 pub const NOTCH_COMPACT_H: f32 = 30.0;
-pub const PILL_COMPACT_H: f32 = 34.0;
+pub const PILL_COMPACT_H: f32 = 32.0;
 
-// ---- Size table (design-spec §2, scaled ~0.8 in D5) ----
+// ---- Size table (design-spec §2, scaled ~0.8 in D5, compact slides in D8) ----
 pub const PILL_MINIMAL: PillGeometry = PillGeometry {
-    width: 120.0,
+    width: 112.0,
     height: 22.0,
     corner_radius: 11.0,
 };
 
-/// Idle compact (clock / date).
+/// Idle compact (ring + clock + mascot).
 pub const PILL_COMPACT_IDLE: PillGeometry = PillGeometry {
-    width: 180.0,
+    width: 168.0,
     height: NOTCH_COMPACT_H,
     corner_radius: 10.0,
 };
@@ -86,7 +86,7 @@ pub const PILL_COMPACT_LYRICS: PillGeometry = PillGeometry {
 };
 
 /// Lyric-mode compact width limits and quantization step (logical px).
-pub const LYRIC_W_MIN: f32 = 220.0;
+pub const LYRIC_W_MIN: f32 = 192.0;
 pub const LYRIC_W_MAX: f32 = 480.0;
 pub const LYRIC_W_STEP: f32 = 24.0;
 
@@ -122,39 +122,39 @@ pub const PILL_PEEK: PillGeometry = PillGeometry {
 
 /// Expanded island width; the height follows the page, see [`page_height`].
 pub const PILL_EXPANDED: PillGeometry = PillGeometry {
-    width: 520.0,
-    height: 188.0,
+    width: 452.0,
+    height: 174.0,
     corner_radius: 24.0,
 };
 
 /// Expanded island width when Music 2-column synced lyrics split is toggled on.
-pub const PILL_EXPANDED_LYRICS_W: f32 = 600.0;
+pub const PILL_EXPANDED_LYRICS_W: f32 = 528.0;
 
 /// Bottom alpha of the warm album-art ambient gradient glow.
 pub const AMBIENT_GLOW_ALPHA: f32 = 0.32;
 
 /// Preferred expanded height of each page id (content-fit, logical px). Includes the top status
-/// bar (34), bottom inset (28, page indicator) and the page body. Unknown ids get a mid-size default.
+/// bar (32), bottom inset (24, page indicator) and the page body. Unknown ids get a mid-size default.
 pub fn page_height(page_id: &str) -> f32 {
     match page_id {
-        "music" => 192.0,
-        "shelf" => 196.0,
-        "pomodoro" => 182.0,
-        "todo" => 206.0,
-        "water" => 182.0,
-        "today" => 188.0,
-        "widgets" => 188.0,
-        "prayer" => 188.0,
+        "music" => 172.0,
+        "shelf" => 176.0,
+        "pomodoro" => 168.0,
+        "todo" => 184.0,
+        "water" => 168.0,
+        "today" => 174.0,
+        "widgets" => 172.0,
+        "prayer" => 174.0,
         _ => PILL_EXPANDED.height,
     }
 }
 
-/// Top status bar + edge chevrons layout (D6 Nusa-style shell chrome).
+/// Top status bar + edge chevrons layout (D6/D8 Nusa-style shell chrome).
 pub mod header_layout {
-    pub const TOP_PAD: f32 = 8.0;
-    pub const HEIGHT: f32 = 24.0;
-    pub const SIDE_PAD: f32 = 24.0;
-    pub const CHEVRON_W: f32 = 20.0;
+    pub const TOP_PAD: f32 = 4.0;
+    pub const HEIGHT: f32 = 28.0;
+    pub const SIDE_PAD: f32 = 20.0;
+    pub const CHEVRON_W: f32 = 18.0;
     pub const BATTERY_R: f32 = 6.5;
 }
 
@@ -223,7 +223,7 @@ pub const SHAPE_NOTCH: ShapeTokens = ShapeTokens {
 pub const SHAPE_PILL: ShapeTokens = ShapeTokens {
     top_offset: FLOATING_TOP_OFFSET,
     compact_h: PILL_COMPACT_H,
-    compact_radius: 17.0,
+    compact_radius: 16.0,
     expanded_radius: 30.0,
     ear_radius: 0.0,
     shadow_compact: Some(ShadowSpec { dy: 6.0, blur: 20.0, alpha: 0.35 }),
@@ -708,7 +708,7 @@ pub mod compact_layout {
     /// Leading visual box (album art / activity icon).
     pub const LEADING: f32 = 20.0;
     pub const ART_RADIUS: f32 = 5.0;
-    pub const GAP: f32 = 7.0;
+    pub const GAP: f32 = 6.0;
     pub const RING_R: f32 = 6.0;
     pub const RING_W: f32 = 2.0;
     pub const HUD_BAR_H: f32 = 4.0;
@@ -849,14 +849,14 @@ mod tests {
             );
             assert!(h + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
         }
-        assert_eq!(page_height("music"), 192.0);
-        assert_eq!(page_height("shelf"), 196.0);
-        assert_eq!(page_height("pomodoro"), 182.0);
-        assert_eq!(page_height("todo"), 206.0);
-        assert_eq!(page_height("water"), 182.0);
-        assert_eq!(page_height("today"), 188.0);
-        assert_eq!(page_height("widgets"), 188.0);
-        assert_eq!(page_height("prayer"), 188.0);
+        assert_eq!(page_height("music"), 172.0);
+        assert_eq!(page_height("shelf"), 176.0);
+        assert_eq!(page_height("pomodoro"), 168.0);
+        assert_eq!(page_height("todo"), 184.0);
+        assert_eq!(page_height("water"), 168.0);
+        assert_eq!(page_height("today"), 174.0);
+        assert_eq!(page_height("widgets"), 172.0);
+        assert_eq!(page_height("prayer"), 174.0);
         assert_eq!(page_height("unknown"), PILL_EXPANDED.height);
         assert_eq!(PILL_COMPACT_MEDIA.width, 124.0);
         assert!(PILL_EXPANDED_LYRICS_W <= MAX_ACTIVE_LOGICAL_W);
@@ -872,18 +872,18 @@ mod tests {
     }
 
     #[test]
-    fn pill_compact_stays_full_capsule_and_expanded_is_520_wide() {
+    fn pill_compact_stays_full_capsule_and_expanded_is_compact_452_wide() {
         let notch_idle = PILL_COMPACT_IDLE.for_style(true);
-        assert_eq!((notch_idle.width, notch_idle.height), (180.0, 30.0));
+        assert_eq!((notch_idle.width, notch_idle.height), (168.0, 30.0));
         let pill_idle = PILL_COMPACT_IDLE.for_style(false);
-        assert_eq!((pill_idle.width, pill_idle.height), (180.0, 34.0));
+        assert_eq!((pill_idle.width, pill_idle.height), (168.0, 32.0));
         assert!((pill_idle.corner_radius - pill_idle.height * 0.5).abs() < 0.01);
-        assert_eq!(PILL_EXPANDED.width, 520.0);
+        assert_eq!(PILL_EXPANDED.width, 452.0);
     }
 
     #[test]
     fn lyric_mode_width_quantizes_and_clamps() {
-        // Short / zero / negative widths clamp to LYRIC_W_MIN (220).
+        // Short / zero / negative widths clamp to LYRIC_W_MIN (192).
         assert_eq!(lyric_mode_width(0.0, 80.0), LYRIC_W_MIN);
         assert_eq!(lyric_mode_width(-20.0, 0.0), LYRIC_W_MIN);
         assert_eq!(lyric_mode_width(100.0, 80.0), LYRIC_W_MIN);

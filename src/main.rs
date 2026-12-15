@@ -747,6 +747,7 @@ mod win_app {
                     let w = if id == "music"
                         && self.music_lyrics_open
                         && self.media.has_session
+                        && self.media.playing
                         && !self.media.title.is_empty()
                     {
                         crate::render::tokens::PILL_EXPANDED_LYRICS_W
@@ -771,7 +772,7 @@ mod win_app {
                 (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
             } else if !self.pages.peeks.is_empty() {
                 (4, PILL_REMINDER)
-            } else if self.media.has_session && !self.media.title.is_empty() {
+            } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
                 if self.settings.music.compact_lyrics {
                     let (w, _) = self.compact_lyric_target_width();
                     (
@@ -1251,7 +1252,7 @@ mod win_app {
                 .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint);
 
             // D6 ambient album-art bottom gradient glow (expanded Music lyrics ON or compact lyric mode).
-            let has_music = self.media.has_session && !self.media.title.is_empty();
+            let has_music = self.media.has_session && self.media.playing && !self.media.title.is_empty();
             let expanded_glow = has_music
                 && self.music_lyrics_open
                 && self.on_music_page()
@@ -1309,7 +1310,7 @@ mod win_app {
                 .to_string();
                 let focus_label = self.pages.focus_label();
                 // ---- D2 ---- compact animation values (dissolve, icon pop, equalizer, lyric slide).
-                let music = self.media.has_session && !self.media.title.is_empty();
+                let music = self.media.has_session && self.media.playing && !self.media.title.is_empty();
                 let fx_display = if self.settings.music.compact_lyrics {
                     compact_line.as_str()
                 } else {
@@ -1531,6 +1532,9 @@ mod win_app {
                     AppEvent::MediaChanged(state) => {
                         self.media = state;
                         self.media_snapshot_at = Instant::now();
+                        if !self.media.has_session || !self.media.playing {
+                            self.music_lyrics_open = false;
+                        }
                         self.maybe_fetch_lyrics();
                         self.sync_target_springs();
                         need_render = true;
@@ -1777,6 +1781,7 @@ mod win_app {
                 && self.active_popup.is_none()
                 && self.mode != 4
                 && self.media.has_session
+                && self.media.playing
                 && !self.media.title.is_empty()
         }
 
