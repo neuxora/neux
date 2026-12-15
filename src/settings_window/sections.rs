@@ -7,8 +7,8 @@ use serde_json::{Map, Value};
 
 use super::controls::{popup_option_at, popup_rect, seg_index_at, Rect};
 use crate::render::icons::Icon;
-use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
+use crate::render::tokens::Rgba;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
@@ -88,6 +88,27 @@ impl Section {
             Section::About => Icon::Document,
         }
     }
+
+    /// iOS Settings colored squircle badge background for each section.
+    pub fn badge_color(self) -> Rgba {
+        match self {
+            Section::General => Rgba::hex(0x8E8E93, 1.0),
+            Section::Pages => Rgba::hex(0x30D158, 1.0),
+            Section::Appearance => Rgba::hex(0xBF5AF2, 1.0),
+            Section::Display => Rgba::hex(0x0A84FF, 1.0),
+            Section::Hud => Rgba::hex(0x63E6E2, 1.0),
+            Section::Music => Rgba::hex(0xFF375F, 1.0),
+            Section::Shelf => Rgba::hex(0x5E5CE6, 1.0),
+            Section::Pomodoro => Rgba::hex(0xFF9F0A, 1.0),
+            Section::Todo => Rgba::hex(0xFF453A, 1.0),
+            Section::Water => Rgba::hex(0x64D2FF, 1.0),
+            Section::Today => Rgba::hex(0xFF3B30, 1.0),
+            Section::Widgets => Rgba::hex(0x40C8E0, 1.0),
+            Section::Prayer => Rgba::hex(0xFFD60A, 1.0),
+            Section::AskXarr => Rgba::hex(0x0A84FF, 1.0),
+            Section::About => Rgba::hex(0x636366, 1.0),
+        }
+    }
 }
 
 pub type Opts = &'static [(&'static str, &'static str)];
@@ -128,18 +149,41 @@ pub enum Ctl {
 pub struct Row {
     pub label: &'static str,
     pub ctl: Ctl,
+    /// When `Some`, starts a new iOS Inset Grouped List card with this uppercase header
+    /// (empty string starts a new card without a header).
+    pub group: Option<&'static str>,
 }
 
 const fn row(label: &'static str, ctl: Ctl) -> Row {
-    Row { label, ctl }
+    Row { label, ctl, group: None }
+}
+
+const fn group_row(group: &'static str, label: &'static str, ctl: Ctl) -> Row {
+    Row { label, ctl, group: Some(group) }
 }
 
 const fn toggle(label: &'static str, path: &'static str) -> Row {
     row(label, Ctl::Toggle(path))
 }
 
+const fn group_toggle(group: &'static str, label: &'static str, path: &'static str) -> Row {
+    group_row(group, label, Ctl::Toggle(path))
+}
+
 const fn slider(label: &'static str, path: &'static str, min: f32, max: f32, step: f32, suffix: &'static str) -> Row {
     row(label, Ctl::Slider { path, min, max, step, suffix })
+}
+
+const fn group_slider(
+    group: &'static str,
+    label: &'static str,
+    path: &'static str,
+    min: f32,
+    max: f32,
+    step: f32,
+    suffix: &'static str,
+) -> Row {
+    group_row(group, label, Ctl::Slider { path, min, max, step, suffix })
 }
 
 pub const SIZE_OPTS: Opts = &[
@@ -240,15 +284,15 @@ const CHANNEL_OPTS: Opts = &[("Stable", "stable"), ("Beta", "beta")];
 pub fn rows(section: Section) -> Vec<Row> {
     match section {
         Section::General => vec![
-            toggle("Start with Windows", "/general/launchAtStartup"),
+            group_toggle("STARTUP & SIZE", "Start with Windows", "/general/launchAtStartup"),
             row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
             toggle("Minimal idle strip", "/general/minimal"),
             toggle("Compact System Pulse", "/general/compactSysPulse"),
-            toggle("Xarr mascot", "/general/mascot"),
+            group_toggle("EXPERIENCE", "Xarr mascot", "/general/mascot"),
             toggle("Live Activities", "/general/liveActivities"),
             toggle("Downloads as activities (restart)", "/general/downloadActivities"),
             toggle("Local API (restart)", "/general/localApi"),
-            toggle("Date & time", "/general/showClock"),
+            group_toggle("CLOCK & INTERACTION", "Date & time", "/general/showClock"),
             row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
             toggle("Reminder sounds", "/general/sound"),
             toggle("Island gestures", "/general/gestures"),
@@ -257,117 +301,120 @@ pub fn rows(section: Section) -> Vec<Row> {
         ],
         Section::Pages => vec![
             row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
-            row("Pages", Ctl::Pages),
+            group_row("VISIBLE PAGES", "Pages", Ctl::Pages),
         ],
         Section::Appearance => vec![
-            row("Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
+            group_row("SHAPE & LIQUID GLASS", "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
             toggle("Glass", "/appearance/glass"),
             slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
-            row("", Ctl::ShapePreview),
-            row("Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
+            // TODO(post-merge): slot in `Glass style` ("Regular" / "Clear") segmented row
+            // (`row("Glass style", Ctl::Seg("/appearance/glassStyle", GLASS_STYLE_OPTS))`)
+            // once `fonts-glass` merges `appearance.glassStyle` into `src/services/store.rs`.
+            group_row("", "", Ctl::ShapePreview),
+            group_row("THEME & STYLE", "Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
             row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
             slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
             row("Open the notch", Ctl::Seg("/appearance/openClick", OPEN_OPTS)),
-            toggle("Page icons", "/appearance/pageIcons"),
+            group_toggle("VISUAL EFFECTS", "Page icons", "/appearance/pageIcons"),
             toggle("Idle micro-progress strip", "/appearance/idleProgressStrip"),
             toggle("Context rim glow", "/appearance/contextRimGlow"),
             toggle("Mascot moods", "/appearance/mascotMoods"),
             toggle("Day tint", "/appearance/dayTint"),
             toggle("Music pulse", "/appearance/musicPulse"),
-            row("Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
+            group_row("MOTION", "Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
             toggle("Motion blur", "/appearance/motionBlur"),
             toggle("Reduce motion", "/appearance/reducedMotion"),
         ],
         Section::Display => vec![
-            row("Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS)),
+            group_row("MONITOR", "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS)),
             row("Monitor", Ctl::Monitor),
         ],
         Section::Hud => vec![
-            toggle("Volume", "/hud/volume"),
+            group_toggle("SYSTEM HUD", "Volume", "/hud/volume"),
             toggle("Brightness", "/hud/brightness"),
             toggle("Caps Lock", "/hud/capsLock"),
             toggle("Input language", "/hud/inputLanguage"),
-            toggle("Battery popup", "/hud/popupBattery"),
+            group_toggle("STATUS POPUPS", "Battery popup", "/hud/popupBattery"),
             toggle("Wi-Fi popup", "/hud/popupWifi"),
             toggle("Bluetooth popup", "/hud/popupBluetooth"),
         ],
         Section::Music => vec![
-            toggle("Show lyrics", "/music/showLyrics"),
+            group_toggle("PLAYBACK & LYRICS", "Show lyrics", "/music/showLyrics"),
             toggle("Compact lyrics", "/music/compactLyrics"),
             toggle("Audio output switcher", "/music/audioSwitcher"),
             row("Show lyrics earlier by", Ctl::Seg("/music/lyricsEarlier", LEAD_OPTS)),
         ],
         Section::Shelf => vec![
-            toggle("Clear shelf on startup", "/shelf/clearOnStartup"),
-            toggle("Clipboard history", "/shelf/clipboardEnabled"),
+            group_toggle("FILE SHELF", "Clear shelf on startup", "/shelf/clearOnStartup"),
+            group_toggle("CLIPBOARD HISTORY", "Clipboard history", "/shelf/clipboardEnabled"),
             slider("Max clipboard items", "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
             toggle("Keep history after restart", "/shelf/clipboardKeep"),
             toggle("Smart clipboard suggestions", "/shelf/smartClipboard"),
-            toggle("Screenshot pill", "/shelf/screenshotPill"),
+            group_toggle("CAPTURE", "Screenshot pill", "/shelf/screenshotPill"),
         ],
         Section::Pomodoro => vec![
-            slider("Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),
+            group_slider("DURATIONS", "Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),
             slider("Short break", "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
             slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
-            toggle("Smart Flow Mode", "/pomodoro/flowMode"),
+            group_toggle("FLOW MODE", "Smart Flow Mode", "/pomodoro/flowMode"),
             toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
             toggle("Focus summary", "/pomodoro/focusSummary"),
         ],
         Section::Todo => vec![
-            toggle("Remind at start", "/todo/remindStart"),
+            group_toggle("TASKS & REMINDERS", "Remind at start", "/todo/remindStart"),
             toggle("Remind at end", "/todo/remindEnd"),
             row("Snooze", Ctl::Seg("/todo/snoozeMin", SNOOZE_OPTS)),
             toggle("Ordered tasks", "/todo/ordered"),
-            row("Week starts on", Ctl::Seg("/todo/weekMonday", WEEK_OPTS)),
+            group_row("CALENDAR", "Week starts on", Ctl::Seg("/todo/weekMonday", WEEK_OPTS)),
             row("Default calendar view", Ctl::Seg("/todo/calendarWeek", VIEW_OPTS)),
             row("Calendar (.ics) link", Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
             toggle("Meeting countdown", "/todo/meetingCountdown"),
         ],
         Section::Water => vec![
-            toggle("Water reminders", "/water/enabled"),
+            group_toggle("HYDRATION", "Water reminders", "/water/enabled"),
             slider("Daily goal", "/water/goalMl", 1000.0, 4000.0, 250.0, " ml"),
             slider("Bottle size", "/water/bottleMl", 100.0, 1000.0, 50.0, " ml"),
-            slider("Active from", "/water/startHour", 0.0, 23.0, 1.0, " h"),
+            group_slider("SCHEDULE", "Active from", "/water/startHour", 0.0, 23.0, 1.0, " h"),
             slider("Active until", "/water/endHour", 0.0, 23.0, 1.0, " h"),
         ],
         Section::Today => vec![
-            toggle("Show notifications", "/today/notifications"),
+            group_toggle("NOTIFICATIONS", "Show notifications", "/today/notifications"),
             toggle("Show message preview", "/today/notificationPreview"),
         ],
         Section::Widgets => vec![
-            row("Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
+            group_row("WIDGET SLOTS", "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
             row("Right widget", Ctl::Drop("/widgets/right", WIDGET_OPTS)),
-            row("World clock city 1", Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
+            group_row("WIDGET OPTIONS", "World clock city 1", Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
             row("World clock city 2", Ctl::Drop("/widgets/worldClockCities/1", CITY_OPTS)),
             row("Countdown event", Ctl::Drop("/widgets/countdownEvent", EVENT_OPTS)),
         ],
         Section::Prayer => vec![
-            toggle("Prayer times", "/prayer/enabled"),
+            group_toggle("LOCATION & METHOD", "Prayer times", "/prayer/enabled"),
             row("Location", Ctl::Seg("/prayer/locationMode", LOC_OPTS)),
             row("City", Ctl::Text("/prayer/city", "Jakarta")),
             row("Calculation method", Ctl::Drop("/prayer/method", METHOD_OPTS)),
-            toggle("Remind at prayer time", "/prayer/reminder"),
+            group_toggle("REMINDERS", "Remind at prayer time", "/prayer/reminder"),
             toggle("Remind 10 minutes early", "/prayer/earlyReminder"),
             toggle("Reminder sound", "/prayer/sound"),
             toggle("Pause media", "/prayer/pauseMedia"),
-            slider("Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
+            group_slider("TIME ADJUSTMENTS", "Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
             slider("Dzuhur adjustment", "/prayer/adjustments/dzuhur", -30.0, 30.0, 1.0, " min"),
             slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
             slider("Maghrib adjustment", "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
             slider("Isya adjustment", "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
         ],
         Section::AskXarr => vec![
-            row("Gemini API key", Ctl::ApiKey),
+            group_row("GEMINI API", "Gemini API key", Ctl::ApiKey),
             row("Model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
-            row("Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
+            group_row("TRANSLATION", "Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
             row("Translate to", Ctl::Drop("/askXarr/translateTo", LANG_TO_OPTS)),
             row("Shortcut: Ctrl + Alt + Space opens Ask Xarr", Ctl::Info),
             row("The key is encrypted with Windows DPAPI and never stored in settings.json.", Ctl::Info),
         ],
         Section::About => vec![
-            row("", Ctl::Version),
+            group_row("XARRISLAND", "", Ctl::Version),
             row("Pure native Rust notch overlay for Windows.", Ctl::Info),
-            toggle("Check for updates automatically", "/updates/autoCheck"),
+            group_toggle("UPDATES", "Check for updates automatically", "/updates/autoCheck"),
             row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
             row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
         ],
@@ -473,12 +520,28 @@ pub fn page_label(id: &str) -> &'static str {
 // ---------------------------------------------------------------------------------------------
 
 pub const PAGE_COUNT: usize = 9;
+/// Horizontal inner padding inside an iOS Inset Grouped List card.
+pub const CARD_PAD_X: f32 = 14.0;
+/// Corner radius of iOS Inset Grouped List cards.
+pub const CARD_RADIUS: f32 = 14.0;
+/// Vertical gap before a new card with an uppercase group header.
+const GROUP_HEADER_GAP: f32 = 30.0;
+/// Vertical gap before a new card without a header (e.g. live preview card).
+const CARD_GAP: f32 = 12.0;
+/// Height of the enhanced Liquid Glass live preview card.
+pub const PREVIEW_CARD_H: f32 = 96.0;
 
 pub fn inner_left() -> f32 {
     L::SIDEBAR_W + L::PAD
 }
 pub fn inner_right() -> f32 {
     L::WIN_W - L::PAD
+}
+pub fn card_inner_left() -> f32 {
+    inner_left() + CARD_PAD_X
+}
+pub fn card_inner_right() -> f32 {
+    inner_right() - CARD_PAD_X
 }
 pub fn view_height() -> f32 {
     L::WIN_H - L::TITLEBAR_H
@@ -490,21 +553,46 @@ pub struct RowLayout {
     pub h: f32,
 }
 
+/// Visual bounding box and header metadata for an iOS Inset Grouped List card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardGroup {
+    pub header: Option<&'static str>,
+    pub header_y: f32,
+    pub start_row: usize,
+    pub end_row: usize,
+    pub rect: Rect,
+}
+
+fn is_card_row(ctl: &Ctl) -> bool {
+    !matches!(ctl, Ctl::Info | Ctl::ShapePreview)
+}
+
 pub fn row_height(ctl: &Ctl) -> f32 {
     match ctl {
         Ctl::Pages => PAGE_COUNT as f32 * L::PAGE_ROW_H + 8.0,
         Ctl::ApiKey => L::KEY_ROW_H,
-        Ctl::Info | Ctl::Version => L::INFO_ROW_H,
-        Ctl::ShapePreview => D4::PREVIEW_H,
+        Ctl::Info => L::INFO_ROW_H,
+        Ctl::Version => 42.0,
+        Ctl::ShapePreview => PREVIEW_CARD_H,
         _ => L::ROW_H,
     }
 }
 
-/// Stack rows below the section header; returns layouts and the total content height.
+/// Stack rows below the section header with iOS Inset Grouped List spacing; returns layouts
+/// and the total content height.
 pub fn layout_rows(rows: &[Row]) -> (Vec<RowLayout>, f32) {
     let mut y = L::HEADER_H;
     let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 {
+            if let Some(hdr) = r.group {
+                y += if hdr.is_empty() { CARD_GAP } else { GROUP_HEADER_GAP };
+            } else if matches!(r.ctl, Ctl::Info) && !matches!(rows[i - 1].ctl, Ctl::Info) {
+                y += 8.0;
+            } else if !matches!(r.ctl, Ctl::Info) && matches!(rows[i - 1].ctl, Ctl::Info) {
+                y += 8.0;
+            }
+        }
         let h = row_height(&r.ctl);
         out.push(RowLayout { y, h });
         y += h;
@@ -512,41 +600,81 @@ pub fn layout_rows(rows: &[Row]) -> (Vec<RowLayout>, f32) {
     (out, y + L::PAD)
 }
 
-/// Segment width per option so the control never exceeds `SEG_MAX_W`.
-fn seg_width(n: usize) -> f32 {
-    (L::SEG_MAX_W / n.max(1) as f32).min(92.0) * n as f32
+/// Compute iOS Inset Grouped List cards from laid-out rows.
+/// Standalone `Ctl::Info` captions and `Ctl::ShapePreview` cards are excluded from `#1C1C1E` cards.
+pub fn layout_cards(rows: &[Row], lay: &[RowLayout]) -> Vec<CardGroup> {
+    let mut cards = Vec::new();
+    let x = inner_left();
+    let w = inner_right() - x;
+    let mut i = 0;
+    while i < rows.len() {
+        if !is_card_row(&rows[i].ctl) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let header = rows[i].group.filter(|h| !h.is_empty());
+        let top = lay[i].y;
+        i += 1;
+        while i < rows.len() && is_card_row(&rows[i].ctl) && rows[i].group.is_none() {
+            i += 1;
+        }
+        let end = i;
+        let last = lay[end - 1];
+        let bottom = last.y + last.h;
+        cards.push(CardGroup {
+            header,
+            header_y: top - 19.0,
+            start_row: start,
+            end_row: end,
+            rect: Rect::new(x, top, w, bottom - top),
+        });
+    }
+    cards
 }
 
-/// Main interactive rectangle of a row's control.
+/// Segment width per option so the control never exceeds `SEG_MAX_W`.
+fn seg_width(n: usize) -> f32 {
+    let max_w = (L::SEG_MAX_W - CARD_PAD_X).max(160.0);
+    (max_w / n.max(1) as f32).min(88.0) * n as f32
+}
+
+/// Main interactive rectangle of a row's control (inset inside card padding).
 pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
-    let r = inner_right();
+    let r = card_inner_right();
+    let l = card_inner_left();
     let cy = |h: f32| lay.y + (lay.h - h) * 0.5;
     match ctl {
         Ctl::Toggle(_) => Rect::new(r - L::TOGGLE_W, cy(L::TOGGLE_H), L::TOGGLE_W, L::TOGGLE_H),
-        Ctl::Slider { .. } => Rect::new(
-            r - L::SLIDER_LABEL_W - L::SLIDER_W,
-            cy(L::SLIDER_H),
-            L::SLIDER_W,
-            L::SLIDER_H,
-        ),
+        Ctl::Slider { .. } => {
+            let sw = L::SLIDER_W - 14.0;
+            Rect::new(r - L::SLIDER_LABEL_W - sw, cy(L::SLIDER_H), sw, L::SLIDER_H)
+        }
         Ctl::Seg(..) => {
             let w = seg_width(n_opts);
             Rect::new(r - w, cy(L::SEG_H), w, L::SEG_H)
         }
-        Ctl::Drop(..) | Ctl::Monitor => Rect::new(r - L::DROP_W, cy(L::DROP_H), L::DROP_W, L::DROP_H),
-        Ctl::Text(..) => Rect::new(r - L::TEXT_W, cy(L::TEXT_H), L::TEXT_W, L::TEXT_H),
-        Ctl::Button(..) => Rect::new(r - 120.0, cy(L::BUTTON_H), 120.0, L::BUTTON_H),
-        Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, r - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
+        Ctl::Drop(..) | Ctl::Monitor => {
+            let dw = L::DROP_W - 10.0;
+            Rect::new(r - dw, cy(L::DROP_H), dw, L::DROP_H)
+        }
+        Ctl::Text(..) => {
+            let tw = L::TEXT_W - 20.0;
+            Rect::new(r - tw, cy(L::TEXT_H), tw, L::TEXT_H)
+        }
+        Ctl::Button(..) => Rect::new(r - 112.0, cy(L::BUTTON_H), 112.0, L::BUTTON_H),
+        Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, inner_right() - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
         Ctl::ApiKey => key_rects(lay).0,
-        Ctl::Info | Ctl::Version | Ctl::ShapePreview => Rect::new(inner_left(), lay.y, r - inner_left(), lay.h),
+        Ctl::Info | Ctl::ShapePreview => Rect::new(inner_left(), lay.y, inner_right() - inner_left(), lay.h),
+        Ctl::Version => Rect::new(l, lay.y, r - l, lay.h),
     }
 }
 
 /// (field, save button, remove button) for the API key row.
 pub fn key_rects(lay: RowLayout) -> (Rect, Rect, Rect) {
-    let l = inner_left();
-    let r = inner_right();
-    let y = lay.y + 44.0;
+    let l = card_inner_left();
+    let r = card_inner_right();
+    let y = lay.y + 46.0;
     let remove = Rect::new(r - L::BUTTON_W, y, L::BUTTON_W, L::TEXT_H);
     let save = Rect::new(remove.x - 8.0 - L::BUTTON_W, y, L::BUTTON_W, L::TEXT_H);
     let field = Rect::new(l, y, save.x - 8.0 - l, L::TEXT_H);
@@ -558,7 +686,7 @@ pub fn page_row_rect(list: Rect, i: usize) -> Rect {
 }
 
 pub fn page_toggle_rect(row: Rect) -> Rect {
-    Rect::new(row.right() - L::TOGGLE_W - 12.0, row.y + (row.h - L::TOGGLE_H) * 0.5, L::TOGGLE_W, L::TOGGLE_H)
+    Rect::new(row.right() - L::TOGGLE_W - CARD_PAD_X, row.y + (row.h - L::TOGGLE_H) * 0.5, L::TOGGLE_W, L::TOGGLE_H)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -819,5 +947,28 @@ mod tests {
     fn slider_format() {
         assert_eq!(format_slider(85.0, 1.0, "%"), "85%");
         assert_eq!(format_slider(1.25, 0.05, "x"), "1.25x");
+    }
+
+    #[test]
+    fn inset_grouped_cards_and_badge_colors() {
+        for s in SECTIONS {
+            let bc = s.badge_color();
+            assert_eq!(bc.a, 1.0, "badge color must be opaque for {s:?}");
+            let rs = rows(s);
+            let (lay, total) = layout_rows(&rs);
+            let cards = layout_cards(&rs, &lay);
+            assert!(!cards.is_empty(), "{s:?} should have at least one card");
+            for c in &cards {
+                assert!(c.end_row > c.start_row);
+                assert!(c.rect.h > 0.0);
+                assert!(c.rect.bottom() <= total);
+            }
+        }
+        // Appearance preview card is standalone (excluded from #1C1C1E cards).
+        let rs = rows(Section::Appearance);
+        let (lay, _) = layout_rows(&rs);
+        let cards = layout_cards(&rs, &lay);
+        let preview_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ShapePreview)).unwrap();
+        assert!(cards.iter().all(|c| !(c.start_row..c.end_row).contains(&preview_idx)));
     }
 }

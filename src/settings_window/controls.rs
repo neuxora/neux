@@ -208,9 +208,10 @@ pub struct Fmts {
     pub label_center: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
     pub small_right: IDWriteTextFormat,
+    pub group_header: IDWriteTextFormat,
     pub title: IDWriteTextFormat,
-    /// Icon font ("Segoe Fluent Icons", else "Segoe MDL2 Assets") at the sidebar glyph size.
-    pub icon: IDWriteTextFormat,
+    /// Icon font ("Segoe Fluent Icons", else "Segoe MDL2 Assets") sized for inside 22x22 iOS squircle badges.
+    pub badge_icon: IDWriteTextFormat,
     pub icon_fluent: bool,
 }
 
@@ -237,12 +238,62 @@ impl Painter<'_> {
         unsafe { self.ctx.FillRoundedRectangle(&rr, self.brush) };
     }
 
+    pub fn stroke_rr(&self, r: Rect, radius: f32, c: Rgba, width: f32) {
+        self.color(c);
+        let half = width * 0.5;
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: r.x + half,
+                top: r.y + half,
+                right: r.right() - half,
+                bottom: r.bottom() - half,
+            },
+            radiusX: (radius - half).max(0.0),
+            radiusY: (radius - half).max(0.0),
+        };
+        unsafe {
+            self.ctx
+                .DrawRoundedRectangle(&rr, self.brush, width, None::<&ID2D1StrokeStyle>)
+        };
+    }
+
     /// Continuous-corner (squircle) fill: `radii` = [tl, tr, br, bl], `ears` > 0 = Notch top.
     pub fn squircle(&self, rect: (f32, f32, f32, f32), radii: [f32; 4], ears: f32, c: Rgba) {
         let segs = squircle_path(rect, radii, ears);
         let Some(geom) = self.path(&segs) else { return };
         self.color(c);
         unsafe { self.ctx.FillGeometry(&geom, self.brush, None) };
+    }
+
+    /// Continuous-corner (squircle) outline stroke (e.g. specular Liquid Glass rim).
+    pub fn stroke_squircle(&self, rect: (f32, f32, f32, f32), radii: [f32; 4], ears: f32, c: Rgba, width: f32) {
+        let segs = squircle_path(rect, radii, ears);
+        let Some(geom) = self.path(&segs) else { return };
+        self.color(c);
+        unsafe {
+            self.ctx
+                .DrawGeometry(&geom, self.brush, width, None::<&ID2D1StrokeStyle>)
+        };
+    }
+
+    /// iOS Settings colored squircle badge (22x22 px, radius 6 px) with crisp white icon.
+    pub fn ios_badge(&self, r: Rect, bg: Rgba, ic: Icon) {
+        let radii = [6.0; 4];
+        let bounds = (r.x, r.y, r.right(), r.bottom());
+        self.squircle(bounds, radii, 0.0, bg);
+        self.stroke_squircle(bounds, radii, 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
+        let g = [ic.glyph(self.f.icon_fluent)];
+        self.color(Rgba::hex(0xFFFFFF, 1.0));
+        unsafe {
+            self.ctx.DrawText(
+                &g,
+                &self.f.badge_icon,
+                &r.to_d2d(),
+                self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            )
+        };
     }
 
     fn path(&self, segs: &[Seg]) -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
@@ -274,23 +325,6 @@ impl Painter<'_> {
             sink.Close().ok()?;
             Some(geom.into())
         }
-    }
-
-    /// Fluent glyph centered on `(cx, cy)`.
-    pub fn icon(&self, ic: Icon, cx: f32, cy: f32, c: Rgba) {
-        let g = [ic.glyph(self.f.icon_fluent)];
-        self.color(c);
-        let r = Rect::new(cx - 14.0, cy - 14.0, 28.0, 28.0);
-        unsafe {
-            self.ctx.DrawText(
-                &g,
-                &self.f.icon,
-                &r.to_d2d(),
-                self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            )
-        };
     }
 
     pub fn fill_circle(&self, cx: f32, cy: f32, r: f32, c: Rgba) {
@@ -334,65 +368,130 @@ impl Painter<'_> {
         };
     }
 
-    // ---- controls ----
+    // ---- iOS Liquid Glass controls ----
 
-    /// `t` = knob position 0 (off) .. 1 (on), driven by a spring (may overshoot slightly).
+    /// iOS Toggle Switch: 42x24 px capsule, `#30D158` on / `#39393D` off, white thumb with soft
+    /// drop shadow and horizontal press-stretch feel during spring transitions.
     pub fn toggle(&self, r: Rect, t: f32, hover: bool) {
-        self.fill_rr(r, r.h * 0.5, mix(L::TOGGLE_OFF, D4::TOGGLE_ON, t));
+        let pill = Rect::new(
+            r.x + (r.w - 42.0) * 0.5,
+            r.y + (r.h - 24.0) * 0.5,
+            42.0,
+            24.0,
+        );
+        let off_bg = Rgba::hex(0x39393D, 1.0);
+        let track_col = mix(off_bg, D4::TOGGLE_ON, t);
+        self.fill_rr(pill, 12.0, track_col);
         if hover {
-            self.fill_rr(r, r.h * 0.5, L::HOVER);
+            self.fill_rr(pill, 12.0, Rgba::hex(0xFFFFFF, 0.08));
         }
-        let kr = r.h * 0.5 - 3.0;
-        let cx = lerp(r.x + r.h * 0.5, r.right() - r.h * 0.5, t);
-        self.fill_circle(cx, r.y + r.h * 0.5, kr, L::KNOB);
+        let rim_alpha = lerp(0.08, 0.16, t.clamp(0.0, 1.0));
+        self.stroke_rr(pill, 12.0, Rgba::hex(0xFFFFFF, rim_alpha), 1.0);
+
+        // White thumb (20 px tall) with horizontal stretch during motion / hover.
+        let thumb_d = 20.0;
+        let mid_motion = 1.0 - (2.0 * t.clamp(0.0, 1.0) - 1.0).abs();
+        let stretch = mid_motion * 4.5 + if hover { 1.5 } else { 0.0 };
+        let thumb_w = thumb_d + stretch;
+        let travel_l = pill.x + 2.0;
+        let travel_r = pill.right() - 2.0 - thumb_w;
+        let tx = lerp(travel_l, travel_r, t).clamp(pill.x + 1.5, pill.right() - 1.5 - thumb_w);
+        let ty = pill.y + 2.0;
+        let thumb = Rect::new(tx, ty, thumb_w, thumb_d);
+
+        // Soft drop shadow beneath the thumb.
+        self.fill_rr(
+            Rect::new(thumb.x - 0.5, thumb.y + 1.25, thumb.w + 1.0, thumb.h + 0.5),
+            thumb_d * 0.5,
+            Rgba::hex(0x000000, 0.30),
+        );
+        self.fill_rr(thumb, thumb_d * 0.5, L::KNOB);
     }
 
+    /// iOS Slider: 4 px rounded track, iOS accent fill (`#0A84FF`), 18 px white circular thumb
+    /// with soft drop shadow.
     pub fn slider(&self, area: Rect, t: f32, label: &str, hover: bool) {
         let cy = area.y + area.h * 0.5;
         let track = Rect::new(area.x, cy - L::SLIDER_TRACK_H * 0.5, area.w, L::SLIDER_TRACK_H);
-        self.fill_rr(track, L::SLIDER_TRACK_H * 0.5, L::TOGGLE_OFF);
+        self.fill_rr(track, L::SLIDER_TRACK_H * 0.5, Rgba::hex(0x39393D, 1.0));
         let kx = area.x + t.clamp(0.0, 1.0) * area.w;
         let filled = Rect::new(area.x, track.y, (kx - area.x).max(0.0), track.h);
-        self.fill_rr(filled, L::SLIDER_TRACK_H * 0.5, L::TEXT);
-        let kr = if hover { L::SLIDER_KNOB_R + 1.0 } else { L::SLIDER_KNOB_R };
+        self.fill_rr(filled, L::SLIDER_TRACK_H * 0.5, L::ACCENT);
+
+        let kr = if hover { 9.5 } else { 9.0 };
+        // Layered soft shadow under the 18 px white thumb.
+        self.fill_circle(kx, cy + 1.5, kr + 0.8, Rgba::hex(0x000000, 0.32));
+        self.fill_circle(kx, cy + 0.5, kr + 0.3, Rgba::hex(0x000000, 0.16));
         self.fill_circle(kx, cy, kr, L::KNOB);
+
         let lr = Rect::new(area.right() + 10.0, area.y, L::SLIDER_LABEL_W - 10.0, area.h);
-        self.text(label, lr, &self.f.small_right, L::TEXT_DIM);
+        self.text(label, lr, &self.f.small_right, Rgba::hex(0x8E8E93, 1.0));
     }
 
-    /// `pos` = selection capsule position as a (spring-animated) fractional segment index.
+    /// iOS Segmented Control: dark capsule track (`#2C2C2E`) with elevated glass/light-tinted
+    /// sliding thumb pill and subtle specular border.
     pub fn segmented(&self, area: Rect, labels: &[String], sel: Option<usize>, pos: f32, hover: Option<usize>) {
-        self.fill_rr(area, L::CTL_RADIUS, L::CONTROL_BG);
+        let track_r = area.h * 0.5;
+        self.fill_rr(area, track_r, Rgba::hex(0x2C2C2E, 1.0));
+        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.06), 1.0);
         let segs = seg_rects(area, labels.len());
+        let pill_r = (area.h - 4.0) * 0.5;
         for (i, r) in segs.iter().enumerate() {
             if hover == Some(i) && sel != Some(i) {
-                self.fill_rr(Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), L::CTL_RADIUS - 2.0, L::HOVER);
+                self.fill_rr(
+                    Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0),
+                    pill_r,
+                    Rgba::hex(0xFFFFFF, 0.06),
+                );
             }
         }
         if let (Some(_), Some(first)) = (sel, segs.first()) {
             let cap = Rect::new(first.x + 2.0 + first.w * pos, first.y + 2.0, first.w - 4.0, first.h - 4.0);
-            self.fill_rr(cap, L::CTL_RADIUS - 2.0, D4::SEG_CAPSULE);
+            self.fill_rr(
+                Rect::new(cap.x, cap.y + 1.0, cap.w, cap.h),
+                pill_r,
+                Rgba::hex(0x000000, 0.28),
+            );
+            self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.20));
+            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.24), 1.0);
         }
         for (i, r) in segs.iter().enumerate() {
             let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
-            let col = if sel == Some(i) { L::TEXT } else { L::TEXT_DIM };
+            let col = if sel == Some(i) { Rgba::hex(0xFFFFFF, 1.0) } else { L::TEXT_DIM };
             self.text(&labels[i], inset, &self.f.label_center, col);
         }
     }
 
     pub fn dropdown(&self, r: Rect, text: &str, open: bool, hover: bool, dim: bool) {
-        let bg = if hover || open { L::CONTROL_BG_HOVER } else { L::CONTROL_BG };
+        let bg = if hover || open {
+            Rgba::hex(0x3A3A3C, 1.0)
+        } else {
+            Rgba::hex(0x2C2C2E, 1.0)
+        };
         self.fill_rr(r, L::CTL_RADIUS, bg);
+        let border = if open {
+            L::ACCENT.with_alpha(0.75)
+        } else {
+            Rgba::hex(0xFFFFFF, 0.10)
+        };
+        self.stroke_rr(r, L::CTL_RADIUS, border, 1.0);
         let col = if dim { L::TEXT_DIM } else { L::TEXT };
-        self.text(text, Rect::new(r.x + 12.0, r.y, r.w - 36.0, r.h), &self.f.label, col);
-        let cx = r.right() - 16.0;
+        self.text(text, Rect::new(r.x + 12.0, r.y, r.w - 34.0, r.h), &self.f.label, col);
+        let cx = r.right() - 15.0;
         let cy = r.y + r.h * 0.5;
         self.line(cx - 4.0, cy - 2.0, cx, cy + 2.0, L::TEXT_DIM, 1.5);
         self.line(cx, cy + 2.0, cx + 4.0, cy - 2.0, L::TEXT_DIM, 1.5);
     }
 
     pub fn popup(&self, popup: Rect, labels: &[String], sel: Option<usize>, hover: Option<usize>) {
-        self.fill_rr(popup, L::CTL_RADIUS + 2.0, L::POPUP_BG);
+        // Soft popover drop shadow.
+        self.fill_rr(
+            Rect::new(popup.x - 1.0, popup.y + 3.0, popup.w + 2.0, popup.h + 2.0),
+            13.0,
+            Rgba::hex(0x000000, 0.48),
+        );
+        self.fill_rr(popup, 12.0, Rgba::hex(0x242426, 0.98));
+        self.stroke_rr(popup, 12.0, Rgba::hex(0xFFFFFF, 0.14), 1.0);
         for (i, label) in labels.iter().enumerate() {
             let r = Rect::new(
                 popup.x + 4.0,
@@ -401,21 +500,32 @@ impl Painter<'_> {
                 L::DROP_OPT_H,
             );
             if hover == Some(i) {
-                self.fill_rr(r, L::CTL_RADIUS - 2.0, D4::SEG_CAPSULE);
+                self.fill_rr(r, 8.0, Rgba::hex(0xFFFFFF, 0.14));
             }
             let col = L::TEXT;
             self.text(label, Rect::new(r.x + 24.0, r.y, r.w - 28.0, r.h), &self.f.label, col);
             if sel == Some(i) {
                 let cx = r.x + 11.0;
                 let cy = r.y + r.h * 0.5;
-                self.line(cx - 4.0, cy, cx - 1.0, cy + 3.0, col, 1.6);
-                self.line(cx - 1.0, cy + 3.0, cx + 4.0, cy - 3.0, col, 1.6);
+                self.line(cx - 4.0, cy, cx - 1.0, cy + 3.0, L::ACCENT, 1.8);
+                self.line(cx - 1.0, cy + 3.0, cx + 4.0, cy - 3.0, L::ACCENT, 1.8);
             }
         }
     }
 
     pub fn text_field(&self, r: Rect, text: &str, placeholder: &str, focused: bool) {
-        self.fill_rr(r, L::CTL_RADIUS, if focused { L::CONTROL_BG_HOVER } else { L::CONTROL_BG });
+        let bg = if focused {
+            Rgba::hex(0x323236, 1.0)
+        } else {
+            Rgba::hex(0x2C2C2E, 1.0)
+        };
+        self.fill_rr(r, L::CTL_RADIUS, bg);
+        let border = if focused {
+            L::ACCENT.with_alpha(0.85)
+        } else {
+            Rgba::hex(0xFFFFFF, 0.08)
+        };
+        self.stroke_rr(r, L::CTL_RADIUS, border, 1.0);
         let inner = Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h);
         if text.is_empty() && !focused {
             self.text(placeholder, inner, &self.f.label, L::TEXT_FAINT);
@@ -429,47 +539,48 @@ impl Painter<'_> {
         }
     }
 
+    /// iOS tinted capsule button with hover feedback and subtle specular rim.
     pub fn button(&self, r: Rect, label: &str, hover: bool, primary: bool, danger: bool) {
-        let bg = if primary {
-            if hover { Rgba::hex(0x4BE070, 1.0) } else { D4::TOGGLE_ON }
-        } else if hover {
-            L::CONTROL_BG_HOVER
-        } else {
-            L::CONTROL_BG
-        };
-        self.fill_rr(r, L::CTL_RADIUS, bg);
-        let col = if primary {
-            D4::CONTENT_BG
+        let rad = r.h * 0.5;
+        let (bg, border, col) = if primary {
+            let bg = if hover { Rgba::hex(0x2693FF, 1.0) } else { L::ACCENT };
+            (bg, Rgba::hex(0xFFFFFF, 0.24), Rgba::hex(0xFFFFFF, 1.0))
         } else if danger {
-            L::DANGER
+            let bg = if hover { Rgba::hex(0xFF453A, 0.24) } else { Rgba::hex(0xFF453A, 0.15) };
+            (bg, Rgba::hex(0xFF453A, 0.30), L::DANGER)
         } else {
-            L::TEXT
+            let bg = if hover { Rgba::hex(0xFFFFFF, 0.16) } else { Rgba::hex(0xFFFFFF, 0.10) };
+            (bg, Rgba::hex(0xFFFFFF, 0.14), L::TEXT)
         };
+        self.fill_rr(r, rad, bg);
+        self.stroke_rr(r, rad, border, 1.0);
         self.text(label, r, &self.f.label_center, col);
     }
 
     pub fn page_row(&self, r: Rect, name: &str, visible: bool, on_t: f32, hover: bool, dragging: bool, toggle: Rect) {
         let bg = if dragging {
-            L::CONTROL_BG_HOVER
+            Rgba::hex(0xFFFFFF, 0.12)
         } else if hover {
-            L::HOVER
+            Rgba::hex(0xFFFFFF, 0.05)
         } else {
             Rgba::hex(0, 0.0)
         };
-        self.fill_rr(Rect::new(r.x, r.y + 1.0, r.w, r.h - 2.0), L::CTL_RADIUS, bg);
+        if bg.a > 0.0 {
+            self.fill_rr(Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0), 10.0, bg);
+        }
         // Grip (six dots)
         for col in 0..2 {
             for row in 0..3 {
                 self.fill_circle(
-                    r.x + 14.0 + col as f32 * 6.0,
-                    r.y + r.h * 0.5 - 6.0 + row as f32 * 6.0,
-                    1.4,
-                    L::TEXT_FAINT,
+                    r.x + 18.0 + col as f32 * 5.0,
+                    r.y + r.h * 0.5 - 5.0 + row as f32 * 5.0,
+                    1.3,
+                    Rgba::hex(0x8E8E93, 0.75),
                 );
             }
         }
         let col = if visible { L::TEXT } else { L::TEXT_FAINT };
-        self.text(name, Rect::new(r.x + 36.0, r.y, r.w - 120.0, r.h), &self.f.label, col);
+        self.text(name, Rect::new(r.x + 38.0, r.y, r.w - 116.0, r.h), &self.f.label, col);
         self.toggle(toggle, on_t, false);
     }
 }

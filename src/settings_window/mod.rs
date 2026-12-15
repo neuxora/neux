@@ -9,19 +9,25 @@ pub mod controls;
 pub mod sections;
 
 use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use windows::core::{w, Interface, HSTRING, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -89,10 +95,26 @@ pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const SLIDER_APPLY_INTERVAL: Duration = Duration::from_millis(60);
+const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
 const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
+const DWMWA_BORDER_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(34);
+const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
 /// Animation frame timer (springs: toggle knobs, segmented capsule, sidebar highlight, preview).
 const TIMER_ANIM: usize = 1;
 const ANIM_FRAME_MS: u32 = 16;
+
+// iPadOS / macOS Tahoe Dark Liquid Glass palette for the Settings window.
+const CANVAS_BG: Rgba = Rgba::hex(0x0D0D0F, 1.0);
+const CARD_BG: Rgba = Rgba::hex(0x1C1C1E, 1.0);
+const CARD_BORDER: Rgba = Rgba::hex(0xFFFFFF, 0.08);
+const CARD_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.08);
+const GROUP_HEADER_COL: Rgba = Rgba::hex(0x8E8E93, 1.0);
+const SIDEBAR_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.11);
+const SIDEBAR_GLASS_BG: Rgba = Rgba::hex(0x161618, 0.78);
+const SIDEBAR_OPAQUE_BG: Rgba = Rgba::hex(0x161618, 1.0);
+const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.14);
+const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.16);
+const BADGE_SIZE: f32 = 22.0;
 
 /// Post-v1 hook: a GitHub Releases updater plugs in here. v1 performs no network I/O.
 pub fn check_for_updates() -> String {
@@ -273,13 +295,14 @@ impl Gfx {
                 crate::render::icons::FONT_MDL2
             };
             let fmts = Fmts {
-                icon: make_format_family(&dw, icon_family, D4::SIDEBAR_ICON, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                badge_icon: make_format_family(&dw, icon_family, 12.0, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icon_fluent,
                 label: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 label_right: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 label_center: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 small: make_format(&dw, L::FONT_SMALL, normal, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 small_right: make_format(&dw, L::FONT_SMALL, normal, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                group_header: make_format(&dw, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 title: make_format(&dw, L::FONT_TITLE, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             };
 
@@ -381,6 +404,8 @@ struct Win {
     side_pos: f32,
     /// Shape preview morph: 0 = Notch, 1 = Pill.
     preview_t: f32,
+    /// True when Windows 11 DWM Transient/Acrylic system backdrop is active.
+    backdrop_active: bool,
 }
 
 thread_local! {
@@ -916,16 +941,35 @@ impl Win {
             brush: &self.gfx.brush,
             f: &self.gfx.fmts,
         };
+        let clear_col = if self.backdrop_active {
+            Rgba::new(0.0, 0.0, 0.0, 0.0)
+        } else {
+            CANVAS_BG
+        };
         unsafe {
             p.ctx.BeginDraw();
-            p.ctx.Clear(Some(&D4::CONTENT_BG.to_d2d()));
+            p.ctx.Clear(Some(&clear_col.to_d2d()));
         }
 
-        // Sidebar (#1C1C1E) on black; the colour step is the only divider (no strokes).
-        p.fill_rr(Rect::new(0.0, L::TITLEBAR_H, L::SIDEBAR_W, L::WIN_H - L::TITLEBAR_H), 0.0, D4::SIDEBAR_BG);
+        // iPadOS / macOS Tahoe Split View: translucent dark glass sidebar on the left,
+        // deep dark inset-grouped canvas on the right, separated by a 1 px specular divider.
+        let side_bg = if self.backdrop_active {
+            SIDEBAR_GLASS_BG
+        } else {
+            SIDEBAR_OPAQUE_BG
+        };
+        p.fill_rr(Rect::new(0.0, 0.0, L::SIDEBAR_W, L::WIN_H), 0.0, side_bg);
+        p.fill_rr(
+            Rect::new(L::SIDEBAR_W, 0.0, L::WIN_W - L::SIDEBAR_W, L::WIN_H),
+            0.0,
+            CANVAS_BG,
+        );
+        p.line(L::SIDEBAR_W, 0.0, L::SIDEBAR_W, L::WIN_H, SIDEBAR_DIVIDER, 1.0);
+
+        // Titlebar (sidebar title on left, status + window buttons on right).
         p.text(
-            "XarrIsland Settings",
-            Rect::new(L::PAD, 0.0, 240.0, L::TITLEBAR_H),
+            "Settings",
+            Rect::new(L::SIDEBAR_PAD + 8.0, 0.0, L::SIDEBAR_W - L::SIDEBAR_PAD - 12.0, L::TITLEBAR_H),
             &p.f.label,
             L::TEXT,
         );
@@ -933,53 +977,60 @@ impl Win {
             let mn = min_rect();
             p.text(
                 &self.status,
-                Rect::new(L::PAD + 200.0, 0.0, mn.x - L::PAD - 210.0, L::TITLEBAR_H),
+                Rect::new(L::SIDEBAR_W + L::PAD, 0.0, mn.x - L::SIDEBAR_W - L::PAD - 10.0, L::TITLEBAR_H),
                 &p.f.small_right,
                 L::TEXT_DIM,
             );
         }
         let (cr, mr) = (close_rect(), min_rect());
         if self.hover_close {
-            p.fill_rr(cr, L::CTL_RADIUS, L::CLOSE_HOVER);
+            p.fill_rr(cr, cr.h * 0.5, L::CLOSE_HOVER);
         }
         if self.hover_min {
-            p.fill_rr(mr, L::CTL_RADIUS, L::HOVER);
+            p.fill_rr(mr, mr.h * 0.5, Rgba::hex(0xFFFFFF, 0.10));
         }
         let (cx, cy) = (cr.x + cr.w * 0.5, cr.y + cr.h * 0.5);
-        p.line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, L::TEXT, 1.5);
-        p.line(cx - 5.0, cy + 5.0, cx + 5.0, cy - 5.0, L::TEXT, 1.5);
+        p.line(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, L::TEXT, 1.5);
+        p.line(cx - 4.5, cy + 4.5, cx + 4.5, cy - 4.5, L::TEXT, 1.5);
         let (mx, my) = (mr.x + mr.w * 0.5, mr.y + mr.h * 0.5);
-        p.line(mx - 5.0, my, mx + 5.0, my, L::TEXT, 1.5);
+        p.line(mx - 4.5, my, mx + 4.5, my, L::TEXT, 1.5);
 
-        // Selection capsule slides between items (spring), hover only tints.
+        // Smooth rounded glass selection highlight capsule sliding between sidebar items.
         let top = sidebar_item_rect(0);
-        p.fill_rr(
-            Rect::new(top.x, top.y + self.side_pos * L::SIDEBAR_ITEM_H, top.w, top.h),
-            L::CTL_RADIUS,
-            L::SIDEBAR_SEL,
-        );
+        let sel_rect = Rect::new(top.x, top.y + self.side_pos * L::SIDEBAR_ITEM_H, top.w, top.h);
+        p.fill_rr(sel_rect, 9.0, SIDEBAR_SEL_FILL);
+        p.stroke_rr(sel_rect, 9.0, SIDEBAR_SEL_RIM, 1.0);
+
         for (i, s) in SECTIONS.iter().enumerate() {
             let r = sidebar_item_rect(i);
             if *s != self.section && self.hover_side == Some(i) {
-                p.fill_rr(r, L::CTL_RADIUS, L::HOVER);
+                p.fill_rr(r, 9.0, Rgba::hex(0xFFFFFF, 0.07));
             }
-            let col = if *s == self.section { L::TEXT } else { L::TEXT_DIM };
-            p.icon(s.icon(), r.x + 20.0, r.y + r.h * 0.5, col);
+            // 22x22 px iOS colored squircle badge (radius 6 px) with crisp white icon.
+            let badge = Rect::new(
+                r.x + 8.0,
+                r.y + (r.h - BADGE_SIZE) * 0.5,
+                BADGE_SIZE,
+                BADGE_SIZE,
+            );
+            p.ios_badge(badge, s.badge_color(), s.icon());
+            let col = if *s == self.section {
+                Rgba::hex(0xFFFFFF, 1.0)
+            } else {
+                Rgba::hex(0xC7C7CC, 1.0)
+            };
             p.text(s.title(), Rect::new(r.x + 38.0, r.y, r.w - 42.0, r.h), &p.f.label, col);
         }
 
         // Scrolling content
-        let view = Rect::new(L::SIDEBAR_W + 1.0, L::TITLEBAR_H + 1.0, L::WIN_W - L::SIDEBAR_W - 1.0, sections::view_height() - 1.0);
+        let view = Rect::new(L::SIDEBAR_W + 1.0, L::TITLEBAR_H, L::WIN_W - L::SIDEBAR_W - 1.0, sections::view_height());
         unsafe {
             p.ctx.PushAxisAlignedClip(&view.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            p.ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(
-                0.0,
-                L::TITLEBAR_H - self.scroll,
-            ));
+            p.ctx.SetTransform(&Matrix3x2::translation(0.0, L::TITLEBAR_H - self.scroll));
         }
         self.draw_content(&p);
         unsafe {
-            p.ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+            p.ctx.SetTransform(&Matrix3x2::identity());
             p.ctx.PopAxisAlignedClip();
         }
 
@@ -993,7 +1044,7 @@ impl Win {
             p.fill_rr(
                 Rect::new(L::WIN_W - L::SCROLLBAR_W - 4.0, ty, L::SCROLLBAR_W, thumb_h),
                 L::SCROLLBAR_W * 0.5,
-                Rgba::hex(0xFFFFFF, 0.25),
+                Rgba::hex(0xFFFFFF, 0.24),
             );
         }
 
@@ -1010,51 +1061,210 @@ impl Win {
         }
     }
 
-    /// Tiny live preview: the real squircle shell (Notch = flush top with ears, Pill = floating
-    /// capsule) morphing with the Shape spring, drawn at the Glass tint when Glass is on.
+    /// Enhanced Live Liquid Glass Preview Card: vibrant abstract gradient wallpaper backdrop
+    /// behind the morphing Notch / Pill squircle shell so toggling `Glass` and dragging `Glass tint`
+    /// visually demonstrates frosted glass transparency and the specular rim live.
     fn draw_shape_preview(&self, p: &Painter, area: Rect) {
-        p.fill_rr(area, 14.0, D4::PREVIEW_BACKDROP);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: area.to_d2d(),
+            radiusX: sections::CARD_RADIUS,
+            radiusY: sections::CARD_RADIUS,
+        };
+        let mut clipped = false;
+        unsafe {
+            if let Ok(clip_geom) = p.factory.CreateRoundedRectangleGeometry(&rr) {
+                let geom: ID2D1Geometry = clip_geom.into();
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: area.to_d2d(),
+                    geometricMask: ManuallyDrop::new(Some(geom)),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                p.ctx.PushLayer(&params, None);
+                let _ = ManuallyDrop::into_inner(params.geometricMask);
+                let _ = ManuallyDrop::into_inner(params.opacityBrush);
+                clipped = true;
+            }
+
+            // Base vibrant diagonal gradient wallpaper (indigo -> violet -> magenta -> coral).
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x1E1B4B, 1.0).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.38, color: Rgba::hex(0x6D28D9, 1.0).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.72, color: Rgba::hex(0xDB2777, 1.0).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xF97316, 1.0).to_d2d() },
+            ];
+            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                p.ctx,
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F { x: area.x, y: area.y },
+                    endPoint: D2D_POINT_2F { x: area.right(), y: area.bottom() },
+                };
+                if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                    p.ctx.FillRectangle(&area.to_d2d(), &grad);
+                }
+            } else {
+                p.fill_rr(area, sections::CARD_RADIUS, D4::PREVIEW_BACKDROP);
+            }
+
+            // Overlapping radial light orbs so glass transparency shows rich color refraction.
+            let orb1_stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x22D3EE, 0.72).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0x22D3EE, 0.0).to_d2d() },
+            ];
+            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                p.ctx,
+                &orb1_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) {
+                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F { x: area.x + area.w * 0.24, y: area.y + area.h * 0.25 },
+                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    radiusX: area.w * 0.38,
+                    radiusY: area.h * 0.85,
+                };
+                if let Ok(rad) = p.ctx.CreateRadialGradientBrush(&props, None, &coll) {
+                    p.ctx.FillRectangle(&area.to_d2d(), &rad);
+                }
+            }
+            let orb2_stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x38BDF8, 0.55).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0x38BDF8, 0.0).to_d2d() },
+            ];
+            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                p.ctx,
+                &orb2_stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) {
+                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F { x: area.x + area.w * 0.76, y: area.y + area.h * 0.72 },
+                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    radiusX: area.w * 0.36,
+                    radiusY: area.h * 0.80,
+                };
+                if let Ok(rad) = p.ctx.CreateRadialGradientBrush(&props, None, &coll) {
+                    p.ctx.FillRectangle(&area.to_d2d(), &rad);
+                }
+            }
+        }
+
+        // Live Notch / Pill island shell floating over the gradient wallpaper.
         let glass = flag_at(&self.json, "/appearance/glass");
-        let tint = self.cur("/appearance/glassTint").and_then(|v| v.as_f64()).unwrap_or(85.0) as f32 / 100.0;
-        let alpha = if glass { tint.clamp(0.25, 1.0) } else { 1.0 };
+        let tint_pct = self.cur("/appearance/glassTint").and_then(|v| v.as_f64()).unwrap_or(85.0) as f32;
+        let tint = (tint_pct / 100.0).clamp(0.0, 1.0);
         let cx = area.x + area.w * 0.5;
-        let (rect, radii, ears) = preview_shell(self.preview_t, cx, area.y, 150.0, 24.0, 10.0);
-        p.squircle(rect, radii, ears, Rgba::hex(0x000000, alpha));
+        let (rect, radii, ears) = preview_shell(self.preview_t, cx, area.y, 168.0, 28.0, 12.0);
+
+        // Soft drop shadow when Pill floats above the wallpaper.
+        if self.preview_t > 0.1 {
+            let shadow = (rect.0, rect.1 + 3.0, rect.2, rect.3 + 4.0);
+            p.squircle(shadow, radii, ears, Rgba::hex(0x000000, 0.32 * self.preview_t));
+        }
+
+        if glass {
+            let fill_alpha = (tint * 0.84 + 0.10).clamp(0.10, 0.94);
+            p.squircle(rect, radii, ears, Rgba::hex(0x0A0A0D, fill_alpha));
+            // Subtle frosted white sheen scales inversely with tint darkness.
+            let frost = (0.14 * (1.0 - tint * 0.65)).clamp(0.03, 0.14);
+            p.squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, frost));
+            // Crisp Liquid Glass specular rim.
+            p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, 0.34), 1.0);
+        } else {
+            p.squircle(rect, radii, ears, Rgba::hex(0x000000, 1.0));
+            p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, 0.10), 0.75);
+        }
+
+        // Mini island contents: clock + active status dot + tiny waveform bars.
         let cy = (rect.1 + rect.3) * 0.5;
-        p.text("9:41", Rect::new(rect.0 + 12.0, rect.1, 60.0, rect.3 - rect.1), &p.f.small, L::TEXT);
-        p.fill_circle(rect.2 - 14.0, cy, 3.0, D4::TOGGLE_ON);
-        let label = if self.preview_t > 0.5 { "Pill" } else { "Notch" };
-        p.text(label, Rect::new(area.x + 14.0, area.bottom() - 22.0, 120.0, 18.0), &p.f.small, L::TEXT_DIM);
+        p.text("9:41", Rect::new(rect.0 + 13.0, rect.1, 48.0, rect.3 - rect.1), &p.f.small, L::TEXT);
+        p.fill_circle(rect.2 - 30.0, cy, 3.0, D4::TOGGLE_ON);
+        for (idx, h) in [6.0f32, 10.0, 7.0].iter().enumerate() {
+            let bx = rect.2 - 20.0 + idx as f32 * 4.0;
+            p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.0, *h), 1.0, Rgba::hex(0xFFFFFF, 0.78));
+        }
+
+        // Bottom-left caption badge over subtle dark scrim for WCAG contrast over wallpaper.
+        let shape_name = if self.preview_t > 0.5 { "Pill" } else { "Notch" };
+        let caption = if glass {
+            format!("{shape_name} \u{00B7} Liquid Glass {}%", tint_pct.round() as i32)
+        } else {
+            format!("{shape_name} \u{00B7} Solid Obsidian")
+        };
+        let pill_badge = Rect::new(area.x + 12.0, area.bottom() - 26.0, 172.0, 18.0);
+        p.fill_rr(pill_badge, 9.0, Rgba::hex(0x000000, 0.42));
+        p.text(
+            &caption,
+            Rect::new(pill_badge.x + 8.0, pill_badge.y, pill_badge.w - 16.0, pill_badge.h),
+            &p.f.small,
+            Rgba::hex(0xFFFFFF, 0.92),
+        );
+
+        if clipped {
+            unsafe { p.ctx.PopLayer() };
+        }
+        p.stroke_rr(area, sections::CARD_RADIUS, Rgba::hex(0xFFFFFF, 0.14), 1.0);
     }
 
     fn draw_content(&self, p: &Painter) {
         let l = sections::inner_left();
         let r = sections::inner_right();
+        let cl = sections::card_inner_left();
+        let cr = sections::card_inner_right();
         p.text(
             self.section.title(),
-            Rect::new(l, 12.0, r - l, 36.0),
+            Rect::new(l, 8.0, r - l, 28.0),
             &p.f.title,
             L::TEXT,
         );
+
+        // Pass 1: iOS Inset Grouped List cards, uppercase group headers, and inset dividers.
+        let cards = sections::layout_cards(&self.rows, &self.lay);
+        for card in &cards {
+            if let Some(hdr) = card.header {
+                p.text(
+                    hdr,
+                    Rect::new(card.rect.x + sections::CARD_PAD_X, card.header_y, card.rect.w - sections::CARD_PAD_X, 15.0),
+                    &p.f.group_header,
+                    GROUP_HEADER_COL,
+                );
+            }
+            p.fill_rr(card.rect, sections::CARD_RADIUS, CARD_BG);
+            p.stroke_rr(card.rect, sections::CARD_RADIUS, CARD_BORDER, 1.0);
+            // Inset horizontal dividers between rows inside the card (never below the last row).
+            for row_idx in card.start_row..card.end_row.saturating_sub(1) {
+                let div_y = self.lay[row_idx].y + self.lay[row_idx].h;
+                p.line(card.rect.x + sections::CARD_PAD_X, div_y, card.rect.right(), div_y, CARD_DIVIDER, 1.0);
+            }
+        }
+
+        // Pass 2: row labels and interactive controls.
         for (i, row) in self.rows.iter().enumerate() {
             let lay = self.lay[i];
             let n = self.opts_len(i);
             let rect = sections::control_rect(&row.ctl, n, lay);
             let hover = self.hover;
-            let label_w = (rect.x - l - 12.0).max(80.0);
-            let label_rect = Rect::new(l, lay.y, label_w, lay.h);
+            let label_w = (rect.x - cl - 12.0).max(80.0);
+            let label_rect = Rect::new(cl, lay.y, label_w, lay.h);
             match row.ctl {
                 Ctl::Info => {
-                    p.text(row.label, Rect::new(l, lay.y, r - l, lay.h), &p.f.small, L::TEXT_DIM);
+                    p.text(row.label, Rect::new(l + sections::CARD_PAD_X, lay.y, r - l - sections::CARD_PAD_X, lay.h), &p.f.small, GROUP_HEADER_COL);
                     continue;
                 }
                 Ctl::Version => {
                     let v = format!("XarrIsland v{}", env!("CARGO_PKG_VERSION"));
-                    p.text(&v, Rect::new(l, lay.y, r - l, lay.h), &p.f.label, L::TEXT);
+                    p.text(&v, Rect::new(cl, lay.y, cr - cl, lay.h), &p.f.label, L::TEXT);
                     continue;
                 }
                 Ctl::ShapePreview => {
-                    self.draw_shape_preview(p, Rect::new(l, lay.y + 4.0, r - l, lay.h - 8.0));
+                    self.draw_shape_preview(p, Rect::new(l, lay.y, r - l, lay.h));
                     continue;
                 }
                 Ctl::Pages => {
@@ -1073,13 +1283,16 @@ impl Win {
                             dragging,
                             sections::page_toggle_rect(pr),
                         );
+                        if k + 1 < order.len() {
+                            p.line(pr.x + 38.0, pr.bottom(), pr.right(), pr.bottom(), CARD_DIVIDER, 1.0);
+                        }
                     }
                     continue;
                 }
                 Ctl::ApiKey => {
-                    p.text(row.label, Rect::new(l, lay.y, 220.0, 34.0), &p.f.label, L::TEXT);
-                    let (txt, col) = if self.key_saved { ("Saved", L::OK) } else { ("Not set", L::TEXT_DIM) };
-                    p.text(txt, Rect::new(r - 120.0, lay.y, 120.0, 34.0), &p.f.label_right, col);
+                    p.text(row.label, Rect::new(cl, lay.y + 4.0, 220.0, 32.0), &p.f.label, L::TEXT);
+                    let (txt, col) = if self.key_saved { ("Saved", L::OK) } else { ("Not set", GROUP_HEADER_COL) };
+                    p.text(txt, Rect::new(cr - 120.0, lay.y + 4.0, 120.0, 32.0), &p.f.label_right, col);
                     let (field, save, remove) = sections::key_rects(lay);
                     let shown = mask(&self.key_buf);
                     p.text_field(field, &shown, "Paste your Gemini API key", self.key_focus);
@@ -1144,9 +1357,6 @@ impl Win {
                     p.button(rect, label, matches!(hover, Some(Hit::Button(h)) if h == i), false, false);
                 }
                 _ => {}
-            }
-            if !matches!(row.ctl, Ctl::Pages) {
-                p.line(l, lay.y + lay.h, r, lay.y + lay.h, L::SEPARATOR, 1.0);
             }
         }
 
@@ -1259,7 +1469,16 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
         )
         .map_err(|e| format!("Settings CreateWindowExW failed: {e}"))?;
 
-        // Prefer Windows 11 rounded corners (DWMWCP_ROUND = 2); ignored where unsupported.
+        // Windows 11 dark mode, rounded corners (DWMWCP_ROUND = 2), specular border, and
+        // dark translucent Transient/Acrylic backdrop (DWMSBT_TRANSIENTWINDOW = 3);
+        // ignored gracefully on Windows 10 where `backdrop_active` falls back to opaque dark.
+        let dark_mode: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_mode as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
         let pref: i32 = 2;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -1267,6 +1486,21 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             &pref as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+        let border_col: u32 = 0x002E2E32;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_col as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let backdrop_type: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+        let backdrop_active = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop_type as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+        .is_ok();
 
         // Use the DPI Windows actually assigned the window (may differ if spanning monitors).
         let dpi = GetDpiForWindow(hwnd).max(96);
@@ -1322,6 +1556,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             page_anim: Vec::new(),
             side_pos: 0.0,
             preview_t: 0.0,
+            backdrop_active,
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
