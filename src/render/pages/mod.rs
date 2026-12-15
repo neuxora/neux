@@ -73,10 +73,14 @@ pub enum PeekAction {
     StartFocus,
     /// G4: open the meeting's join link.
     Join,
+    /// G5: open the expanded island on the Today page.
+    Show,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeekSource {
+    /// G5 "Focus done · N notifications".
+    FocusSummary,
     Task(u64, ReminderKind),
     Water,
     /// G4 meeting countdown.
@@ -116,6 +120,10 @@ impl Peek {
                 ("Later", PeekAction::Dismiss),
             ],
             PeekSource::Meeting => vec![("OK", PeekAction::Dismiss)],
+            PeekSource::FocusSummary => vec![
+                ("Show", PeekAction::Show),
+                ("OK", PeekAction::Dismiss),
+            ],
             PeekSource::Focus => vec![
                 ("Start", PeekAction::StartFocus),
                 ("Later", PeekAction::Dismiss),

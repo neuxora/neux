@@ -181,6 +181,17 @@ impl PagesRuntime {
         queued
     }
 
+    /// G5: queue the end-of-focus muted-notification summary.
+    pub fn push_focus_summary(&mut self, title: String) {
+        self.peeks.push_back(Peek {
+            source: PeekSource::FocusSummary,
+            title,
+            subtitle: header_for(PeekSource::FocusSummary).to_string(),
+            shown_at: None,
+            url: None,
+        });
+    }
+
     /// F1: queue the "Start a focus session?" nudge (one at a time).
     pub fn push_focus_nudge(&mut self) {
         if self.peeks.iter().any(|p| p.source == PeekSource::Focus) {

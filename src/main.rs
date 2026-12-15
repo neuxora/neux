@@ -282,6 +282,8 @@ mod win_app {
         fg_category: crate::platform::foreground::AppCategory,
         code_since: Option<Instant>,
         last_nudge: Option<Instant>,
+        /// G5: popups/notifications muted during the current Focus phase.
+        focus_summary: crate::services::focus::FocusSummary,
         /// Inline Audio Output switcher state on Music page.
         audio_picker_open: bool,
         audio_devices: Vec<crate::platform::audio_devices::AudioOutputDevice>,
@@ -1277,6 +1279,13 @@ mod win_app {
                 >= crate::services::water::goal_ml(&self.settings.water);
             let finished = (self.pages.focus.timer.phase, self.pages.focus.timer.running) != phase_before
                 && phase_before.1;
+            if finished && phase_before.0 == crate::services::focus::Phase::Focus {
+                let summary = self.focus_summary.finish();
+                if let (true, Some(title)) = (self.settings.pomodoro.focus_summary, summary) {
+                    self.pages.push_focus_summary(title);
+                    self.sync_target_springs();
+                }
+            }
             if finished || (goal_met && self.water_goal_met == Some(false)) {
                 self.happy_until =
                     Some(Instant::now() + std::time::Duration::from_secs_f32(crate::services::mood::HAPPY_SECS));
@@ -1390,6 +1399,12 @@ mod win_app {
         fn handle_peek_action(&mut self, act: crate::render::pages::PeekAction) {
             if let Some(url) = self.pages.peek_action(act, &self.settings) {
                 self.pending_url = Some(url);
+            }
+            if act == crate::render::pages::PeekAction::Show {
+                if let Some(i) = self.visible_pages().iter().position(|p| p == "today") {
+                    self.go_to_page(i, 0);
+                }
+                self.set_expanded(true);
             }
             self.pages.peek_hits.clear();
             self.sync_target_springs();
@@ -2227,6 +2242,7 @@ mod win_app {
                         let critical = p.kind == "battery"
                             && (p.state == "critical" || p.state == "low");
                         if self.in_flow_mute() && !critical {
+                            self.focus_summary.record_popup();
                             continue;
                         }
                         let p_is_privacy = p.kind == "privacy";
@@ -2314,6 +2330,13 @@ mod win_app {
                         }
                     }
                     AppEvent::NotificationsUpdated(items) => {
+                        if self.in_flow_mute() {
+                            let new = items
+                                .iter()
+                                .filter(|i| !self.notifications.iter().any(|o| o.id == i.id))
+                                .count();
+                            self.focus_summary.record_notifications(new as u32);
+                        }
                         self.notifications = items;
                         need_render = true;
                     }
@@ -2906,6 +2929,7 @@ mod win_app {
                 fg_category: Default::default(),
                 code_since: None,
                 last_nudge: None,
+                focus_summary: Default::default(),
                 audio_picker_open: false,
                 audio_devices: Vec::new(),
             };

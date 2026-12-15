@@ -280,6 +280,8 @@ pub struct PomodoroSettings {
     pub flow_mode: bool,
     /// Suppress non-critical HUD popups/toasts during Smart Flow Mode.
     pub flow_mute_notifications: bool,
+    /// G5: peek with the muted-notification count when a Focus phase ends.
+    pub focus_summary: bool,
 }
 
 impl Default for PomodoroSettings {
@@ -290,6 +292,7 @@ impl Default for PomodoroSettings {
             long_break_min: 15,
             flow_mode: true,
             flow_mute_notifications: true,
+            focus_summary: true,
         }
     }
 }
