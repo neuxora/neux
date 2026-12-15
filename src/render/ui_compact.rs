@@ -476,7 +476,8 @@ mod win {
             r_edge -= w + cl::GAP;
         }
         let trailing = match (v.state, v.value) {
-            (ActState::Running, Some(p)) | (ActState::Done, Some(p)) => Some(format!("{p}%")),
+            // Done / Failed show only their icon: a stale "40%" next to a check reads wrong.
+            (ActState::Running, Some(p)) => Some(format!("{p}%")),
             _ => None,
         };
         if let Some(t) = trailing {

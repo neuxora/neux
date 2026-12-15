@@ -395,7 +395,7 @@ pub mod colors {
 
     // ---- Text: white at 100 / 62 / 38 % ----
     pub const TEXT_PRIMARY: Rgba = Rgba::hex(0xFFFFFF, 1.0);
-    pub const TEXT_SECONDARY: Rgba = Rgba::hex(0xFFFFFF, 0.62);
+    pub const TEXT_SECONDARY: Rgba = Rgba::hex(0xFFFFFF, 0.70);
     pub const TEXT_TERTIARY: Rgba = Rgba::hex(0xFFFFFF, 0.38);
     /// Legacy alias of [`TEXT_TERTIARY`].
     pub const TEXT_MUTED: Rgba = TEXT_TERTIARY;

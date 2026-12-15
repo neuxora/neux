@@ -148,6 +148,8 @@ mod win_app {
     const ANIM_FRAME_MS: u32 = 16;
     const CLOCK_TICK_MS: u32 = 1000;
     const HOVER_OPEN_DELAY_MS: u32 = 180;
+    /// With island gestures on, hover-open waits longer so a press (swipe / hold) can start first.
+    const HOVER_OPEN_DELAY_GESTURE_MS: u32 = 380;
     const HOVER_CLOSE_DELAY_MS: u32 = 360;
     const HUD_DISMISS_MS: u32 = 1400;
     const POPUP_DISMISS_MS: u32 = 2800;
@@ -1672,7 +1674,7 @@ mod win_app {
                 crate::render::tokens::Rgba::new(0.0, 0.0, 0.0, 0.0)
             };
             self.compositor
-                .draw_pill_shell(&shell, glass_active, self.settings.appearance.glass_tint, day_tint);
+                .draw_pill_shell(&shell, glass_active, self.settings.appearance.glass_tint);
 
             // D6/D9 ambient album-art bottom gradient glow (unified lyrics toggle in expanded & compact).
             let lyrics_active = self.music_lyrics_active();
@@ -1701,6 +1703,8 @@ mod win_app {
             // E1 subtle 1 px context-aware rim glow around the island squircle.
             if self.settings.appearance.context_rim_glow {
                 use crate::render::tokens::{colors, Rgba};
+                // F5: the day tint only colours the neutral rim (accent rims keep their hue).
+                let neutral = crate::services::day_tint::rim(colors::TEXT_PRIMARY.with_alpha(0.14), day_tint);
                 let rim_col = if self.ask.is_some() {
                     colors::CYAN.with_alpha(0.30)
                 } else if expanded {
@@ -1717,17 +1721,16 @@ mod win_app {
                         "prayer" | "todo" => colors::ORANGE.with_alpha(0.28),
                         "water" => colors::CYAN.with_alpha(0.30),
                         "notes" => Rgba::hex(0x2DD4BF, 0.30),
-                        _ => colors::TEXT_PRIMARY.with_alpha(0.14),
+                        _ => neutral,
                     }
                 } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
                     music_accent.with_alpha(0.30 + 0.45 * pulse_amp)
                 } else if self.pages.focus.timer.running {
                     colors::PURPLE.with_alpha(0.32)
                 } else {
-                    colors::TEXT_PRIMARY.with_alpha(0.14)
+                    neutral
                 };
-                self.compositor
-                    .draw_pill_rim_glow(&shell, crate::services::day_tint::apply(rim_col, day_tint));
+                self.compositor.draw_pill_rim_glow(&shell, rim_col);
             }
 
             self.pages.peek_hits.clear();
@@ -3073,7 +3076,12 @@ mod win_app {
                             && !app.settings.appearance.open_click
                             && app.hover_open_allowed()
                         {
-                            let _ = SetTimer(hwnd, TIMER_HOVER_OPEN, HOVER_OPEN_DELAY_MS, None);
+                            let delay = if app.settings.general.gestures {
+                                HOVER_OPEN_DELAY_GESTURE_MS
+                            } else {
+                                HOVER_OPEN_DELAY_MS
+                            };
+                            let _ = SetTimer(hwnd, TIMER_HOVER_OPEN, delay, None);
                         }
                     }
 
@@ -3227,7 +3235,8 @@ mod win_app {
                     }
                     handled = true;
                 }
-                WM_MBUTTONUP if app.gestures_active() => {
+                // Middle click = play/pause also while expanded (hover-open must not swallow it).
+                WM_MBUTTONUP if app.settings.general.gestures && app.ask.is_none() => {
                     let px = (lparam.0 & 0xFFFF) as i16 as f32;
                     let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                     let s = app.compositor.effective_scale;

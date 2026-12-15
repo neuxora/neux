@@ -1,5 +1,5 @@
 //! F5 Day tint: a very faint colour wash (alpha = mix fraction, capped at [`MAX_MIX`]) that follows
-//! the prayer day. Pure logic; the caller blends it into the island rim and glass tint only.
+//! the prayer day. Pure logic; the caller applies it to the neutral island rim via [`rim`].
 
 use crate::render::tokens::Rgba;
 
@@ -15,8 +15,9 @@ pub const FALLBACK: [i32; 5] = [5 * 60, 6 * 60, 12 * 60, 18 * 60, 19 * 60 + 30];
 const AMBER: Rgba = Rgba::hex(0xFFB347, MAX_MIX);
 const NEUTRAL: Rgba = Rgba::hex(0xFFFFFF, 0.0);
 const ORANGE: Rgba = Rgba::hex(0xFF8A3D, MAX_MIX * 0.75);
-const VIOLET: Rgba = Rgba::hex(0x6D28D9, MAX_MIX);
-const BLUE: Rgba = Rgba::hex(0x1E3A8A, MAX_MIX);
+// Light hues: the tint only colours a 1 px rim over dark glass, so deep navy/violet vanish.
+const VIOLET: Rgba = Rgba::hex(0xB794F6, MAX_MIX);
+const BLUE: Rgba = Rgba::hex(0x7AA2FF, MAX_MIX);
 
 fn lerp(a: Rgba, b: Rgba, t: f32) -> Rgba {
     // Alpha-weighted so fading to/from the neutral phase keeps the other colour's hue.
@@ -62,14 +63,21 @@ pub fn day_tint(now_minutes: f32, anchors: [i32; 5]) -> Rgba {
     out
 }
 
-/// Mix `tint` into `base` (rgb only; `base.a` is kept, so alpha never grows).
-pub fn apply(base: Rgba, tint: Rgba) -> Rgba {
-    let f = tint.a.clamp(0.0, MAX_MIX);
+/// How far the neutral rim moves toward the tint hue at full strength.
+const RIM_MIX: f32 = 0.7;
+/// Extra rim alpha at full strength (a 0.14 white rim becomes ~0.34).
+const RIM_ALPHA: f32 = 0.20;
+
+/// Tint the neutral rim. Strength = `tint.a / MAX_MIX` (0..1): hue moves by up to [`RIM_MIX`]
+/// and alpha grows by up to [`RIM_ALPHA`], so the phase colour is actually visible.
+pub fn rim(base: Rgba, tint: Rgba) -> Rgba {
+    let k = (tint.a / MAX_MIX).clamp(0.0, 1.0);
+    let f = k * RIM_MIX;
     Rgba::new(
         base.r + (tint.r - base.r) * f,
         base.g + (tint.g - base.g) * f,
         base.b + (tint.b - base.b) * f,
-        base.a,
+        (base.a + RIM_ALPHA * k).min(1.0),
     )
 }
 
@@ -128,11 +136,13 @@ mod tests {
     }
 
     #[test]
-    fn apply_keeps_alpha_and_caps_mix() {
+    fn rim_scales_with_strength() {
         let base = Rgba::new(1.0, 1.0, 1.0, 0.14);
-        let out = apply(base, Rgba::new(0.0, 0.0, 0.0, 1.0));
-        assert_eq!(out.a, 0.14);
-        assert!((out.r - (1.0 - MAX_MIX)).abs() < 1e-6);
-        assert!(same(apply(base, NEUTRAL), base));
+        assert!(same(rim(base, NEUTRAL), base));
+        let full = rim(base, Rgba::new(0.0, 0.0, 0.0, 1.0)); // over-strong tint is capped
+        assert!((full.r - (1.0 - RIM_MIX)).abs() < 1e-6);
+        assert!((full.a - (0.14 + RIM_ALPHA)).abs() < 1e-6);
+        let half = rim(base, Rgba::new(0.0, 0.0, 0.0, MAX_MIX / 2.0));
+        assert!((half.a - (0.14 + RIM_ALPHA / 2.0)).abs() < 1e-6);
     }
 }
