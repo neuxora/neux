@@ -1,4 +1,4 @@
-//! Centralized visual design tokens for XarrIsland's native Direct2D / DirectWrite renderer.
+//! Centralized visual design tokens for Neux's native Direct2D / DirectWrite renderer.
 //! Dimensions and geometry follow Nusa 1.3.4 verified constants and Apple HIG contrast/craft standards.
 
 /// Logical overlay canvas size (verified from Nusa 1.3.4).
@@ -177,7 +177,7 @@ pub mod header_layout {
 /// Extra music-page height when the track has synced lyrics (two lyric rows).
 pub const MUSIC_LYRIC_EXTRA: f32 = 40.0;
 
-/// Ask Xarr panel height (it covers the shell regardless of the page below).
+/// Ask Neux panel height (it covers the shell regardless of the page below).
 pub const ASK_PANEL_H: f32 = 236.0;
 
 /// The 10 reorderable page ids.
@@ -818,7 +818,7 @@ pub mod settings_layout {
     pub const CLOSE_HOVER: Rgba = Rgba::hex(0xFF5F57, 1.0);
 }
 
-/// Ask Xarr panel + Smart OCR toast (logical px).
+/// Ask Neux panel + Smart OCR toast (logical px).
 pub mod ask_layout {
     use super::PillGeometry;
 
@@ -927,7 +927,7 @@ pub mod expanded_layout {
 }
 // ---- D4 ----
 
-/// Expanded pages 5-8 + Ask Xarr in the Dynamic Island language (design-spec §6): 20 px insets,
+/// Expanded pages 5-8 + Ask Neux in the Dynamic Island language (design-spec §6): 20 px insets,
 /// 32 px borderless list rows, 40 px round controls, 56 px leading tiles, 4 px tracks.
 pub mod d4_layout {
     pub const INSET: f32 = 16.0;
@@ -942,7 +942,7 @@ pub mod d4_layout {
     pub const TILE_ICON: f32 = 24.0;
     pub const WIDGET_RADIUS: f32 = 18.0;
     pub const RING_W: f32 = 5.0;
-    /// Ask Xarr.
+    /// Ask Neux.
     pub const ASK_FIELD_H: f32 = 30.0;
     pub const ASK_CHIP_H: f32 = 24.0;
     pub const ASK_ROW_ICON: f32 = 20.0;

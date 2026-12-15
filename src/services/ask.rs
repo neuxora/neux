@@ -1,4 +1,4 @@
-//! Ask Xarr logic: intent routing (math / currency / translate / chat), currency query parsing,
+//! Ask Neux logic: intent routing (math / currency / translate / chat), currency query parsing,
 //! text wrapping and the background jobs (currency, Gemini). No UI code here.
 
 use crate::platform::events::{AppEvent, EventBus};

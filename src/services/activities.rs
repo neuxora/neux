@@ -1,4 +1,4 @@
-//! Live Activities (F2): progress items pushed by `xarrisland.exe activity ...` (WM_COPYDATA JSON).
+//! Live Activities (F2): progress items pushed by `neux.exe activity ...` (WM_COPYDATA JSON).
 //! Pure state + CLI parsing; no Win32 here so it is unit-testable.
 
 use std::time::{Duration, Instant};

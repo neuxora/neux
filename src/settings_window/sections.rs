@@ -28,7 +28,7 @@ pub enum Section {
     Today,
     Widgets,
     Prayer,
-    AskXarr,
+    AskNeux,
     About,
 }
 
@@ -48,7 +48,7 @@ pub const SECTIONS: [Section; 17] = [
     Section::Today,
     Section::Widgets,
     Section::Prayer,
-    Section::AskXarr,
+    Section::AskNeux,
     Section::About,
 ];
 
@@ -70,7 +70,7 @@ impl Section {
             Section::Today => "Notifications",
             Section::Widgets => "Widgets",
             Section::Prayer => "Prayer",
-            Section::AskXarr => "Ask Neux",
+            Section::AskNeux => "Ask Neux",
             Section::About => "About",
         }
     }
@@ -93,7 +93,7 @@ impl Section {
             Section::Today => Icon::Bell,
             Section::Widgets => Icon::Cloud,
             Section::Prayer => Icon::Moon,
-            Section::AskXarr => Icon::Search,
+            Section::AskNeux => Icon::Search,
             Section::About => Icon::Document,
         }
     }
@@ -116,7 +116,7 @@ impl Section {
             Section::Today => Rgba::hex(0xFF3B30, 1.0),
             Section::Widgets => Rgba::hex(0x40C8E0, 1.0),
             Section::Prayer => Rgba::hex(0xFFD60A, 1.0),
-            Section::AskXarr => Rgba::hex(0x0A84FF, 1.0),
+            Section::AskNeux => Rgba::hex(0x0A84FF, 1.0),
             Section::About => Rgba::hex(0x636366, 1.0),
         }
     }
@@ -533,7 +533,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             slider("Maghrib adjustment", "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
             slider("Isya adjustment", "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
         ],
-        Section::AskXarr => vec![
+        Section::AskNeux => vec![
             group_row("GEMINI API", "Gemini API key", Ctl::ApiKey),
             row("Model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
             group_row("TRANSLATION", "Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),

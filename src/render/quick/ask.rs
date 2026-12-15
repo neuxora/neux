@@ -1,4 +1,4 @@
-//! Ask Xarr panel: single-line input (shared `TextBuffer`), Ask / Translate tabs, inline math and
+//! Ask Neux panel: single-line input (shared `TextBuffer`), Ask / Translate tabs, inline math and
 //! currency, Gemini chat. Pure state + key handling live here; `main.rs` forwards Win32 input and
 //! performs the `AskEffect`s (spawning jobs, clipboard, focus) after releasing its `APP` borrow.
 

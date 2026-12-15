@@ -584,7 +584,7 @@ mod tests {
             "BEGIN:VCALENDAR\r\n",
             "VERSION:2.0\r\n",
             "BEGIN:VEVENT\r\n",
-            "UID:evt-1@xarr\r\n",
+            "UID:evt-1@neux\r\n",
             "SUMMARY:Weekly Design\r\n",
             "  Review\\, Team\r\n",
             "LOCATION:Room 4A\r\n",
@@ -638,7 +638,7 @@ mod tests {
         let ics = "\
 BEGIN:VCALENDAR
 BEGIN:VEVENT
-UID:standup@xarr
+UID:standup@neux
 SUMMARY:Standup
 DTSTART:20260504T093000Z
 DTEND:20260504T094500Z
@@ -669,13 +669,13 @@ END:VCALENDAR";
         let ics = "\
 BEGIN:VCALENDAR
 BEGIN:VEVENT
-UID:daily@xarr
+UID:daily@neux
 SUMMARY:Stretch
 DTSTART;VALUE=DATE:20260501
 RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20260505
 END:VEVENT
 BEGIN:VEVENT
-UID:monthly@xarr
+UID:monthly@neux
 SUMMARY:Pay Rent
 DTSTART;VALUE=DATE:20260131
 RRULE:FREQ=MONTHLY;COUNT=3

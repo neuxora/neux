@@ -128,7 +128,7 @@ impl Spring1D {
     }
 }
 
-/// Complete animated geometry state of the XarrIsland pill.
+/// Complete animated geometry state of the Neux pill.
 #[derive(Debug, Clone)]
 pub struct NotchSprings {
     pub width: Spring1D,

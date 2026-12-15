@@ -5,7 +5,7 @@
 /// - Unary `+` and `-`
 /// - Parentheses `(...)`
 /// - Integer and floating-point literals (e.g. `42`, `3.14`, `.5`)
-/// - Optional trailing `=` (stripped automatically for Ask Xarr `2 + 2 =` UX)
+/// - Optional trailing `=` (stripped automatically for Ask Neux `2 + 2 =` UX)
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
