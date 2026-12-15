@@ -69,12 +69,16 @@ pub enum PeekAction {
     Snooze(u32),
     Dismiss,
     Drink,
+    /// F1 nudge: start the Pomodoro.
+    StartFocus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeekSource {
     Task(u64, ReminderKind),
     Water,
+    /// F1 "Start a focus session?" nudge.
+    Focus,
 }
 
 /// A queued reminder; the front of the queue is shown as the peek pill while collapsed.
@@ -100,6 +104,10 @@ impl Peek {
                 ("Drink", PeekAction::Drink),
                 ("15m", PeekAction::Snooze(15)),
                 ("OK", PeekAction::Dismiss),
+            ],
+            PeekSource::Focus => vec![
+                ("Start", PeekAction::StartFocus),
+                ("Later", PeekAction::Dismiss),
             ],
         }
     }

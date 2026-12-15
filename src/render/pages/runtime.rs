@@ -146,6 +146,19 @@ impl PagesRuntime {
         (chime, self.peeks.len() != peeks_before)
     }
 
+    /// F1: queue the "Start a focus session?" nudge (one at a time).
+    pub fn push_focus_nudge(&mut self) {
+        if self.peeks.iter().any(|p| p.source == PeekSource::Focus) {
+            return;
+        }
+        self.peeks.push_back(Peek {
+            source: PeekSource::Focus,
+            title: "Start a focus session?".to_string(),
+            subtitle: header_for(PeekSource::Focus).to_string(),
+            shown_at: None,
+        });
+    }
+
     /// Fetch the iCal feed when the URL changed or the cache window passed.
     pub fn maybe_fetch_ical(&mut self, s: &SettingsState, bus: &EventBus, rt: &tokio::runtime::Runtime) {
         let url = s.todo.calendar_ics_url.trim().to_string();
@@ -233,6 +246,11 @@ impl PagesRuntime {
             (PeekSource::Task(id, kind), PeekAction::Snooze(m)) => self.todo.snooze(id, kind, now, m),
             (PeekSource::Water, PeekAction::Snooze(_)) => self.water.snooze(now),
             (PeekSource::Water, PeekAction::Drink) => self.water.drink(&s.water, now, hour),
+            (PeekSource::Focus, PeekAction::StartFocus) => {
+                if !self.focus.timer.running {
+                    self.focus.toggle();
+                }
+            }
             _ => {}
         }
     }

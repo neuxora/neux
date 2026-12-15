@@ -113,6 +113,10 @@ pub enum AppEvent {
     AskReply { id: u64, result: Result<String, String> },
     /// Live system telemetry snapshot (CPU / RAM / Network).
     SysPulseUpdated(crate::services::sys_pulse::SystemPulse),
+    /// F1: apps currently using the microphone / webcam (None = idle).
+    PrivacyChanged { mic: Option<String>, cam: Option<String> },
+    /// F1: category of the foreground app changed.
+    ForegroundChanged(crate::platform::foreground::AppCategory),
     RequestExit,
 }
 
