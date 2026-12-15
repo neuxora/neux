@@ -1061,6 +1061,21 @@ mod win_impl {
             }
         }
 
+        /// Stroke a subtle 1 px context-aware rim around the island squircle outline.
+        pub fn draw_pill_rim_glow(&self, pill: &PillRect, color: Rgba) {
+            if color.a <= 0.004 {
+                return;
+            }
+            let Ok(geom) = self.path_geometry(&pill.outline()) else {
+                return;
+            };
+            unsafe {
+                self.text_brush.SetColor(&color.to_d2d());
+                self.d2d_ctx
+                    .DrawGeometry(&geom, &self.text_brush, 1.0, &self.round_stroke);
+            }
+        }
+
         /// Blurred drop shadow of `geom`. The recorded command list + Shadow effect are cached and
         /// rebuilt only when the shape (or shadow spec) changes.
         fn draw_shadow(&self, pill: &PillRect, geom: &ID2D1PathGeometry, sh: crate::render::tokens::ShadowSpec) {

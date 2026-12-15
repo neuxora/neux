@@ -6,8 +6,8 @@ use std::sync::RwLock;
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
-pub const DEFAULT_PAGE_ORDER: [&str; 8] = [
-    "music", "shelf", "pomodoro", "todo", "water", "today", "widgets", "prayer",
+pub const DEFAULT_PAGE_ORDER: [&str; 9] = [
+    "music", "shelf", "notes", "pomodoro", "todo", "water", "today", "widgets", "prayer",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -62,6 +62,8 @@ pub struct GeneralSettings {
     /// "auto" | "100" | "115" | "130" | "150"
     pub size: String,
     pub minimal: bool,
+    /// Show compact CPU/Net telemetry in the idle pill.
+    pub compact_sys_pulse: bool,
     pub mascot: bool,
     pub show_clock: bool,
     /// "battery" | "water" | "tasks" | "none"
@@ -77,7 +79,8 @@ impl Default for GeneralSettings {
             launch_at_startup: false,
             language: "en".to_string(),
             size: "auto".to_string(),
-            minimal: false,
+            minimal: true,
+            compact_sys_pulse: false,
             mascot: true,
             show_clock: true,
             status_ring: "battery".to_string(),
@@ -126,6 +129,10 @@ pub struct AppearanceSettings {
     pub accent_color: String,
     pub corner_radius_scale: f32,
     pub reduced_motion: bool,
+    /// Draw a 2 px adaptive micro-progress strip along the bottom edge of the minimal idle strip.
+    pub idle_progress_strip: bool,
+    /// Subtle 1 px context-aware rim glow around the island squircle.
+    pub context_rim_glow: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -142,6 +149,8 @@ impl Default for AppearanceSettings {
             accent_color: "#60a5fa".to_string(),
             corner_radius_scale: 1.0,
             reduced_motion: false,
+            idle_progress_strip: true,
+            context_rim_glow: true,
         }
     }
 }
@@ -196,6 +205,8 @@ pub struct MusicSettings {
     pub lyrics_earlier: f32,
     /// Compact island shows the live lyric line (click toggles) instead of art + equalizer only.
     pub compact_lyrics: bool,
+    /// Clicking the speaker icon in Music opens an inline Audio Output device switcher.
+    pub audio_switcher: bool,
 }
 
 impl Default for MusicSettings {
@@ -204,6 +215,7 @@ impl Default for MusicSettings {
             show_lyrics: true,
             lyrics_earlier: 0.3,
             compact_lyrics: true,
+            audio_switcher: true,
         }
     }
 }
@@ -234,6 +246,10 @@ pub struct PomodoroSettings {
     pub focus_min: u32,
     pub short_break_min: u32,
     pub long_break_min: u32,
+    /// Enable Smart Flow Mode while a Focus session is actively running.
+    pub flow_mode: bool,
+    /// Suppress non-critical HUD popups/toasts during Smart Flow Mode.
+    pub flow_mute_notifications: bool,
 }
 
 impl Default for PomodoroSettings {
@@ -242,6 +258,8 @@ impl Default for PomodoroSettings {
             focus_min: 25,
             short_break_min: 5,
             long_break_min: 15,
+            flow_mode: true,
+            flow_mute_notifications: true,
         }
     }
 }
@@ -596,13 +614,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn default_settings_has_schema_v1_and_eight_pages() {
+    fn default_settings_has_schema_v1_and_nine_pages() {
         let s = SettingsState::default();
         assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(s.pages.order.len(), 8);
+        assert_eq!(s.pages.order.len(), 9);
         assert_eq!(s.pages.order[0], "music");
-        assert_eq!(s.pages.order[7], "prayer");
+        assert_eq!(s.pages.order[2], "notes");
+        assert_eq!(s.pages.order[8], "prayer");
         assert_eq!(s.general.size, "auto");
+        assert!(s.general.minimal);
+        assert!(!s.general.compact_sys_pulse);
+        assert!(s.appearance.idle_progress_strip);
+        assert!(s.appearance.context_rim_glow);
+        assert!(s.music.audio_switcher);
+        assert!(s.pomodoro.flow_mode);
+        assert!(s.pomodoro.flow_mute_notifications);
         assert_eq!(s.appearance.notch_style, "classic");
         assert!(s.general.hide_fullscreen);
     }
@@ -628,7 +654,7 @@ mod tests {
         assert_eq!(migrated.general.size, "115");
         assert!(migrated.general.hide_fullscreen); // default preserved
         assert_eq!(migrated.appearance.glass_tint, 100); // clamped
-        assert_eq!(migrated.pages.order.len(), 8);
+        assert_eq!(migrated.pages.order.len(), 9);
         assert_eq!(migrated.pages.order[0], "prayer");
         assert_eq!(migrated.pages.order[1], "music");
     }

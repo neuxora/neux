@@ -3,6 +3,7 @@
 //! dispatches by page id and `main.rs` applies the actions.
 
 pub mod common;
+pub mod notes;
 pub mod peek;
 pub mod pomodoro;
 pub mod prayer;
@@ -39,6 +40,12 @@ pub enum PageAction {
     WaterDrink,
     WaterRefill,
     WaterSnooze,
+    NoteSelect(usize),
+    NoteDelete(usize),
+    NoteCopy(usize),
+    NoteAsk(usize),
+    NoteField,
+    NoteAdd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

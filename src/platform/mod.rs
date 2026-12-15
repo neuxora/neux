@@ -1,3 +1,4 @@
+pub mod audio_devices;
 pub mod autostart;
 pub mod clipboard;
 pub mod events;

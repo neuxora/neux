@@ -35,9 +35,13 @@ pub struct ExpandedHitTargets {
     pub prev_track: HitRect,
     pub toggle_play: HitRect,
     pub next_track: HitRect,
-    /// D6 Music lyrics 2-column toggle and mute button.
+    /// D6 Music lyrics 2-column toggle and mute/audio-switcher button.
     pub toggle_lyrics: HitRect,
     pub toggle_mute: HitRect,
+    /// E1 inline Audio Output switcher overlay targets.
+    pub audio_picker_bounds: HitRect,
+    pub audio_devices: Vec<(String, HitRect)>,
+    pub audio_mute_chip: HitRect,
     /// D6 subtle left/right edge chevrons.
     pub prev_page: HitRect,
     pub next_page: HitRect,
@@ -125,6 +129,13 @@ pub struct ExpandedViewModel<'a> {
     pub music_lyrics_open: bool,
     /// Whether the Music mute button is currently toggled.
     pub music_muted: bool,
+    // ---- E1 ----
+    /// Quick Notes page view (built only when on `"notes"`).
+    pub notes_view: Option<crate::render::pages::notes::NotesView<'a>>,
+    /// Whether the inline Audio Output switcher overlay is open on Music.
+    pub audio_picker_open: bool,
+    /// Active Windows audio output devices for the inline switcher.
+    pub audio_devices: &'a [crate::platform::audio_devices::AudioOutputDevice],
 }
 
 /// Collapse whitespace/newlines and cut to `max` chars with an ellipsis.
@@ -173,11 +184,12 @@ pub fn fmt_time(ms: u64) -> String {
     }
 }
 
-/// Human-friendly label for each of the 8 reorderable Nusa pages.
+/// Human-friendly label for each of the 9 reorderable pages.
 pub fn page_display_name(page_id: &str) -> &'static str {
     match page_id {
         "music" => "Music & Lyrics",
         "shelf" => "File Shelf & Clipboard",
+        "notes" => "Quick Notes",
         "pomodoro" => "Focus Timer",
         "todo" => "To-Do & Calendar",
         "water" => "Hydration",
@@ -188,12 +200,13 @@ pub fn page_display_name(page_id: &str) -> &'static str {
     }
 }
 
-/// Fluent icon for each of the 8 reorderable pages (active capsule & hover-hold icon dock).
+/// Fluent icon for each of the 9 reorderable pages (active capsule & hover-hold icon dock).
 pub fn page_icon(page_id: &str) -> crate::render::icons::Icon {
     use crate::render::icons::Icon;
     match page_id {
         "music" => Icon::MusicNote,
         "shelf" => Icon::Folder,
+        "notes" => Icon::Notes,
         "pomodoro" => Icon::Timer,
         "todo" => Icon::Check,
         "water" => Icon::WaterDrop,
@@ -214,6 +227,7 @@ pub fn page_header_title(page_id: &str) -> &'static str {
     match page_id {
         "music" => "Music",
         "shelf" => "Shelf",
+        "notes" => "Notes",
         "pomodoro" => "Focus",
         "todo" => "TodoList",
         "water" => "Hydration",
@@ -635,6 +649,8 @@ fn draw_page_body(
             draw_music_page(comp, pill, vm, album_art, content_top, content_bottom, hits);
         } else if active_id == "shelf" {
             draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, hits);
+        } else if let (true, Some(v)) = (active_id == "notes", vm.notes_view.as_ref()) {
+            pages::notes::draw(comp, pill, v, vm, alpha, content_top, content_bottom, hits);
         } else if active_id == "pomodoro" {
             pages::pomodoro::draw(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if active_id == "todo" {
@@ -975,6 +991,84 @@ unsafe fn draw_music_page(
                 colors::TEXT_TERTIARY,
                 alpha,
             );
+        }
+    }
+
+    // ---- E1 inline Audio Output device switcher overlay
+    if vm.audio_picker_open && vm.settings.music.audio_switcher {
+        let ov = HitRect::new(left + 6.0, content_top + 2.0, right - 6.0, content_bottom - 4.0);
+        hits.audio_picker_bounds = ov;
+        comp.fill_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, colors::ISLAND_BG.fade(0.96 * alpha));
+        comp.stroke_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, 1.0, colors::TEXT_PRIMARY.fade(0.14 * alpha));
+
+        let hdr_y = ov.top + 6.0;
+        icons::draw(comp, Icon::Volume, (ov.left + 16.0, hdr_y + 9.0), 12.0, colors::TEXT_SECONDARY, alpha);
+        put_text(
+            comp,
+            "Audio Output",
+            TextStyle::Compact,
+            HitRect::new(ov.left + 28.0, hdr_y, ov.right - 74.0, hdr_y + 18.0),
+            colors::TEXT_PRIMARY,
+            Align::Leading,
+            alpha,
+        );
+        let mute_chip = HitRect::new(ov.right - 66.0, hdr_y, ov.right - 8.0, hdr_y + 18.0);
+        hits.audio_mute_chip = mute_chip;
+        let m_hot = vm.hover_logical.is_some_and(|(hx, hy)| mute_chip.contains(hx, hy));
+        let m_fill = if vm.music_muted {
+            colors::RED.fade(0.24)
+        } else if m_hot {
+            colors::FILL_HOVER
+        } else {
+            colors::FILL
+        };
+        comp.fill_squircle((mute_chip.left, mute_chip.top, mute_chip.right, mute_chip.bottom), 9.0, m_fill.fade(alpha));
+        put_text(
+            comp,
+            if vm.music_muted { "Unmute" } else { "Mute" },
+            TextStyle::Caption,
+            mute_chip,
+            if vm.music_muted { colors::RED } else { colors::TEXT_PRIMARY },
+            Align::Center,
+            alpha,
+        );
+
+        let rows_top = hdr_y + 22.0;
+        let row_h = 22.0;
+        if vm.audio_devices.is_empty() {
+            put_text(
+                comp,
+                "No audio output devices found",
+                TextStyle::Caption,
+                HitRect::new(ov.left + 10.0, rows_top + 14.0, ov.right - 10.0, rows_top + 32.0),
+                colors::TEXT_TERTIARY,
+                Align::Center,
+                alpha,
+            );
+        } else {
+            let max_rows = (((ov.bottom - 6.0 - rows_top) / row_h).floor() as usize).clamp(1, 3);
+            for (i, dev) in vm.audio_devices.iter().take(max_rows).enumerate() {
+                let ry = rows_top + i as f32 * row_h;
+                let r = HitRect::new(ov.left + 8.0, ry, ov.right - 8.0, ry + row_h - 2.0);
+                hits.audio_devices.push((dev.id.clone(), r));
+                let hot = vm.hover_logical.is_some_and(|(hx, hy)| r.contains(hx, hy));
+                if hot || dev.is_default {
+                    let bg = if hot { colors::FILL_HOVER } else { colors::FILL };
+                    comp.fill_squircle((r.left, r.top, r.right, r.bottom), 7.0, bg.fade(alpha));
+                }
+                let cy = (r.top + r.bottom) * 0.5;
+                let dot_col = if dev.is_default { colors::GREEN } else { colors::TEXT_TERTIARY };
+                comp.fill_squircle((r.left + 8.0, cy - 3.0, r.left + 14.0, cy + 3.0), 3.0, dot_col.fade(alpha));
+                put_text(
+                    comp,
+                    &dev.name,
+                    TextStyle::Caption,
+                    HitRect::new(r.left + 20.0, r.top, r.right - 8.0, r.bottom),
+                    if dev.is_default { colors::TEXT_PRIMARY } else { colors::TEXT_SECONDARY },
+                    Align::Leading,
+                    alpha,
+                );
+            }
         }
     }
 }
@@ -1350,13 +1444,14 @@ mod tests {
     }
 
     #[test]
-    fn page_icon_maps_all_eight_pages_distinctly() {
+    fn page_icon_maps_all_nine_pages_distinctly() {
         use crate::render::icons::Icon;
         use crate::render::tokens::PAGE_IDS;
 
         let expected = [
             ("music", Icon::MusicNote),
             ("shelf", Icon::Folder),
+            ("notes", Icon::Notes),
             ("pomodoro", Icon::Timer),
             ("todo", Icon::Check),
             ("water", Icon::WaterDrop),

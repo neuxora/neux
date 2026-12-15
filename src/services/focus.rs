@@ -249,7 +249,7 @@ mod tests {
     use super::*;
 
     fn s() -> PomodoroSettings {
-        PomodoroSettings { focus_min: 25, short_break_min: 5, long_break_min: 15 }
+        PomodoroSettings { focus_min: 25, short_break_min: 5, long_break_min: 15, ..PomodoroSettings::default() }
     }
 
     #[test]

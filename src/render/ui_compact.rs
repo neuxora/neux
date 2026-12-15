@@ -292,6 +292,10 @@ pub struct CompactViewModel<'a> {
     pub ring_progress: Option<(f32, crate::render::tokens::Rgba)>,
     /// Remaining Pomodoro time shown in place of the date while the timer runs.
     pub focus_label: Option<&'a str>,
+    /// Adaptive 2 px micro-progress strip `(fraction 0..=1, color)` along the bottom of minimal idle.
+    pub idle_progress: Option<(f32, crate::render::tokens::Rgba)>,
+    /// Compact system telemetry text (e.g. `"CPU 18% · ↓1.2M"`) when `general.compact_sys_pulse` is on.
+    pub sys_pulse_text: Option<&'a str>,
     pub fx: &'a CompactFx,
 }
 
@@ -419,6 +423,12 @@ mod win {
             }
             x += d + cl::GAP;
         }
+        if g.compact_sys_pulse {
+            if let Some(tp) = vm.sys_pulse_text {
+                put(comp, tp, TextStyle::Caption, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Center, true);
+                return;
+            }
+        }
         let mut clock_end = x;
         if g.show_clock {
             let w = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
@@ -447,13 +457,40 @@ mod win {
     }
 
     fn draw_minimal(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, alpha: f32) {
-        let cy = cy_of(pill);
-        let tw = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
-        let total = icon_size::INLINE + cl::GAP * 0.75 + tw;
-        let x0 = pill.left + (pill.width - total) * 0.5;
-        icons::draw(comp, Icon::Clock, (x0 + icon_size::INLINE * 0.5, cy), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
-        let tx = x0 + icon_size::INLINE + cl::GAP * 0.75;
-        put(comp, vm.clock_text, TextStyle::Compact, (tx, tx + tw), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+        let has_strip = vm.settings.appearance.idle_progress_strip && vm.idle_progress.is_some();
+        let cy = cy_of(pill) - if has_strip { 1.0 } else { 0.0 };
+        if vm.settings.general.compact_sys_pulse {
+            if let Some(tp) = vm.sys_pulse_text {
+                put(
+                    comp,
+                    tp,
+                    TextStyle::Caption,
+                    (pill.left + 8.0, pill.right() - 8.0),
+                    cy,
+                    colors::TEXT_PRIMARY,
+                    alpha,
+                    Align::Center,
+                    true,
+                );
+            }
+        } else {
+            let tw = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
+            let total = icon_size::INLINE + cl::GAP * 0.75 + tw;
+            let x0 = pill.left + (pill.width - total) * 0.5;
+            icons::draw(comp, Icon::Clock, (x0 + icon_size::INLINE * 0.5, cy), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+            let tx = x0 + icon_size::INLINE + cl::GAP * 0.75;
+            put(comp, vm.clock_text, TextStyle::Compact, (tx, tx + tw), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+        }
+        if let Some((frac, col)) = vm.idle_progress.filter(|_| vm.settings.appearance.idle_progress_strip) {
+            let bar_l = pill.left + 10.0;
+            let bar_r = pill.right() - 10.0;
+            let bar_t = pill.bottom() - 3.0;
+            if bar_r > bar_l + 4.0 {
+                comp.fill_squircle((bar_l, bar_t, bar_r, bar_t + 2.0), 1.0, colors::TRACK_BG.fade(alpha * 0.65));
+                let fw = ((bar_r - bar_l) * frac.clamp(0.0, 1.0)).max(2.0);
+                comp.fill_squircle((bar_l, bar_t, bar_l + fw, bar_t + 2.0), 1.0, col.fade(alpha));
+            }
+        }
     }
 
     /// Flat vector buddy: solid accent capsule with black eyes (no outline), gentle bob + blink.

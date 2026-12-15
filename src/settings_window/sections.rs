@@ -172,6 +172,7 @@ const LOC_OPTS: Opts = &[("City", "city"), ("My location", "auto")];
 const WIDGET_OPTS: Opts = &[
     ("This week", "this_week"),
     ("Next prayer", "next_prayer"),
+    ("System Pulse", "system_pulse"),
     ("Water", "water"),
     ("Focus today", "focus_today"),
     ("World clock", "world_clock"),
@@ -241,7 +242,8 @@ pub fn rows(section: Section) -> Vec<Row> {
         Section::General => vec![
             toggle("Start with Windows", "/general/launchAtStartup"),
             row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
-            toggle("Minimal notch", "/general/minimal"),
+            toggle("Minimal idle strip", "/general/minimal"),
+            toggle("Compact System Pulse", "/general/compactSysPulse"),
             toggle("Xarr mascot", "/general/mascot"),
             toggle("Date & time", "/general/showClock"),
             row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
@@ -262,6 +264,8 @@ pub fn rows(section: Section) -> Vec<Row> {
             slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
             row("Open the notch", Ctl::Seg("/appearance/openClick", OPEN_OPTS)),
             toggle("Page icons", "/appearance/pageIcons"),
+            toggle("Idle micro-progress strip", "/appearance/idleProgressStrip"),
+            toggle("Context rim glow", "/appearance/contextRimGlow"),
             row("Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
             toggle("Motion blur", "/appearance/motionBlur"),
             toggle("Reduce motion", "/appearance/reducedMotion"),
@@ -281,6 +285,8 @@ pub fn rows(section: Section) -> Vec<Row> {
         ],
         Section::Music => vec![
             toggle("Show lyrics", "/music/showLyrics"),
+            toggle("Compact lyrics", "/music/compactLyrics"),
+            toggle("Audio output switcher", "/music/audioSwitcher"),
             row("Show lyrics earlier by", Ctl::Seg("/music/lyricsEarlier", LEAD_OPTS)),
         ],
         Section::Shelf => vec![
@@ -293,6 +299,8 @@ pub fn rows(section: Section) -> Vec<Row> {
             slider("Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),
             slider("Short break", "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
             slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
+            toggle("Smart Flow Mode", "/pomodoro/flowMode"),
+            toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
         ],
         Section::Todo => vec![
             toggle("Remind at start", "/todo/remindStart"),
@@ -437,6 +445,7 @@ pub fn page_label(id: &str) -> &'static str {
     match id {
         "music" => "Music",
         "shelf" => "Shelf & Clipboard",
+        "notes" => "Quick Notes",
         "pomodoro" => "Pomodoro",
         "todo" => "To-do & Calendar",
         "water" => "Water",
@@ -451,7 +460,7 @@ pub fn page_label(id: &str) -> &'static str {
 // Layout & hit-testing (content space: x in window logical px, y from the top of the content)
 // ---------------------------------------------------------------------------------------------
 
-pub const PAGE_COUNT: usize = 8;
+pub const PAGE_COUNT: usize = 9;
 
 pub fn inner_left() -> f32 {
     L::SIDEBAR_W + L::PAD

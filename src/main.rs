@@ -216,6 +216,18 @@ mod win_app {
         // ---- D6 ----
         /// Expanded Music mute button toggle state.
         music_muted: bool,
+        // ---- E1 ----
+        /// Quick Notes store + UI selection/input state.
+        notes_store: crate::services::notes::NotesStore,
+        notes_selected: usize,
+        notes_input: crate::render::text_input::TextBuffer,
+        notes_focused: bool,
+        /// Live system telemetry sampler & latest snapshot.
+        sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler,
+        sys_pulse: crate::services::sys_pulse::SystemPulse,
+        /// Inline Audio Output switcher state on Music page.
+        audio_picker_open: bool,
+        audio_devices: Vec<crate::platform::audio_devices::AudioOutputDevice>,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -621,6 +633,7 @@ mod win_app {
                         crate::services::water::goal_ml(&self.settings.water),
                     ),
                     focus: (self.pages.focus.stats.minutes(), self.pages.focus.stats.sessions),
+                    sys_pulse: &self.sys_pulse,
                 };
                 widgets_page::build_view(&ctx)
             });
@@ -825,6 +838,7 @@ mod win_app {
             self.overlay_state.set_expanded(expanded);
             if !expanded {
                 self.ask = None;
+                self.audio_picker_open = false;
                 self.reset_indicator_dock();
                 self.end_input(true);
             }
@@ -990,6 +1004,7 @@ mod win_app {
 
         /// Leave input focus mode; `restore` hands the foreground back. Typed text is kept.
         fn end_input(&mut self, restore: bool) {
+            self.notes_focused = false;
             if self.overlay_state.input_focused.swap(false, Ordering::Relaxed) {
                 self.pending_focus = Some(FocusReq::Leave(restore));
                 if !self.pointer_inside && self.overlay_state.is_expanded() {
@@ -1028,16 +1043,85 @@ mod win_app {
                 .maybe_fetch_ical(&self.settings, &self.bus, &self.tokio_rt);
         }
 
-        fn handle_page_action(&mut self, a: crate::render::pages::PageAction) {
-            match self.pages.page_action(a, &self.settings) {
-                PageEffect::None => {}
-                PageEffect::FocusInput => self.begin_input(),
-                PageEffect::CalViewChanged { week } => {
-                    let _ = self
-                        .settings_store
-                        .update_patch(serde_json::json!({ "todo": { "calendarWeek": week } }));
-                    self.settings = self.settings_store.get();
+        /// Smart Flow Mode: true when Pomodoro is actively focusing and popup muting is enabled.
+        fn in_flow_mute(&self) -> bool {
+            self.settings.pomodoro.flow_mode
+                && self.settings.pomodoro.flow_mute_notifications
+                && self.pages.focus.timer.running
+                && self.pages.focus.timer.phase == crate::services::focus::Phase::Focus
+        }
+
+        /// 1 Hz: sample SystemPulse only when compact telemetry or the system_pulse widget is active.
+        fn tick_sys_pulse(&mut self) {
+            let need = self.settings.general.compact_sys_pulse
+                || self.settings.widgets.left == "system_pulse"
+                || self.settings.widgets.right == "system_pulse";
+            if need {
+                self.sys_pulse = self.sys_pulse_sampler.sample();
+            }
+        }
+
+        fn submit_note_input(&mut self) {
+            let text = self.notes_input.text().trim().to_string();
+            if !text.is_empty() {
+                if self.notes_store.add(text).is_some() {
+                    self.notes_store.save();
+                    self.notes_selected = 0;
                 }
+            }
+            self.notes_input.clear();
+            self.end_input(true);
+        }
+
+        fn handle_page_action(&mut self, a: crate::render::pages::PageAction) {
+            match a {
+                PageAction::NoteSelect(i) => {
+                    self.notes_selected = i;
+                }
+                PageAction::NoteDelete(i) => {
+                    if let Some(id) = self.notes_store.items().get(i).map(|n| n.id.clone()) {
+                        if self.notes_store.remove(&id) {
+                            self.notes_store.save();
+                            let len = self.notes_store.items().len();
+                            if self.notes_selected >= len {
+                                self.notes_selected = len.saturating_sub(1);
+                            }
+                        }
+                    }
+                }
+                PageAction::NoteCopy(i) => {
+                    if let Some(text) = self.notes_store.items().get(i).map(|n| n.text.clone()) {
+                        self.tokio_rt.spawn_blocking(move || {
+                            let _ = crate::platform::clipboard::set_clipboard_unicode_text(&text);
+                        });
+                    }
+                }
+                PageAction::NoteAsk(i) => {
+                    if let Some(text) = self.notes_store.items().get(i).map(|n| n.text.clone()) {
+                        self.open_ask(Some(text));
+                        return;
+                    }
+                }
+                PageAction::NoteField => {
+                    self.notes_focused = true;
+                    self.begin_input();
+                }
+                PageAction::NoteAdd => {
+                    self.submit_note_input();
+                }
+                other => match self.pages.page_action(other, &self.settings) {
+                    PageEffect::None => {}
+                    PageEffect::FocusInput => {
+                        self.notes_focused = false;
+                        self.begin_input();
+                    }
+                    PageEffect::CalViewChanged { week } => {
+                        let _ = self
+                            .settings_store
+                            .update_patch(serde_json::json!({ "todo": { "calendarWeek": week } }));
+                        self.settings = self.settings_store.get();
+                    }
+                },
             }
             self.render_frame();
         }
@@ -1051,6 +1135,26 @@ mod win_app {
 
         /// `WM_KEYDOWN` while a field has focus.
         fn handle_input_key(&mut self, vk: u32) {
+            if self.notes_focused {
+                match classify_key(vk) {
+                    KeyAction::Edit(k) => {
+                        if self.notes_input.edit(k) {
+                            self.render_frame();
+                        }
+                    }
+                    KeyAction::Submit => {
+                        self.submit_note_input();
+                        self.render_frame();
+                    }
+                    KeyAction::Cancel => {
+                        self.notes_input.clear();
+                        self.end_input(true);
+                        self.render_frame();
+                    }
+                    KeyAction::Ignore => {}
+                }
+                return;
+            }
             match classify_key(vk) {
                 KeyAction::Edit(k) => {
                     if self.pages.input.edit(k) {
@@ -1082,6 +1186,7 @@ mod win_app {
                 self.motion.spring("page", 1.0, MotionPreset::Page);
                 self.ensure_anim_timer();
             }
+            self.audio_picker_open = false;
             self.active_page_idx = idx;
             if self.overlay_state.is_expanded() {
                 self.sync_target_springs();
@@ -1276,6 +1381,37 @@ mod win_app {
                     .draw_pill_ambient_glow(&pill, music_accent, glow_alpha);
             }
 
+            // E1 subtle 1 px context-aware rim glow around the island squircle.
+            if self.settings.appearance.context_rim_glow {
+                use crate::render::tokens::{colors, Rgba};
+                let rim_col = if self.ask.is_some() {
+                    colors::CYAN.with_alpha(0.30)
+                } else if expanded {
+                    let pages = self.visible_pages();
+                    let cur_id = pages
+                        .get(self.active_page_idx)
+                        .map(|s| s.as_str())
+                        .unwrap_or("music");
+                    match cur_id {
+                        "music" if self.media.has_session && !self.media.title.is_empty() => {
+                            music_accent.with_alpha(0.30)
+                        }
+                        "pomodoro" => colors::PURPLE.with_alpha(0.32),
+                        "prayer" | "todo" => colors::ORANGE.with_alpha(0.28),
+                        "water" => colors::CYAN.with_alpha(0.30),
+                        "notes" => Rgba::hex(0x2DD4BF, 0.30),
+                        _ => colors::TEXT_PRIMARY.with_alpha(0.14),
+                    }
+                } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
+                    music_accent.with_alpha(0.30)
+                } else if self.pages.focus.timer.running {
+                    colors::PURPLE.with_alpha(0.32)
+                } else {
+                    colors::TEXT_PRIMARY.with_alpha(0.14)
+                };
+                self.compositor.draw_pill_rim_glow(&pill, rim_col);
+            }
+
             self.pages.peek_hits.clear();
             if compact_opacity > 0.02 && self.mode == 4 && self.ocr_toast.is_some() {
                 if let Some(t) = self.ocr_toast.as_mut() {
@@ -1333,10 +1469,40 @@ mod win_app {
                         ),
                     },
                 );
+                let idle_progress = if self.pages.focus.timer.running {
+                    Some((
+                        self.pages.focus.timer.progress(&self.settings.pomodoro),
+                        crate::render::tokens::colors::PURPLE,
+                    ))
+                } else if self.media.has_session
+                    && self.media.playing
+                    && self.media.duration_ms > 0
+                {
+                    Some((
+                        (self.live_position_ms() as f32 / self.media.duration_ms as f32).clamp(0.0, 1.0),
+                        music_accent,
+                    ))
+                } else if self.pages.water.log.intake_ml > 0 {
+                    Some((
+                        self.pages.water.log.fraction(&self.settings.water),
+                        crate::render::tokens::colors::CYAN,
+                    ))
+                } else {
+                    None
+                };
+                let sys_pulse_owned = self.settings.general.compact_sys_pulse.then(|| {
+                    format!(
+                        "CPU {:.0}% \u{00B7} \u{2193}{}",
+                        self.sys_pulse.cpu_pct.round(),
+                        crate::services::sys_pulse::format_rate(self.sys_pulse.net_down_kbps),
+                    )
+                });
                 let vm = CompactViewModel {
                     fx: &compact_fx,
                     ring_progress: self.pages.ring_progress(&self.settings),
                     focus_label: focus_label.as_deref(),
+                    idle_progress,
+                    sys_pulse_text: sys_pulse_owned.as_deref(),
                     settings: &self.settings,
                     media: &self.media,
                     battery: &self.battery,
@@ -1424,6 +1590,15 @@ mod win_app {
                     }
                     ctl.spring("lyric", 1.0, MotionPreset::Content)
                 };
+                let notes_view = self.on_page("notes").then(|| {
+                    let len = self.notes_store.items().len();
+                    crate::render::pages::notes::NotesView {
+                        items: self.notes_store.items(),
+                        selected_idx: self.notes_selected.min(len.saturating_sub(1)),
+                        input: &self.notes_input,
+                        input_focused: self.notes_focused && self.overlay_state.is_input_focused(),
+                    }
+                });
                 let vm = ExpandedViewModel {
                     fx: &self.ctl_motion,
                     press: self.press_logical,
@@ -1459,6 +1634,9 @@ mod win_app {
                     header_date: &self.header_date,
                     music_lyrics_open: self.music_lyrics_active(),
                     music_muted: self.music_muted,
+                    notes_view,
+                    audio_picker_open: self.audio_picker_open,
+                    audio_devices: &self.audio_devices,
                 };
                 // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
                 // blur 8->0, y -6->0 (`expanded_opacity` already lags the shell spring).
@@ -1568,6 +1746,12 @@ mod win_app {
                         if self.overlay_state.is_expanded() {
                             continue;
                         }
+                        // Smart Flow Mode: suppress non-critical popups while focusing.
+                        let critical = p.kind == "battery"
+                            && (p.state == "critical" || p.state == "low");
+                        if self.in_flow_mute() && !critical {
+                            continue;
+                        }
                         self.active_popup = Some(p);
                         self.active_hud = None;
                         unsafe {
@@ -1639,6 +1823,10 @@ mod win_app {
                         if self.ask.as_mut().is_some_and(|a| a.apply_reply(id, result)) {
                             need_render = true;
                         }
+                    }
+                    AppEvent::SysPulseUpdated(p) => {
+                        self.sys_pulse = p;
+                        need_render = true;
                     }
                     AppEvent::RequestExit => unsafe {
                         let _ = DestroyWindow(self.hwnd);
@@ -1842,6 +2030,34 @@ mod win_app {
                 return;
             }
 
+            // Inline Audio Output switcher overlay (when open on Music).
+            if self.audio_picker_open {
+                if self.expanded_hits.audio_mute_chip.contains(lx, ly) {
+                    self.toggle_system_mute();
+                    self.render_frame();
+                    return;
+                }
+                if let Some((dev_id, _)) = self
+                    .expanded_hits
+                    .audio_devices
+                    .iter()
+                    .find(|(_, r)| r.contains(lx, ly))
+                    .cloned()
+                {
+                    let _ = crate::platform::audio_devices::set_default_output_device(&dev_id);
+                    self.audio_devices = crate::platform::audio_devices::list_output_devices();
+                    self.render_frame();
+                    return;
+                }
+                if !self.expanded_hits.audio_picker_bounds.contains(lx, ly)
+                    && !self.expanded_hits.toggle_mute.contains(lx, ly)
+                {
+                    self.audio_picker_open = false;
+                    self.render_frame();
+                    return;
+                }
+            }
+
             // Indicator dots / icon dock and edge chevrons take precedence over page controls.
             if let Some(idx) = self
                 .expanded_hits
@@ -1874,8 +2090,8 @@ mod win_app {
                 .iter()
                 .find(|(_, r)| r.contains(lx, ly))
                 .map(|&(a, _)| a);
-            // Any click outside the task field ends input focus mode.
-            if page_hit != Some(PageAction::TodoField) {
+            // Any click outside an active text field ends input focus mode.
+            if page_hit != Some(PageAction::TodoField) && page_hit != Some(PageAction::NoteField) {
                 self.end_input(true);
             }
             if let Some(a) = page_hit {
@@ -1891,7 +2107,14 @@ mod win_app {
             if self.expanded_hits.toggle_lyrics.contains(lx, ly) {
                 self.toggle_compact_lyrics();
             } else if self.expanded_hits.toggle_mute.contains(lx, ly) {
-                self.toggle_system_mute();
+                if self.settings.music.audio_switcher {
+                    self.audio_picker_open = !self.audio_picker_open;
+                    if self.audio_picker_open {
+                        self.audio_devices = crate::platform::audio_devices::list_output_devices();
+                    }
+                } else {
+                    self.toggle_system_mute();
+                }
                 self.render_frame();
             } else if self.expanded_hits.prev_track.contains(lx, ly) {
                 let _ = self.media_ctrl.prev_track();
@@ -2073,6 +2296,14 @@ mod win_app {
                 dock_open: false,
                 last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
                 music_muted: false,
+                notes_store: crate::services::notes::NotesStore::load(),
+                notes_selected: 0,
+                notes_input: crate::render::text_input::TextBuffer::default(),
+                notes_focused: false,
+                sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler::new(),
+                sys_pulse: crate::services::sys_pulse::SystemPulse::default(),
+                audio_picker_open: false,
+                audio_devices: Vec::new(),
             };
             app_state
                 .pages
@@ -2204,6 +2435,7 @@ mod win_app {
                             app.tick_pages();
                             app.tick_c2();
                             app.tick_quick();
+                            app.tick_sys_pulse();
                             app.win_transparency = windows_transparency_enabled();
                             if app.settings.display.monitor_mode == "follow_cursor" {
                                 app.reposition_and_resize();
@@ -2386,6 +2618,10 @@ mod win_app {
                     if let Some(a) = app.ask.as_mut() {
                         let fx = a.on_char(wparam.0 as u16);
                         app.apply_ask_effect(fx);
+                    } else if app.notes_focused {
+                        if app.notes_input.push_utf16(wparam.0 as u16) {
+                            app.render_frame();
+                        }
                     } else if app.pages.input.push_utf16(wparam.0 as u16) {
                         app.render_frame();
                     }
