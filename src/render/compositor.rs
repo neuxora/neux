@@ -280,18 +280,20 @@ mod win_impl {
     use windows::Win32::Foundation::{BOOL, HWND};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-        D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+        D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_COMPOSITE_MODE_SOURCE_OVER,
+        D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1GaussianBlur, CLSID_D2D1Shadow, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1,
         ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
-        ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+        ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+        ID2D1StrokeStyle,
         D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-        D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
-        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR,
-        D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_UNKNOWN,
-        D2D1_STROKE_STYLE_PROPERTIES1,
+        D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
+        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR,
+        D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+        D2D1_PROPERTY_TYPE_UNKNOWN, D2D1_STROKE_STYLE_PROPERTIES1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -310,6 +312,7 @@ mod win_impl {
         DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
         DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWRITE_WORD_WRAPPING_WRAP,
     };
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::Graphics::Dxgi::Common::{
@@ -1011,6 +1014,53 @@ mod win_impl {
             }
         }
 
+        /// Render a subtle vertical ambient gradient (transparent at top -> `color` at `bottom_alpha`
+        /// at the bottom), clipped to the island shell squircle outline.
+        pub fn draw_pill_ambient_glow(&self, pill: &PillRect, color: Rgba, bottom_alpha: f32) {
+            if bottom_alpha <= 0.004 {
+                return;
+            }
+            let Ok(geom) = self.path_geometry(&pill.outline()) else {
+                return;
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: color.with_alpha(0.0).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.55,
+                    color: color.with_alpha(bottom_alpha * 0.35).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: color.with_alpha(bottom_alpha).to_d2d(),
+                },
+            ];
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F {
+                    x: pill.left + pill.width * 0.5,
+                    y: pill.top + pill.height * 0.12,
+                },
+                endPoint: D2D_POINT_2F {
+                    x: pill.left + pill.width * 0.5,
+                    y: pill.bottom(),
+                },
+            };
+            unsafe {
+                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) {
+                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                        self.d2d_ctx.FillGeometry(&geom, &brush, None);
+                    }
+                }
+            }
+        }
+
         /// Blurred drop shadow of `geom`. The recorded command list + Shadow effect are cached and
         /// rebuilt only when the shape (or shadow spec) changes.
         fn draw_shadow(&self, pill: &PillRect, geom: &ID2D1PathGeometry, sh: crate::render::tokens::ShadowSpec) {
@@ -1103,6 +1153,39 @@ mod win_impl {
         /// countdowns, percentages, anything whose digits change.
         pub fn text_tnum(&self, s: &str, style: TextStyle, rect: D2D_RECT_F, color: Rgba, align: Align) {
             self.draw_text_impl(s, style, rect, color, align, true);
+        }
+
+        /// Draw word-wrapped text inside `rect` (up to whatever lines fit in `rect` height,
+        /// trailing-ellipsis trimmed). Used for 2-column synced lyrics.
+        pub fn text_wrapped(&self, s: &str, style: TextStyle, rect: D2D_RECT_F, color: Rgba, align: Align) {
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            if s.is_empty() || color.a <= 0.003 || w <= 1.0 || h <= 1.0 {
+                return;
+            }
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let i = TextFormats::idx(style, align);
+            unsafe {
+                let Ok(layout) = self._dwrite_factory.CreateTextLayout(&wide, &self.formats.ramp[i], w, h)
+                else {
+                    return;
+                };
+                let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                let _ = layout.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    },
+                    &self.formats.ellipsis[i],
+                );
+                self.text_brush.SetColor(&color.to_d2d());
+                self.d2d_ctx.DrawTextLayout(
+                    D2D_POINT_2F { x: rect.left, y: rect.top },
+                    &layout,
+                    &self.text_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
         }
 
         fn draw_text_impl(
@@ -1274,6 +1357,48 @@ mod win_impl {
                     self.text_brush.SetColor(&color.to_d2d());
                     self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
                 }
+            }
+        }
+
+        /// Stroke a squircle rectangle with a crisp 1px-class solid border.
+        pub fn stroke_squircle(&self, rect: (f32, f32, f32, f32), radius: f32, width: f32, color: Rgba) {
+            if color.a <= 0.003 || width <= 0.0 {
+                return;
+            }
+            if let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) {
+                unsafe {
+                    self.text_brush.SetColor(&color.to_d2d());
+                    self.d2d_ctx.DrawGeometry(&g, &self.text_brush, width, &self.round_stroke);
+                }
+            }
+        }
+
+        /// Stroke a squircle rectangle with a crisp dashed border (e.g. Shelf dropzone).
+        pub fn stroke_squircle_dashed(&self, rect: (f32, f32, f32, f32), radius: f32, width: f32, color: Rgba) {
+            if color.a <= 0.003 || width <= 0.0 {
+                return;
+            }
+            let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) else {
+                return;
+            };
+            let props = D2D1_STROKE_STYLE_PROPERTIES1 {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                ..Default::default()
+            };
+            let dashes = [4.5f32, 3.5f32];
+            unsafe {
+                let style = self.d2d_factory.CreateStrokeStyle(&props, Some(&dashes)).ok();
+                self.text_brush.SetColor(&color.to_d2d());
+                self.d2d_ctx.DrawGeometry(
+                    &g,
+                    &self.text_brush,
+                    width,
+                    style.as_ref().map(|s| s as &ID2D1StrokeStyle).unwrap_or(&self.round_stroke),
+                );
             }
         }
 

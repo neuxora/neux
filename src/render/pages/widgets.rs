@@ -1,4 +1,7 @@
-//! Page 7 - Widgets Hub: two card slots, each showing one of 9 mini-widgets.
+//! Page 7 - Widgets Hub: two equal side-by-side 1px-bordered dark cards (r=16, 4% white fill,
+//! 10% white border), each showing one of 9 mini-widgets. Upgrades `this_week` (7-day strip +
+//! blue today-disc + status) and `next_prayer` (prayer name, time, sky-blue countdown + mini
+//! glowing cyan-to-purple sky-arc) to crisp Nusa card density.
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 
@@ -203,6 +206,134 @@ pub fn sky_icon(tone: &str, hour: u32) -> Icon {
 }
 
 #[cfg(windows)]
+fn draw_this_week_card(
+    comp: &crate::render::compositor::NativeCompositor,
+    r: HitRect,
+    content: &WidgetContent,
+    alpha: f32,
+) {
+    use crate::render::compositor::{rect, Align};
+    use crate::render::pages::common::fill_circle;
+    use crate::render::pages::today::draw_week_strip;
+    use crate::render::tokens::{colors, TextStyle};
+
+    let il = r.left + 14.0;
+    let ir = r.right - 14.0;
+    comp.text(
+        "THIS WEEK",
+        TextStyle::Caption,
+        rect(il, r.top + 10.0, ir, r.top + 24.0),
+        colors::TEXT_TERTIARY.fade(alpha),
+        Align::Leading,
+    );
+
+    let today = chrono::Local::now().date_naive();
+    unsafe {
+        draw_week_strip(comp, il - 2.0, ir + 2.0, r.top + 27.0, today, alpha);
+    }
+
+    let status_y = r.bottom - 34.0;
+    let clear = content.big == "Clear week";
+    let (dot_col, headline, subline) = if clear {
+        (colors::GREEN, "All done today", "Nothing timed later")
+    } else {
+        (
+            colors::BLUE,
+            content.big.as_str(),
+            content.sub.lines().next().unwrap_or("Upcoming schedule"),
+        )
+    };
+    unsafe {
+        fill_circle(comp, il + 3.5, status_y + 7.5, 3.5, dot_col, alpha);
+    }
+    comp.text(
+        headline,
+        TextStyle::Compact,
+        rect(il + 12.0, status_y, ir, status_y + 15.0),
+        colors::TEXT_PRIMARY.fade(alpha),
+        Align::Leading,
+    );
+    comp.text(
+        subline,
+        TextStyle::Caption,
+        rect(il + 12.0, status_y + 15.0, ir, status_y + 29.0),
+        colors::TEXT_TERTIARY.fade(alpha),
+        Align::Leading,
+    );
+}
+
+#[cfg(windows)]
+fn draw_next_prayer_card(
+    comp: &crate::render::compositor::NativeCompositor,
+    r: HitRect,
+    content: &WidgetContent,
+    alpha: f32,
+) {
+    use chrono::Timelike;
+    use crate::render::compositor::{rect, Align};
+    use crate::render::pages::prayer::draw_sky_arc;
+    use crate::render::tokens::{colors, Rgba, TextStyle};
+
+    let il = r.left + 14.0;
+    let ir = r.right - 14.0;
+    let sky_blue = Rgba::hex(0x5AC8FA, 1.0);
+
+    comp.text(
+        "NEXT PRAYER",
+        TextStyle::Caption,
+        rect(il, r.top + 10.0, ir, r.top + 24.0),
+        colors::TEXT_TERTIARY.fade(alpha),
+        Align::Leading,
+    );
+
+    let mut parts = content.big.split_whitespace();
+    let name = parts.next().unwrap_or(&content.big);
+    let time = parts.next().unwrap_or("");
+    let left_r = il + (ir - il) * 0.56;
+
+    comp.text(
+        name,
+        TextStyle::Large,
+        rect(il, r.top + 27.0, left_r, r.top + 52.0),
+        colors::TEXT_PRIMARY.fade(alpha),
+        Align::Leading,
+    );
+    comp.text_tnum(
+        time,
+        TextStyle::Compact,
+        rect(il, r.top + 52.0, left_r, r.top + 67.0),
+        colors::TEXT_PRIMARY.fade(alpha),
+        Align::Leading,
+    );
+    comp.text_tnum(
+        &content.sub,
+        TextStyle::Caption,
+        rect(il, r.top + 67.0, left_r + 12.0, r.top + 82.0),
+        sky_blue.fade(alpha),
+        Align::Leading,
+    );
+    comp.text(
+        "Scheduled",
+        TextStyle::Caption,
+        rect(il, r.bottom - 20.0, left_r, r.bottom - 6.0),
+        colors::TEXT_TERTIARY.fade(alpha),
+        Align::Leading,
+    );
+
+    // Mini glowing cyan-to-purple sky-arc on the right side of the card.
+    let now_t = chrono::Local::now().time();
+    let now_m = now_t.hour() as f32 * 60.0 + now_t.minute() as f32;
+    let orb_u = ((now_m - 270.0) / 900.0).clamp(0.05, 0.96);
+    let arc_l = left_r + 4.0;
+    let arc_r = ir - 2.0;
+    let base_y = r.bottom - 24.0;
+    let arc_h = ((r.bottom - r.top) * 0.34).clamp(24.0, 38.0);
+    unsafe {
+        draw_sky_arc(comp, arc_l, arc_r, base_y, arc_h, orb_u, None, alpha);
+    }
+}
+
+#[cfg(windows)]
 pub fn draw(
     comp: &crate::render::compositor::NativeCompositor,
     pill: &crate::render::compositor::PillRect,
@@ -212,63 +343,92 @@ pub fn draw(
     content_top: f32,
     content_bottom: f32,
 ) -> WidgetsHits {
-    use crate::render::compositor::{rect, Align};
+    use crate::render::compositor::{rect, squircle_path, Align};
     use crate::render::icons;
-    use crate::render::tokens::{colors, d4_layout as dl, icon_size, widgets_layout as wl, TextStyle};
+    use crate::render::tokens::{colors, icon_size, widgets_layout as wl, Rgba, TextStyle};
 
     let mut hits = WidgetsHits::default();
-    let left = pill.left + dl::INSET;
-    let right = pill.right() - dl::INSET;
-    let w = (right - left - wl::SLOT_GAP) * 0.5;
+    let left = pill.left + 24.0;
+    let right = pill.right() - 24.0;
+    let gap = 10.0;
+    let w = (right - left - gap) * 0.5;
     let top = content_top + 4.0;
     let bottom = content_bottom - 4.0;
 
     for (i, content) in view.slots.iter().enumerate() {
-        let x = left + i as f32 * (w + wl::SLOT_GAP);
+        let x = left + i as f32 * (w + gap);
         let r = HitRect::new(x, top, x + w, bottom);
         hits.slots[i] = r;
         let hot = hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
-        // Black tile with a subtle FILL only (no stroke); weather adds its sky glow on top.
-        let base = if hot { colors::FILL } else { colors::SURFACE_ELEVATED };
+
+        // 1px-bordered dark card (r=16, fill ~4% white / ~7% hover, border ~10% white / ~18% hover).
         let sq = (r.left, r.top, r.right, r.bottom);
-        comp.fill_squircle(sq, dl::WIDGET_RADIUS, base.fade(alpha));
+        let fill = if hot { Rgba::hex(0xFFFFFF, 0.07) } else { Rgba::hex(0xFFFFFF, 0.04) };
+        let border = if hot { Rgba::hex(0xFFFFFF, 0.18) } else { Rgba::hex(0xFFFFFF, 0.10) };
+        comp.fill_squircle(sq, wl::CARD_RADIUS, fill.fade(alpha));
         if let Some(g) = content.glow {
-            comp.fill_squircle(sq, dl::WIDGET_RADIUS, g.fade(alpha));
+            comp.fill_squircle(sq, wl::CARD_RADIUS, g.fade(alpha));
         }
-        let inner_l = r.left + wl::CARD_PAD + 2.0;
-        let inner_r = r.right - wl::CARD_PAD - 2.0;
-        icons::draw(comp, content.icon, (inner_l + 7.0, r.top + 24.0), icon_size::INLINE, colors::TEXT_SECONDARY, alpha);
-        comp.text(
-            content.title,
-            TextStyle::Caption,
-            rect(inner_l + 22.0, r.top + 14.0, inner_r, r.top + 34.0),
-            colors::TEXT_SECONDARY.fade(alpha),
-            Align::Leading,
-        );
-        let mut y = r.top + 38.0;
-        if !content.big.is_empty() {
-            let big_style = if comp.measure_text(&content.big, TextStyle::Display, true) <= inner_r - inner_l {
-                TextStyle::Display
-            } else {
-                TextStyle::Large
-            };
-            let h = if big_style == TextStyle::Display { 34.0 } else { 26.0 };
-            comp.text_tnum(&content.big, big_style, rect(inner_l, y, inner_r, y + h), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
-            y += h + 4.0;
+        if let Ok(g) = comp.path_geometry(&squircle_path((sq.0 + 0.5, sq.1 + 0.5, sq.2 - 0.5, sq.3 - 0.5), [wl::CARD_RADIUS; 4], 0.0)) {
+            if let Ok(b) = comp.create_brush(border.fade(alpha).to_d2d()) {
+                unsafe {
+                    comp.d2d_ctx.DrawGeometry(&g, &b, 1.0, None);
+                }
+            }
         }
-        for line in content.sub.lines().take(3) {
-            comp.text_tnum(line, TextStyle::Caption, rect(inner_l, y, inner_r, y + 15.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
-            y += 15.0;
-        }
-        if hot {
-            icons::draw(comp, icons::Icon::ChevronRight, (inner_r - 6.0, r.bottom - 16.0), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+
+        if content.title == "This Week" {
+            draw_this_week_card(comp, r, content, alpha);
+        } else if content.title == "Next Prayer" {
+            draw_next_prayer_card(comp, r, content, alpha);
+        } else {
+            let inner_l = r.left + 14.0;
+            let inner_r = r.right - 14.0;
+            icons::draw(comp, content.icon, (inner_l + 6.0, r.top + 17.0), icon_size::INLINE - 1.0, colors::TEXT_TERTIARY, alpha);
             comp.text(
-                "Tap to change",
+                &content.title.to_uppercase(),
                 TextStyle::Caption,
-                rect(inner_l, r.bottom - 24.0, inner_r - 16.0, r.bottom - 8.0),
+                rect(inner_l + 18.0, r.top + 10.0, inner_r, r.top + 24.0),
                 colors::TEXT_TERTIARY.fade(alpha),
                 Align::Leading,
             );
+            let mut y = r.top + 30.0;
+            if !content.big.is_empty() {
+                let big_style = if comp.measure_text(&content.big, TextStyle::Display, true) <= inner_r - inner_l {
+                    TextStyle::Display
+                } else {
+                    TextStyle::Large
+                };
+                let h = if big_style == TextStyle::Display { 32.0 } else { 24.0 };
+                comp.text_tnum(
+                    &content.big,
+                    big_style,
+                    rect(inner_l, y, inner_r, y + h),
+                    colors::TEXT_PRIMARY.fade(alpha),
+                    Align::Leading,
+                );
+                y += h + 4.0;
+            }
+            for line in content.sub.lines().take(2) {
+                comp.text_tnum(
+                    line,
+                    TextStyle::Caption,
+                    rect(inner_l, y, inner_r, y + 15.0),
+                    colors::TEXT_SECONDARY.fade(alpha),
+                    Align::Leading,
+                );
+                y += 15.0;
+            }
+            if hot {
+                icons::draw(comp, icons::Icon::ChevronRight, (inner_r - 5.0, r.bottom - 14.0), icon_size::INLINE - 1.0, colors::TEXT_TERTIARY, alpha);
+                comp.text(
+                    "Tap to change",
+                    TextStyle::Caption,
+                    rect(inner_l, r.bottom - 22.0, inner_r - 14.0, r.bottom - 6.0),
+                    colors::TEXT_TERTIARY.fade(alpha),
+                    Align::Leading,
+                );
+            }
         }
     }
     hits

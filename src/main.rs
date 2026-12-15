@@ -45,8 +45,8 @@ mod win_app {
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
-        TRACKMOUSEEVENT, VK_CONTROL,
+        keybd_event, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
+        KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_VOLUME_MUTE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
@@ -162,6 +162,7 @@ mod win_app {
         last_frame: Instant,
         clock_text: String,
         date_text: String,
+        header_date: String,
         win_transparency: bool,
         shelf: Arc<ShelfStore>,
         clipboard: Arc<ClipboardService>,
@@ -212,6 +213,11 @@ mod win_app {
         dock_open: bool,
         /// Last non-gap compact lyric pill width (preserved across instrumental gaps).
         last_lyric_width: f32,
+        // ---- D6 ----
+        /// Expanded Music 2-column synced lyrics split toggle.
+        music_lyrics_open: bool,
+        /// Expanded Music mute button toggle state.
+        music_muted: bool,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -729,27 +735,30 @@ mod win_app {
         fn compute_target_mode_and_pill(&self) -> (u8, crate::render::tokens::PillGeometry) {
             let classic = self.is_classic();
             let (mode, pill) = if self.overlay_state.is_expanded() {
-                let h = if self.ask.is_some() {
-                    crate::render::tokens::ASK_PANEL_H
+                let (w, h) = if self.ask.is_some() {
+                    (PILL_EXPANDED.width, crate::render::tokens::ASK_PANEL_H)
                 } else {
                     let pages = self.visible_pages();
                     let id = pages
                         .get(self.active_page_idx)
                         .map(|s| s.as_str())
                         .unwrap_or("music");
-                    let mut h = crate::render::tokens::page_height(id);
-                    if id == "music"
+                    let h = crate::render::tokens::page_height(id);
+                    let w = if id == "music"
+                        && self.music_lyrics_open
                         && self.media.has_session
                         && !self.media.title.is_empty()
-                        && self.lyric_window().iter().any(|l| l.is_some())
                     {
-                        h += crate::render::tokens::MUSIC_LYRIC_EXTRA;
-                    }
-                    h
+                        crate::render::tokens::PILL_EXPANDED_LYRICS_W
+                    } else {
+                        PILL_EXPANDED.width
+                    };
+                    (w, h)
                 };
                 (
                     6,
                     crate::render::tokens::PillGeometry {
+                        width: w,
                         height: h,
                         ..PILL_EXPANDED
                     },
@@ -1096,12 +1105,8 @@ mod win_app {
             if self.media.has_session && self.media.playing && !self.overlay_state.is_expanded() {
                 return true;
             }
-            // Seek bar + synced lyrics advance while expanded on the music page.
-            if self.media.has_session
-                && self.media.playing
-                && self.overlay_state.is_expanded()
-                && self.on_music_page()
-            {
+            // Seek bar, synced lyrics, and top-right mini waveform advance while expanded & playing.
+            if self.media.has_session && self.media.playing && self.overlay_state.is_expanded() {
                 return true;
             }
             // Gentle mascot breathing in compact idle mode.
@@ -1140,6 +1145,7 @@ mod win_app {
             let now = Local::now();
             self.clock_text = now.format("%H:%M").to_string();
             self.date_text = now.format("%a %d").to_string();
+            self.header_date = now.format("%a %d %b %Y").to_string();
         }
 
         fn reposition_and_resize(&mut self) {
@@ -1243,6 +1249,31 @@ mod win_app {
             self.compositor.begin_frame();
             self.compositor
                 .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint);
+
+            // D6 ambient album-art bottom gradient glow (expanded Music lyrics ON or compact lyric mode).
+            let has_music = self.media.has_session && !self.media.title.is_empty();
+            let expanded_glow = has_music
+                && self.music_lyrics_open
+                && self.on_music_page()
+                && self.ask.is_none()
+                && expanded_opacity > 0.05;
+            let compact_glow = has_music
+                && self.settings.music.compact_lyrics
+                && self.active_hud.is_none()
+                && self.active_popup.is_none()
+                && self.mode != 4
+                && compact_opacity > 0.02;
+            let glow_alpha = if expanded_glow {
+                crate::render::tokens::AMBIENT_GLOW_ALPHA * expanded_opacity
+            } else if compact_glow {
+                crate::render::tokens::AMBIENT_GLOW_ALPHA * compact_opacity
+            } else {
+                0.0
+            };
+            if glow_alpha > 0.004 {
+                self.compositor
+                    .draw_pill_ambient_glow(&pill, music_accent, glow_alpha);
+            }
 
             self.pages.peek_hits.clear();
             if compact_opacity > 0.02 && self.mode == 4 && self.ocr_toast.is_some() {
@@ -1422,6 +1453,11 @@ mod win_app {
                     active_page_idx: self.active_page_idx,
                     hover_logical: self.hover_logical,
                     opacity: expanded_opacity,
+                    battery: &self.battery,
+                    clock_text: &self.clock_text,
+                    header_date: &self.header_date,
+                    music_lyrics_open: self.music_lyrics_open,
+                    music_muted: self.music_muted,
                 };
                 // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
                 // blur 8->0, y -6->0 (`expanded_opacity` already lags the shell spring).
@@ -1760,6 +1796,14 @@ mod win_app {
             self.render_frame();
         }
 
+        fn toggle_system_mute(&mut self) {
+            self.music_muted = !self.music_muted;
+            unsafe {
+                keybd_event(VK_VOLUME_MUTE.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+                keybd_event(VK_VOLUME_MUTE.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            }
+        }
+
         fn handle_left_click(&mut self, lx: f32, ly: f32) {
             if !self.overlay_state.is_expanded() {
                 if self.mode == 4 {
@@ -1796,6 +1840,32 @@ mod win_app {
                 return;
             }
 
+            // Indicator dots / icon dock and edge chevrons take precedence over page controls.
+            if let Some(idx) = self
+                .expanded_hits
+                .page_dots
+                .iter()
+                .find(|(_, r)| r.contains(lx, ly))
+                .map(|&(i, _)| i)
+            {
+                self.end_input(true);
+                self.go_to_page(idx, page_dir(self.active_page_idx, idx));
+                self.render_frame();
+                return;
+            }
+            if self.expanded_hits.prev_page.contains(lx, ly) {
+                self.end_input(true);
+                self.step_page(-1);
+                self.render_frame();
+                return;
+            }
+            if self.expanded_hits.next_page.contains(lx, ly) {
+                self.end_input(true);
+                self.step_page(1);
+                self.render_frame();
+                return;
+            }
+
             let page_hit = self
                 .expanded_hits
                 .page_actions
@@ -1815,22 +1885,20 @@ mod win_app {
                 return;
             }
 
-            // Expanded interactive hit targets
-            if self.expanded_hits.prev_track.contains(lx, ly) {
+            // Expanded Music interactive hit targets
+            if self.expanded_hits.toggle_lyrics.contains(lx, ly) {
+                self.music_lyrics_open = !self.music_lyrics_open;
+                self.sync_target_springs();
+                self.render_frame();
+            } else if self.expanded_hits.toggle_mute.contains(lx, ly) {
+                self.toggle_system_mute();
+                self.render_frame();
+            } else if self.expanded_hits.prev_track.contains(lx, ly) {
                 let _ = self.media_ctrl.prev_track();
             } else if self.expanded_hits.toggle_play.contains(lx, ly) {
                 let _ = self.media_ctrl.toggle_play();
             } else if self.expanded_hits.next_track.contains(lx, ly) {
                 let _ = self.media_ctrl.next_track();
-            } else if let Some(idx) = self
-                .expanded_hits
-                .page_dots
-                .iter()
-                .find(|(_, r)| r.contains(lx, ly))
-                .map(|&(i, _)| i)
-            {
-                self.go_to_page(idx, page_dir(self.active_page_idx, idx));
-                self.render_frame();
             }
         }
     }
@@ -1973,6 +2041,7 @@ mod win_app {
                 last_frame: Instant::now(),
                 clock_text: String::new(),
                 date_text: String::new(),
+                header_date: String::new(),
                 win_transparency: windows_transparency_enabled(),
                 shelf_items: shelf_store.list(),
                 clip_items: clipboard_svc.list(),
@@ -2003,6 +2072,8 @@ mod win_app {
                 indicator_hot: false,
                 dock_open: false,
                 last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
+                music_lyrics_open: false,
+                music_muted: false,
             };
             app_state
                 .pages
