@@ -40,7 +40,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -103,15 +106,16 @@ const ANIM_FRAME_MS: u32 = 16;
 
 // iPadOS / macOS Tahoe Dark Liquid Glass palette for the Settings window.
 const CANVAS_BG: Rgba = Rgba::hex(0x0D0D0F, 1.0);
-const CARD_BG: Rgba = Rgba::hex(0x1C1C1E, 1.0);
-const CARD_BORDER: Rgba = Rgba::hex(0xFFFFFF, 0.08);
-const CARD_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.08);
-const GROUP_HEADER_COL: Rgba = Rgba::hex(0x8E8E93, 1.0);
-const SIDEBAR_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.11);
-const SIDEBAR_GLASS_BG: Rgba = Rgba::hex(0x161618, 0.78);
+const CANVAS_GLASS_BG: Rgba = Rgba::hex(0x0A0B10, 0.66);
+const CARD_BG: Rgba = Rgba::hex(0x1C1C22, 0.80);
+const CARD_BORDER: Rgba = Rgba::hex(0xFFFFFF, 0.13);
+const CARD_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.09);
+const GROUP_HEADER_COL: Rgba = Rgba::hex(0xA1A1AA, 1.0);
+const SIDEBAR_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.16);
+const SIDEBAR_GLASS_BG: Rgba = Rgba::hex(0x141720, 0.24);
 const SIDEBAR_OPAQUE_BG: Rgba = Rgba::hex(0x161618, 1.0);
-const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.14);
-const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.16);
+const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.18);
+const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.28);
 const BADGE_SIZE: f32 = 22.0;
 
 /// Post-v1 hook: a GitHub Releases updater plugs in here. v1 performs no network I/O.
@@ -892,19 +896,28 @@ impl Win {
             p.ctx.Clear(Some(&clear_col.to_d2d()));
         }
 
-        // iPadOS / macOS Tahoe Split View: translucent dark glass sidebar on the left,
-        // deep dark inset-grouped canvas on the right, separated by a 1 px specular divider.
+        // iPadOS / macOS Tahoe Split View: real DWM Acrylic Liquid Glass sidebar on the left,
+        // softly translucent dark canvas on the right, separated by a crisp specular divider.
         let side_bg = if self.backdrop_active {
             SIDEBAR_GLASS_BG
         } else {
             SIDEBAR_OPAQUE_BG
         };
+        let canvas_bg = if self.backdrop_active {
+            CANVAS_GLASS_BG
+        } else {
+            CANVAS_BG
+        };
         p.fill_rr(Rect::new(0.0, 0.0, L::SIDEBAR_W, L::WIN_H), 0.0, side_bg);
         p.fill_rr(
             Rect::new(L::SIDEBAR_W, 0.0, L::WIN_W - L::SIDEBAR_W, L::WIN_H),
             0.0,
-            CANVAS_BG,
+            canvas_bg,
         );
+        if self.backdrop_active {
+            // Subtle top specular glass catch across the window chrome.
+            p.line(0.0, 0.5, L::WIN_W, 0.5, Rgba::hex(0xFFFFFF, 0.22), 1.0);
+        }
         p.line(L::SIDEBAR_W, 0.0, L::SIDEBAR_W, L::WIN_H, SIDEBAR_DIVIDER, 1.0);
 
         // Titlebar (sidebar title on left, status + window buttons on right).
@@ -1445,6 +1458,13 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             &border_col as *const u32 as *const core::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         let backdrop_type: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
         let backdrop_active = DwmSetWindowAttribute(
             hwnd,

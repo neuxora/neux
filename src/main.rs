@@ -1716,7 +1716,10 @@ mod win_app {
             let want_glass = self.settings.appearance.glass
                 && self.win_transparency
                 && !self.battery.battery_saver;
-            let glass_active = self.compositor.update_glass_backdrop(&pill, want_glass);
+            let glass_style = crate::render::tokens::GlassStyle::parse(&self.settings.appearance.glass_style);
+            let glass_active = self
+                .compositor
+                .update_glass_backdrop(&pill, want_glass, glass_style);
 
             // Resolve cached album art GPU bitmap if SMTC provided an art hash.
             let art_bytes = self

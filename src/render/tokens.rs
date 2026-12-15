@@ -537,39 +537,67 @@ pub mod liquid_glass {
     use super::{colors, GlassStyle, Rgba};
 
     /// Base tint alpha range for `GlassStyle::Regular` across `glass_tint = 0..=100`.
-    pub const REGULAR_ALPHA_MIN: f32 = 0.54;
-    pub const REGULAR_ALPHA_MAX: f32 = 0.92;
+    pub const REGULAR_ALPHA_MIN: f32 = 0.28;
+    pub const REGULAR_ALPHA_MAX: f32 = 0.58;
     /// Base tint alpha range for `GlassStyle::Clear` across `glass_tint = 0..=100`.
-    pub const CLEAR_ALPHA_MIN: f32 = 0.34;
-    pub const CLEAR_ALPHA_MAX: f32 = 0.68;
+    pub const CLEAR_ALPHA_MIN: f32 = 0.08;
+    pub const CLEAR_ALPHA_MAX: f32 = 0.28;
+
+    /// Cool dark glass base tint (never dead flat black so the frosted backdrop breathes).
+    pub const GLASS_BASE_REGULAR: Rgba = Rgba::hex(0x10131A, 1.0);
+    pub const GLASS_BASE_CLEAR: Rgba = Rgba::hex(0x161B26, 1.0);
+
+    /// Luminous frosted-glass milk overlay (gives physical glass thickness over dark desktops).
+    pub const FROST_LUMINANCE_REGULAR: f32 = 0.055;
+    pub const FROST_LUMINANCE_CLEAR: f32 = 0.115;
+
+    /// Real WinRT CompositionEffectBrush backdrop blur sigma & saturation boost.
+    pub const BLUR_SIGMA_REGULAR: f32 = 22.0;
+    pub const BLUR_SIGMA_CLEAR: f32 = 11.0;
+    pub const SATURATION_REGULAR: f32 = 1.45;
+    pub const SATURATION_CLEAR: f32 = 1.65;
 
     /// Top inner glass gloss gradient height as a fraction of the pill height.
-    pub const GLOSS_HEIGHT_FRAC: f32 = 0.38;
-    pub const GLOSS_TOP_ALPHA_REGULAR: f32 = 0.14;
-    pub const GLOSS_TOP_ALPHA_CLEAR: f32 = 0.20;
-    pub const GLOSS_MID_ALPHA_FACTOR: f32 = 0.30;
+    pub const GLOSS_HEIGHT_FRAC: f32 = 0.44;
+    pub const GLOSS_TOP_ALPHA_REGULAR: f32 = 0.22;
+    pub const GLOSS_TOP_ALPHA_CLEAR: f32 = 0.34;
+    pub const GLOSS_MID_ALPHA_FACTOR: f32 = 0.32;
 
-    /// Dual specular rim stroke width and gradient stop alphas (top catch, mid, bottom bounce).
-    pub const RIM_STROKE_W: f32 = 1.0;
-    pub const RIM_TOP_ALPHA_REGULAR: f32 = 0.34;
-    pub const RIM_MID_ALPHA_REGULAR: f32 = 0.06;
-    pub const RIM_BOTTOM_ALPHA_REGULAR: f32 = 0.14;
-    pub const RIM_TOP_ALPHA_CLEAR: f32 = 0.44;
-    pub const RIM_MID_ALPHA_CLEAR: f32 = 0.08;
-    pub const RIM_BOTTOM_ALPHA_CLEAR: f32 = 0.20;
+    /// Curved inner refraction bevel (thick luminous band clipped inside the squircle).
+    pub const BEVEL_STROKE_W: f32 = 3.5;
+    pub const BEVEL_TOP_ALPHA_REGULAR: f32 = 0.20;
+    pub const BEVEL_BOT_ALPHA_REGULAR: f32 = 0.11;
+    pub const BEVEL_TOP_ALPHA_CLEAR: f32 = 0.32;
+    pub const BEVEL_BOT_ALPHA_CLEAR: f32 = 0.18;
 
-    /// Cursor-reactive radial specular sheen along the rim.
-    pub const SHEEN_RADIUS: f32 = 92.0;
-    pub const SHEEN_STROKE_W: f32 = 1.25;
-    pub const SHEEN_CENTER_ALPHA_REGULAR: f32 = 0.52;
-    pub const SHEEN_CENTER_ALPHA_CLEAR: f32 = 0.68;
-    pub const SHEEN_MID_ALPHA_FACTOR: f32 = 0.28;
+    /// Diagonal 135-deg outer specular rim stroke width and gradient stops (top-left catch, mid, bottom-right bounce).
+    pub const RIM_STROKE_W: f32 = 1.25;
+    pub const RIM_TOP_ALPHA_REGULAR: f32 = 0.56;
+    pub const RIM_MID_ALPHA_REGULAR: f32 = 0.12;
+    pub const RIM_BOTTOM_ALPHA_REGULAR: f32 = 0.30;
+    pub const RIM_TOP_ALPHA_CLEAR: f32 = 0.78;
+    pub const RIM_MID_ALPHA_CLEAR: f32 = 0.16;
+    pub const RIM_BOTTOM_ALPHA_CLEAR: f32 = 0.46;
+    /// Cool-ice chromatic bounce tint on the lower-right glass rim.
+    pub const RIM_BOUNCE_TINT: Rgba = Rgba::hex(0xD6ECFF, 1.0);
+
+    /// Cursor-reactive radial specular sheen along the rim + soft inner gleam.
+    pub const SHEEN_RADIUS: f32 = 112.0;
+    pub const SHEEN_STROKE_W: f32 = 1.75;
+    pub const SHEEN_CENTER_ALPHA_REGULAR: f32 = 0.68;
+    pub const SHEEN_CENTER_ALPHA_CLEAR: f32 = 0.88;
+    pub const SHEEN_INNER_ALPHA_FACTOR: f32 = 0.18;
+    pub const SHEEN_MID_ALPHA_FACTOR: f32 = 0.30;
 
     /// Resolve the shell fill color, falling back to opaque `ISLAND_BG` when transparency is off
     /// (glass disabled, Windows Reduce Transparency, or Battery Saver).
     pub fn resolved_shell_fill(glass_active: bool, style: GlassStyle, tint_pct: u8) -> Rgba {
         if glass_active {
-            colors::GLASS_TINT_BASE.with_alpha(style.base_alpha(tint_pct))
+            let base = match style {
+                GlassStyle::Regular => GLASS_BASE_REGULAR,
+                GlassStyle::Clear => GLASS_BASE_CLEAR,
+            };
+            base.with_alpha(style.base_alpha(tint_pct))
         } else {
             colors::ISLAND_BG
         }
@@ -1045,6 +1073,6 @@ mod tests {
         assert_eq!(opaque_clr.r, 0.0);
 
         let glass_clr = liquid_glass::resolved_shell_fill(true, GlassStyle::Clear, 50);
-        assert!(glass_clr.a < 0.60 && glass_clr.a > 0.40);
+        assert!(glass_clr.a < 0.25 && glass_clr.a > 0.10);
     }
 }

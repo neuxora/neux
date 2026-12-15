@@ -270,32 +270,36 @@ mod win_impl {
     use crate::render::fonts::{load_app_fonts, system_family_exists, ResolvedFonts};
     use crate::render::tokens::{colors, liquid_glass, GlassStyle, Rgba, TextStyle};
     use std::cell::{Cell, RefCell};
-    use windows::core::{Interface, HSTRING, PCWSTR};
+    use windows::core::{h, implement, Interface, GUID, HSTRING, PCWSTR};
     use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
+    use windows::Foundation::{IPropertyValue, PropertyValue};
+    use windows::Graphics::Effects::{
+        IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
+    };
     use windows::System::DispatcherQueueController;
     use windows::UI::Composition::Desktop::DesktopWindowTarget;
     use windows::UI::Composition::{
-        CompositionGeometricClip, CompositionRoundedRectangleGeometry, Compositor, SpriteVisual,
+        CompositionBrush, CompositionEffectSourceParameter, CompositionGeometricClip,
+        CompositionRoundedRectangleGeometry, Compositor, SpriteVisual,
     };
     use windows::UI::ViewManagement::UISettings;
-    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::Win32::Foundation::{BOOL, E_INVALIDARG, HWND};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
         D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_COMPOSITE_MODE_SOURCE_OVER,
         D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
-        CLSID_D2D1GaussianBlur, CLSID_D2D1Shadow, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1,
-        ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
+        CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1Shadow, D2D1CreateFactory,
+        ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
         ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
-        ID2D1StrokeStyle,
-        D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-        D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
-        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR,
-        D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-        D2D1_PROPERTY_TYPE_UNKNOWN, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-        D2D1_STROKE_STYLE_PROPERTIES1,
+        ID2D1StrokeStyle, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+        D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
+        D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
+        D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+        D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_UNKNOWN,
+        D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_STROKE_STYLE_PROPERTIES1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -332,6 +336,10 @@ mod win_impl {
     };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+    use windows::Win32::System::WinRT::Graphics::Direct2D::{
+        IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
+        GRAPHICS_EFFECT_PROPERTY_MAPPING,
+    };
     use windows::Win32::System::WinRT::{
         CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE,
         DQTYPE_THREAD_CURRENT,
@@ -473,12 +481,151 @@ mod win_impl {
         }
     }
 
-    /// Optional WinRT `HostBackdropBrush` frosted-glass visual clipped to the morphing pill geometry.
+    /// WinRT `IGraphicsEffect` wrapping D2D1 GaussianBlur for real GPU Liquid Glass backdrop blur.
+    #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+    struct GlassBlurEffect {
+        name: RefCell<HSTRING>,
+        sigma: f32,
+        source: IGraphicsEffectSource,
+    }
+
+    impl IGraphicsEffectSource_Impl for GlassBlurEffect_Impl {}
+
+    impl IGraphicsEffect_Impl for GlassBlurEffect_Impl {
+        fn Name(&self) -> windows::core::Result<HSTRING> {
+            Ok(self.name.borrow().clone())
+        }
+        fn SetName(&self, name: &HSTRING) -> windows::core::Result<()> {
+            *self.name.borrow_mut() = name.clone();
+            Ok(())
+        }
+    }
+
+    impl IGraphicsEffectD2D1Interop_Impl for GlassBlurEffect_Impl {
+        fn GetEffectId(&self) -> windows::core::Result<GUID> {
+            Ok(CLSID_D2D1GaussianBlur)
+        }
+        fn GetNamedPropertyMapping(
+            &self,
+            _name: &PCWSTR,
+            _index: *mut u32,
+            _mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+        ) -> windows::core::Result<()> {
+            Err(E_INVALIDARG.into())
+        }
+        fn GetPropertyCount(&self) -> windows::core::Result<u32> {
+            Ok(3)
+        }
+        fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
+            match index {
+                0 => PropertyValue::CreateSingle(self.sigma)?.cast(),
+                1 => PropertyValue::CreateUInt32(1)?.cast(), // D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED
+                2 => PropertyValue::CreateUInt32(1)?.cast(), // D2D1_BORDER_MODE_HARD
+                _ => Err(E_INVALIDARG.into()),
+            }
+        }
+        fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
+            if index == 0 {
+                Ok(self.source.clone())
+            } else {
+                Err(E_INVALIDARG.into())
+            }
+        }
+        fn GetSourceCount(&self) -> windows::core::Result<u32> {
+            Ok(1)
+        }
+    }
+
+    /// WinRT `IGraphicsEffect` wrapping D2D1 Saturation so colors behind Liquid Glass glow vividly.
+    #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
+    struct GlassSaturationEffect {
+        name: RefCell<HSTRING>,
+        saturation: f32,
+        source: IGraphicsEffectSource,
+    }
+
+    impl IGraphicsEffectSource_Impl for GlassSaturationEffect_Impl {}
+
+    impl IGraphicsEffect_Impl for GlassSaturationEffect_Impl {
+        fn Name(&self) -> windows::core::Result<HSTRING> {
+            Ok(self.name.borrow().clone())
+        }
+        fn SetName(&self, name: &HSTRING) -> windows::core::Result<()> {
+            *self.name.borrow_mut() = name.clone();
+            Ok(())
+        }
+    }
+
+    impl IGraphicsEffectD2D1Interop_Impl for GlassSaturationEffect_Impl {
+        fn GetEffectId(&self) -> windows::core::Result<GUID> {
+            Ok(CLSID_D2D1Saturation)
+        }
+        fn GetNamedPropertyMapping(
+            &self,
+            _name: &PCWSTR,
+            _index: *mut u32,
+            _mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
+        ) -> windows::core::Result<()> {
+            Err(E_INVALIDARG.into())
+        }
+        fn GetPropertyCount(&self) -> windows::core::Result<u32> {
+            Ok(1)
+        }
+        fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
+            if index == 0 {
+                PropertyValue::CreateSingle(self.saturation)?.cast()
+            } else {
+                Err(E_INVALIDARG.into())
+            }
+        }
+        fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
+            if index == 0 {
+                Ok(self.source.clone())
+            } else {
+                Err(E_INVALIDARG.into())
+            }
+        }
+        fn GetSourceCount(&self) -> windows::core::Result<u32> {
+            Ok(1)
+        }
+    }
+
+    fn build_liquid_glass_brush(
+        compositor: &Compositor,
+        host_backdrop: &CompositionBrush,
+        blur_sigma: f32,
+        saturation: f32,
+    ) -> Option<CompositionBrush> {
+        let src_param = CompositionEffectSourceParameter::Create(h!("Backdrop")).ok()?;
+        let src_iface: IGraphicsEffectSource = src_param.cast().ok()?;
+        let blur: IGraphicsEffectSource = GlassBlurEffect {
+            name: RefCell::new(HSTRING::from("Blur")),
+            sigma: blur_sigma,
+            source: src_iface,
+        }
+        .into();
+        let sat: IGraphicsEffect = GlassSaturationEffect {
+            name: RefCell::new(HSTRING::from("Sat")),
+            saturation,
+            source: blur,
+        }
+        .into();
+        let factory = compositor.CreateEffectFactory(&sat).ok()?;
+        let brush = factory.CreateBrush().ok()?;
+        brush.SetSourceParameter(h!("Backdrop"), host_backdrop).ok()?;
+        brush.cast().ok()
+    }
+
+    /// Optional WinRT `HostBackdropBrush` + GPU GaussianBlur/Saturation Liquid Glass backdrop
+    /// clipped to the morphing pill geometry.
     struct WinRtGlassBackdrop {
         _dq_controller: DispatcherQueueController,
         _compositor: Compositor,
         _target: DesktopWindowTarget,
         sprite: SpriteVisual,
+        brush_regular: CompositionBrush,
+        brush_clear: CompositionBrush,
+        active_style: GlassStyle,
         rect_geom: CompositionRoundedRectangleGeometry,
         _clip: CompositionGeometricClip,
         visible: bool,
@@ -506,9 +653,24 @@ mod win_impl {
                 // Non-topmost target sits directly behind our topmost DComp swapchain visual.
                 let target = interop.CreateDesktopWindowTarget(hwnd, false).ok()?;
 
-                let brush = compositor.CreateHostBackdropBrush().ok()?;
+                let raw_backdrop: CompositionBrush = compositor.CreateHostBackdropBrush().ok()?.cast().ok()?;
+                let brush_regular = build_liquid_glass_brush(
+                    &compositor,
+                    &raw_backdrop,
+                    liquid_glass::BLUR_SIGMA_REGULAR,
+                    liquid_glass::SATURATION_REGULAR,
+                )
+                .unwrap_or_else(|| raw_backdrop.clone());
+                let brush_clear = build_liquid_glass_brush(
+                    &compositor,
+                    &raw_backdrop,
+                    liquid_glass::BLUR_SIGMA_CLEAR,
+                    liquid_glass::SATURATION_CLEAR,
+                )
+                .unwrap_or(raw_backdrop);
+
                 let sprite = compositor.CreateSpriteVisual().ok()?;
-                sprite.SetBrush(&brush).ok()?;
+                sprite.SetBrush(&brush_regular).ok()?;
                 sprite.SetIsVisible(false).ok()?;
 
                 let rect_geom = compositor.CreateRoundedRectangleGeometry().ok()?;
@@ -521,6 +683,9 @@ mod win_impl {
                     _compositor: compositor,
                     _target: target,
                     sprite,
+                    brush_regular,
+                    brush_clear,
+                    active_style: GlassStyle::Regular,
                     rect_geom,
                     _clip: clip,
                     visible: false,
@@ -528,13 +693,21 @@ mod win_impl {
             }
         }
 
-        fn update(&mut self, pill: &PillRect, effective_scale: f32, enabled: bool) {
+        fn update(&mut self, pill: &PillRect, effective_scale: f32, enabled: bool, style: GlassStyle) {
             if !enabled {
                 if self.visible {
                     let _ = self.sprite.SetIsVisible(false);
                     self.visible = false;
                 }
                 return;
+            }
+            if self.active_style != style {
+                let b = match style {
+                    GlassStyle::Regular => &self.brush_regular,
+                    GlassStyle::Clear => &self.brush_clear,
+                };
+                let _ = self.sprite.SetBrush(b);
+                self.active_style = style;
             }
             let x = pill.left * effective_scale;
             let y = pill.top * effective_scale;
@@ -857,10 +1030,15 @@ mod win_impl {
             }
         }
 
-        /// Update WinRT `HostBackdropBrush` clip and return true if live frosted glass is active.
-        pub fn update_glass_backdrop(&mut self, pill: &PillRect, want_glass: bool) -> bool {
+        /// Update WinRT `HostBackdropBrush` clip & blur preset; return true if live frosted glass is active.
+        pub fn update_glass_backdrop(
+            &mut self,
+            pill: &PillRect,
+            want_glass: bool,
+            style: GlassStyle,
+        ) -> bool {
             if let Some(ref mut backdrop) = self.glass_backdrop {
-                backdrop.update(pill, self.effective_scale, want_glass);
+                backdrop.update(pill, self.effective_scale, want_glass, style);
                 want_glass
             } else {
                 false
@@ -1032,8 +1210,19 @@ mod win_impl {
                 return;
             }
 
+            // 0. Luminous frosted-glass milk tint (gives physical glass thickness over dark desktops).
+            let frost_a = match glass_style {
+                GlassStyle::Regular => liquid_glass::FROST_LUMINANCE_REGULAR,
+                GlassStyle::Clear => liquid_glass::FROST_LUMINANCE_CLEAR,
+            };
+            unsafe {
+                self.text_brush
+                    .SetColor(&colors::GLASS_SPECULAR.with_alpha(frost_a).to_d2d());
+                self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
+            }
+
             let cx = pill.left + pill.width * 0.5;
-            // 1. Top inner glass gloss gradient (clipped cleanly to the squircle outline).
+            // 1. Top inner curved glass gloss gradient (clipped cleanly to the squircle outline).
             let gloss_a = glass_style.gloss_top_alpha();
             let gloss_stops = [
                 D2D1_GRADIENT_STOP {
@@ -1071,7 +1260,72 @@ mod win_impl {
                 }
             }
 
-            // 2. Dual specular rim stroke: bright top light catch -> soft mid -> subtle bottom bounce.
+            // 2. Curved inner lens refraction bevel (thick luminous band clipped strictly inside the squircle).
+            let (bevel_top, bevel_bot) = match glass_style {
+                GlassStyle::Regular => (
+                    liquid_glass::BEVEL_TOP_ALPHA_REGULAR,
+                    liquid_glass::BEVEL_BOT_ALPHA_REGULAR,
+                ),
+                GlassStyle::Clear => (
+                    liquid_glass::BEVEL_TOP_ALPHA_CLEAR,
+                    liquid_glass::BEVEL_BOT_ALPHA_CLEAR,
+                ),
+            };
+            let bevel_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: colors::GLASS_SPECULAR.with_alpha(bevel_top).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.45,
+                    color: colors::GLASS_SPECULAR.with_alpha(bevel_top * 0.18).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bevel_bot).to_d2d(),
+                },
+            ];
+            let bevel_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: pill.left, y: pill.top },
+                endPoint: D2D_POINT_2F { x: pill.right(), y: pill.bottom() },
+            };
+            unsafe {
+                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &bevel_stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) {
+                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&bevel_props, None, &coll) {
+                        let params = D2D1_LAYER_PARAMETERS1 {
+                            contentBounds: D2D_RECT_F {
+                                left: pill.left - 2.0,
+                                top: pill.top - 2.0,
+                                right: pill.right() + 2.0,
+                                bottom: pill.bottom() + 2.0,
+                            },
+                            geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                            maskAntialiasMode:
+                                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                            maskTransform: Matrix3x2::identity(),
+                            opacity: 1.0,
+                            opacityBrush: std::mem::ManuallyDrop::new(None),
+                            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                        };
+                        self.d2d_ctx.PushLayer(&params, None);
+                        self.d2d_ctx.DrawGeometry(
+                            &geom,
+                            &brush,
+                            liquid_glass::BEVEL_STROKE_W,
+                            &self.round_stroke,
+                        );
+                        self.d2d_ctx.PopLayer();
+                        let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
+                    }
+                }
+            }
+
+            // 3. Diagonal 135-deg outer specular rim: crisp top-left light catch -> soft mid -> cool-ice bottom-right bounce.
             let (top_a, mid_a, bot_a) = glass_style.rim_alphas();
             let rim_stops = [
                 D2D1_GRADIENT_STOP {
@@ -1084,12 +1338,12 @@ mod win_impl {
                 },
                 D2D1_GRADIENT_STOP {
                     position: 1.0,
-                    color: colors::GLASS_SPECULAR.with_alpha(bot_a).to_d2d(),
+                    color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bot_a).to_d2d(),
                 },
             ];
             let rim_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: D2D_POINT_2F { x: cx, y: pill.top },
-                endPoint: D2D_POINT_2F { x: cx, y: pill.bottom() },
+                startPoint: D2D_POINT_2F { x: pill.left, y: pill.top },
+                endPoint: D2D_POINT_2F { x: pill.right(), y: pill.bottom() },
             };
             unsafe {
                 if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
@@ -1109,7 +1363,7 @@ mod win_impl {
                 }
             }
 
-            // 3. Cursor-reactive radial specular sheen gliding along the rim when hovered.
+            // 4. Cursor-reactive radial specular sheen (rim catch + subtle inner liquid glow).
             if !reduced_motion {
                 if let Some((hx, hy)) = hover_logical {
                     let r = liquid_glass::SHEEN_RADIUS;
@@ -1135,6 +1389,18 @@ mod win_impl {
                                 color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d(),
                             },
                         ];
+                        let inner_stops = [
+                            D2D1_GRADIENT_STOP {
+                                position: 0.0,
+                                color: colors::GLASS_SPECULAR
+                                    .with_alpha(peak_a * liquid_glass::SHEEN_INNER_ALPHA_FACTOR)
+                                    .to_d2d(),
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: 1.0,
+                                color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d(),
+                            },
+                        ];
                         let sheen_props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
                             center: D2D_POINT_2F { x: hx, y: hy },
                             gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
@@ -1142,6 +1408,18 @@ mod win_impl {
                             radiusY: r,
                         };
                         unsafe {
+                            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                                &self.d2d_ctx,
+                                &inner_stops,
+                                D2D1_GAMMA_2_2,
+                                D2D1_EXTEND_MODE_CLAMP,
+                            ) {
+                                if let Ok(brush) =
+                                    self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &coll)
+                                {
+                                    self.d2d_ctx.FillGeometry(&geom, &brush, None);
+                                }
+                            }
                             if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
                                 &self.d2d_ctx,
                                 &sheen_stops,
