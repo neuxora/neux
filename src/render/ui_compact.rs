@@ -307,7 +307,21 @@ pub struct CompactViewModel<'a> {
     pub sys_pulse_text: Option<&'a str>,
     /// Crossfade weight per `Mood::ALL` entry (sums ~1); None = classic mascot (moods off).
     pub mood_w: Option<[f32; 6]>,
+    /// True when Caffeine keep-awake mode is active (draws subtle amber indicator dot on idle).
+    pub caffeine_active: bool,
     pub fx: &'a CompactFx,
+}
+
+/// Parse a `#RRGGBB` (or `RRGGBB`) hex color string into an opaque [`Rgba`].
+pub fn parse_hex_rgba(hex: &str) -> Option<Rgba> {
+    let s = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if s.len() != 6 || !s.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some(Rgba::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0))
 }
 
 /// Live Activity (F2) draw input.
@@ -510,11 +524,22 @@ mod win {
 
     // ------------------------------------------------------------------ idle / minimal
 
+    fn draw_caffeine_dot(comp: &NativeCompositor, pill: &PillRect, alpha: f32) {
+        let cx = pill.right() - 9.0;
+        let cy = pill.top + 8.5;
+        comp.fill_squircle((cx - 4.0, cy - 4.0, cx + 4.0, cy + 4.0), 4.0, colors::ORANGE.with_alpha(0.28).fade(alpha));
+        comp.fill_squircle((cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0), 2.0, colors::ORANGE.fade(alpha));
+    }
+
     fn draw_idle(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, alpha: f32) {
         let cy = cy_of(pill);
         let right = pill.right() - cl::INSET;
         let g = &vm.settings.general;
         let mut x = pill.left + cl::INSET;
+
+        if vm.caffeine_active {
+            draw_caffeine_dot(comp, pill, alpha);
+        }
 
         if let Some(label) = vm.focus_label {
             // Live activity: activity icon leading, timer trailing, both in the accent color.
@@ -614,6 +639,9 @@ mod win {
                 let fw = ((bar_r - bar_l) * frac.clamp(0.0, 1.0)).max(2.0);
                 comp.fill_squircle((bar_l, bar_t, bar_l + fw, bar_t + 2.0), 1.0, col.fade(alpha));
             }
+        }
+        if vm.caffeine_active {
+            draw_caffeine_dot(comp, pill, alpha);
         }
     }
 
@@ -879,10 +907,11 @@ mod win {
         let left = pill.left + cl::INSET;
         let right = pill.right() - cl::INSET;
         let accent = match p.state.as_str() {
-            "low" | "limited" => colors::ORANGE,
+            "low" | "limited" | "caffeine_on" => colors::ORANGE,
             "critical" | "disconnected" => colors::RED,
             "charging" | "full" | "connected" | "cam" => colors::GREEN,
             "mic" => colors::ORANGE,
+            "caffeine_off" => colors::TEXT_SECONDARY,
             _ => colors::BLUE,
         };
         let icon = match p.kind.as_str() {
@@ -891,14 +920,60 @@ mod win {
             "wifi" => Icon::Wifi,
             "bluetooth" => Icon::Bluetooth,
             "privacy" if p.state == "cam" => Icon::Camera,
+            "caffeine" => Icon::Sun,
             _ => Icon::Bell,
         };
         let (popup_effect, popup_t) = match icon {
             Icon::Wifi | Icon::Bluetooth => (SymbolEffect::VariableWave, vm.anim_time_secs),
             Icon::Bell => (SymbolEffect::Wiggle, vm.anim_time_secs.rem_euclid(1.6)),
+            Icon::Sun if p.state == "caffeine_on" => (SymbolEffect::Bounce, vm.anim_time_secs.rem_euclid(1.6)),
             _ => (SymbolEffect::None, 0.0),
         };
         let reduced = comp.reduced_motion.get();
+        if crate::platform::system_hud::is_charging_card(p) {
+            // iOS MagSafe-style Charging Card: glowing green badge + animated lightning bolt,
+            // Charging / Fully Charged title + subtitle, and green progress ring + bold NN%.
+            let gc = (left + 16.0, cy);
+            let glow_pulse = if reduced { 0.22 } else { 0.18 + 0.08 * (vm.anim_time_secs * 3.2).sin().abs() };
+            let bolt_eff = if p.state == "charging" { SymbolEffect::Bounce } else { SymbolEffect::None };
+            comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
+                cc.fill_squircle((gc.0 - 20.0, cy - 20.0, gc.0 + 20.0, cy + 20.0), 20.0, colors::GREEN.with_alpha(glow_pulse * 0.55).fade(alpha));
+                cc.fill_squircle((gc.0 - 16.0, cy - 16.0, gc.0 + 16.0, cy + 16.0), 16.0, colors::GREEN.with_alpha(glow_pulse).fade(alpha));
+                cc.stroke_squircle((gc.0 - 16.0, cy - 16.0, gc.0 + 16.0, cy + 16.0), 16.0, 1.0, colors::GREEN.with_alpha(0.45).fade(alpha));
+                icons::draw_animated(cc, Icon::Storm, gc, 22.0, colors::GREEN, alpha, bolt_eff, vm.anim_time_secs.rem_euclid(1.4), reduced);
+            });
+            let mut r_edge = right;
+            if let Some(b) = p.level {
+                let rr = 11.0;
+                unsafe {
+                    crate::render::pages::common::draw_arc_ring(comp, right - rr, cy, rr - 1.5, 3.0, b as f32 / 100.0, colors::GREEN, alpha);
+                }
+                let t = format!("{b}%");
+                let w = comp.measure_text(&t, TextStyle::Compact, true).ceil() + 2.0;
+                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, colors::TEXT_PRIMARY, alpha, Align::Trailing, true);
+                r_edge = right - rr * 2.0 - cl::GAP - w - cl::GAP;
+            }
+            let x = gc.0 + 18.0 + cl::GAP + 2.0;
+            let title = if p.state == "full" { "Fully Charged" } else { &p.title };
+            put(comp, title, TextStyle::Compact, (x, r_edge), cy - 9.0, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
+            return;
+        }
+        if p.kind == "color" {
+            // Color Picker swatch pill: 22x22 rounded color swatch + 1 px white border + HEX + copied RGB.
+            let swatch = parse_hex_rgba(&p.state).unwrap_or(colors::BLUE);
+            let sc = (left + 11.0, cy);
+            comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, sc), |cc| {
+                let box_rc = (sc.0 - 11.0, cy - 11.0, sc.0 + 11.0, cy + 11.0);
+                cc.fill_squircle(box_rc, 6.0, swatch.fade(alpha));
+                cc.stroke_squircle(box_rc, 6.0, 1.0, colors::TEXT_PRIMARY.with_alpha(0.88).fade(alpha));
+            });
+            let x = sc.0 + 11.0 + cl::GAP + 2.0;
+            let split = pill.left + pill.width * 0.48;
+            put(comp, &p.title, TextStyle::Compact, (x, split), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+            put(comp, &p.subtitle, TextStyle::Caption, (split + 4.0, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, true);
+            return;
+        }
         if crate::platform::system_hud::is_bluetooth_card(p) {
             // G1 device card: large glyph (spring pop, overshoot unless reduced motion), name +
             // "Connected", optional battery ring with NN%.
@@ -1169,5 +1244,17 @@ mod tests {
         assert_eq!(compact_lyric_display(true, true, None, "Song"), INSTRUMENTAL_GAP);
         assert_eq!(compact_lyric_display(true, false, None, "Song"), "Song");
         assert_eq!(compact_lyric_display(false, true, Some("Hello"), "Song"), "Song");
+    }
+
+    #[test]
+    fn parse_hex_rgba_decodes_valid_and_rejects_invalid() {
+        let c = parse_hex_rgba("#0A7FFF").unwrap();
+        assert!((c.r - 10.0 / 255.0).abs() < 1e-4);
+        assert!((c.g - 127.0 / 255.0).abs() < 1e-4);
+        assert!((c.b - 1.0).abs() < 1e-4);
+        assert!((c.a - 1.0).abs() < 1e-4);
+        assert!(parse_hex_rgba("FF00AA").is_some());
+        assert!(parse_hex_rgba("#12345").is_none());
+        assert!(parse_hex_rgba("nothex").is_none());
     }
 }

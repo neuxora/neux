@@ -118,7 +118,7 @@ mod win_app {
     use crate::render::tokens::shelf_layout::DRAG_THRESHOLD;
     use crate::render::ui_expanded::{
         draw_expanded_notch, exceeds_drag_threshold, seek_ms_from_x, ExpandedHitTargets,
-        ExpandedViewModel, OutgoingPage,
+        ExpandedViewModel, MirrorOverlayView, OutgoingPage,
     };
     use crate::render::compositor::LayerFx;
     use crate::render::motion::{page_dir, page_step, Motion, MotionPreset};
@@ -288,6 +288,16 @@ mod win_app {
         /// Inline Audio Output switcher state on Music page.
         audio_picker_open: bool,
         audio_devices: Vec<crate::platform::audio_devices::AudioOutputDevice>,
+        // ---- Milestone I ----
+        /// Caffeine keep-awake controller (restores normal sleep on Drop).
+        caffeine: crate::platform::caffeine::CaffeineController,
+        /// Quick Mirror live webcam capture session and cached latest D2D bitmap.
+        webcam_mirror: Option<crate::platform::webcam::WebcamMirror>,
+        mirror_bmp: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
+        mirror_frame_size: Option<(u32, u32)>,
+        mirror_frame_seq: u64,
+        /// AirDrop-style ephemeral LAN QR File Share session.
+        qr_share: Option<crate::services::qr_share::ShareSession>,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -601,9 +611,14 @@ mod win_app {
             self.render_frame();
         }
 
-        /// Press on a shelf card (not its remove button): arm click / drag; caller must SetCapture.
+        /// Press on a shelf card (not its remove/share buttons): arm click / drag; caller must SetCapture.
         fn begin_shelf_press(&mut self, lx: f32, ly: f32) -> bool {
-            if !self.overlay_state.is_expanded() || self.expanded_hits.shelf_remove.iter().any(|(_, r)| r.contains(lx, ly)) {
+            if !self.overlay_state.is_expanded()
+                || self.webcam_mirror.is_some()
+                || self.qr_share.is_some()
+                || self.expanded_hits.shelf_remove.iter().any(|(_, r)| r.contains(lx, ly))
+                || self.expanded_hits.shelf_share.iter().any(|(_, r)| r.contains(lx, ly))
+            {
                 return false;
             }
             let hit = self.expanded_hits.shelf_cards.iter().find(|(_, r)| r.contains(lx, ly)).map(|&(i, _)| i);
@@ -632,6 +647,33 @@ mod win_app {
             } else if let Some(&(i, _)) = h.shelf_remove.iter().find(|(_, r)| r.contains(lx, ly)) {
                 if let Some(it) = self.shelf_items.get(i) {
                     let _ = self.shelf.remove(&self.bus, &it.id);
+                }
+            } else if let Some(&(i, _)) = h.shelf_share.iter().find(|(_, r)| r.contains(lx, ly)) {
+                if let Some(it) = self.shelf_items.get(i).cloned() {
+                    if it.kind == "file" && !it.path.is_empty() {
+                        self.stop_mirror();
+                        self.stop_qr_share();
+                        match self.tokio_rt.block_on(
+                            crate::services::qr_share::LocalShareServer::start_file_share(&it.path),
+                        ) {
+                            Ok(session) => {
+                                self.qr_share = Some(session);
+                                self.sync_target_springs();
+                            }
+                            Err(err) => {
+                                self.show_transient_popup(
+                                    PopupEventPayload {
+                                        kind: "wifi".to_string(),
+                                        title: "QR Share failed".to_string(),
+                                        subtitle: err,
+                                        level: None,
+                                        state: "disconnected".to_string(),
+                                    },
+                                    2800,
+                                );
+                            }
+                        }
+                    }
                 }
             } else if let Some(&(i, _)) = h.clip_pins.iter().find(|(_, r)| r.contains(lx, ly)) {
                 if let Some(it) = self.clip_items.get(i) {
@@ -832,6 +874,8 @@ mod win_app {
             let (mode, pill) = if self.overlay_state.is_expanded() {
                 let (w, h) = if self.ask.is_some() {
                     (PILL_EXPANDED.width, crate::render::tokens::ASK_PANEL_H)
+                } else if self.webcam_mirror.is_some() || self.qr_share.is_some() {
+                    (PILL_EXPANDED.width, 212.0)
                 } else {
                     let pages = self.visible_pages();
                     let id = pages
@@ -857,7 +901,8 @@ mod win_app {
             } else if self.active_hud.is_some() {
                 (5, PILL_HUD)
             } else if let Some(p) = &self.active_popup {
-                let card = crate::platform::system_hud::is_bluetooth_card(p);
+                let card = crate::platform::system_hud::is_bluetooth_card(p)
+                    || crate::platform::system_hud::is_charging_card(p);
                 (5, if card { crate::render::tokens::PILL_POPUP_CARD } else { PILL_POPUP })
             } else if self.ocr_toast.is_some() {
                 (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
@@ -951,10 +996,200 @@ mod win_app {
             if !expanded {
                 self.ask = None;
                 self.audio_picker_open = false;
+                self.stop_mirror();
+                self.stop_qr_share();
                 self.reset_indicator_dock();
                 self.end_input(true);
             }
             self.sync_target_springs();
+        }
+
+        fn stop_mirror(&mut self) {
+            if let Some(mut m) = self.webcam_mirror.take() {
+                m.stop();
+            }
+            self.mirror_bmp = None;
+            self.mirror_frame_size = None;
+            self.mirror_frame_seq = 0;
+        }
+
+        fn stop_qr_share(&mut self) {
+            if let Some(mut s) = self.qr_share.take() {
+                s.stop();
+            }
+        }
+
+        fn show_transient_popup(&mut self, p: PopupEventPayload, dismiss_ms: u32) {
+            self.active_popup = Some(p);
+            self.active_hud = None;
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_HUD_DISMISS);
+                let _ = SetTimer(self.hwnd, TIMER_POPUP_DISMISS, dismiss_ms, None);
+            }
+            self.sync_target_springs();
+        }
+
+        fn handle_preview_event(&mut self, kind: crate::platform::events::PreviewKind) {
+            use crate::platform::events::PreviewKind;
+            use crate::render::pages::{Peek, PeekSource};
+            use crate::services::activities::{ActState, ActivityMsg};
+
+            match kind {
+                PreviewKind::VolumeHud => {
+                    self.set_expanded(false);
+                    self.active_popup = None;
+                    self.active_hud = Some(HudEventPayload {
+                        kind: "volume".to_string(),
+                        value: 0.72,
+                        muted: Some(false),
+                        active: None,
+                        label: Some("72%".to_string()),
+                        at_bound: None,
+                    });
+                    self.springs.hud_level.set_target(0.72, SpringPreset::Hud);
+                    unsafe {
+                        let _ = KillTimer(self.hwnd, TIMER_POPUP_DISMISS);
+                        let _ = SetTimer(self.hwnd, TIMER_HUD_DISMISS, 1800, None);
+                    }
+                    self.sync_target_springs();
+                }
+                PreviewKind::BluetoothCard => {
+                    self.set_expanded(false);
+                    self.show_transient_popup(
+                        PopupEventPayload {
+                            kind: "bluetooth".to_string(),
+                            title: "AirPods Pro".to_string(),
+                            subtitle: "Connected".to_string(),
+                            level: Some(85),
+                            state: "connected".to_string(),
+                        },
+                        3000,
+                    );
+                }
+                PreviewKind::ChargingCard => {
+                    self.set_expanded(false);
+                    let payload = crate::platform::system_hud::preview_charging_card(82);
+                    self.show_transient_popup(payload, 3000);
+                }
+                PreviewKind::DownloadActivity => {
+                    self.set_expanded(false);
+                    self.active_hud = None;
+                    self.active_popup = None;
+                    self.activities.apply(
+                        ActivityMsg {
+                            id: "dl:neux-preview.zip".to_string(),
+                            label: "neux-preview.zip".to_string(),
+                            value: Some(64),
+                            state: ActState::Running,
+                            clear: false,
+                            action: None,
+                        },
+                        Instant::now(),
+                    );
+                    let bus = self.bus.clone();
+                    self.tokio_rt.spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        bus.emit(AppEvent::Activity(ActivityMsg {
+                            id: "dl:neux-preview.zip".to_string(),
+                            label: "neux-preview.zip".to_string(),
+                            value: Some(100),
+                            state: ActState::Done,
+                            clear: false,
+                            action: None,
+                        }));
+                    });
+                    self.sync_target_springs();
+                }
+                PreviewKind::Notification => {
+                    self.set_expanded(false);
+                    self.show_transient_popup(
+                        PopupEventPayload {
+                            kind: "notification".to_string(),
+                            title: "Messages".to_string(),
+                            subtitle: "Neux Liquid Glass looks awesome".to_string(),
+                            level: None,
+                            state: "Messages".to_string(),
+                        },
+                        3200,
+                    );
+                }
+                PreviewKind::FocusSummary => {
+                    self.set_expanded(false);
+                    self.active_hud = None;
+                    self.active_popup = None;
+                    self.pages.peeks.push_back(Peek {
+                        source: PeekSource::FocusSummary,
+                        title: "Focus done \u{00B7} 3 notifications".to_string(),
+                        subtitle: "Tap Show to review".to_string(),
+                        shown_at: None,
+                        url: None,
+                    });
+                    self.sync_target_springs();
+                }
+                PreviewKind::ColorPicker => {
+                    self.set_expanded(false);
+                    if let Some(sample) = crate::platform::color_picker::pick_and_copy() {
+                        self.show_transient_popup(
+                            PopupEventPayload {
+                                kind: "color".to_string(),
+                                title: sample.hex.clone(),
+                                subtitle: format!("Copied \u{00B7} {}", sample.rgb_text),
+                                level: None,
+                                state: sample.hex,
+                            },
+                            3200,
+                        );
+                    }
+                }
+                PreviewKind::QuickMirror => {
+                    if self.webcam_mirror.is_some() {
+                        self.stop_mirror();
+                        self.set_expanded(false);
+                    } else {
+                        self.ask = None;
+                        self.stop_qr_share();
+                        match crate::platform::webcam::WebcamMirror::start() {
+                            Ok(mirror) => {
+                                self.webcam_mirror = Some(mirror);
+                                self.set_expanded(true);
+                                self.sync_target_springs();
+                                self.ensure_anim_timer();
+                            }
+                            Err(err) => {
+                                self.show_transient_popup(
+                                    PopupEventPayload {
+                                        kind: "privacy".to_string(),
+                                        title: "Quick Mirror".to_string(),
+                                        subtitle: err,
+                                        level: None,
+                                        state: "cam".to_string(),
+                                    },
+                                    2800,
+                                );
+                            }
+                        }
+                    }
+                }
+                PreviewKind::CaffeineToggle => {
+                    let on = self.caffeine.toggle();
+                    self.set_expanded(false);
+                    self.show_transient_popup(
+                        PopupEventPayload {
+                            kind: "caffeine".to_string(),
+                            title: if on { "Caffeine On" } else { "Caffeine Off" }.to_string(),
+                            subtitle: if on {
+                                "Screen stays awake"
+                            } else {
+                                "Normal sleep restored"
+                            }
+                            .to_string(),
+                            level: None,
+                            state: if on { "caffeine_on" } else { "caffeine_off" }.to_string(),
+                        },
+                        2400,
+                    );
+                }
+            }
         }
 
         // ---- Quick tools: Ask Xarr + Smart OCR ----
@@ -1537,6 +1772,10 @@ mod win_app {
             if self.ctl_motion.borrow().is_animating() || self.expanded_hits.keep_animating {
                 return true;
             }
+            // Live webcam mirror frames must keep repainting while active.
+            if self.webcam_mirror.is_some() {
+                return true;
+            }
             if self.settings.appearance.reduced_motion {
                 return false;
             }
@@ -2002,6 +2241,7 @@ mod win_app {
                 });
                 let vm = CompactViewModel {
                     mood_w,
+                    caffeine_active: self.caffeine.is_active(),
                     fx: &compact_fx,
                     ring_progress: self.pages.ring_progress(&self.settings),
                     focus_label: focus_label.as_deref(),
@@ -2063,6 +2303,19 @@ mod win_app {
                     for it in &self.shelf_items {
                         if let Some(h) = &it.icon_hash {
                             self.compositor.resolve_icon(h, &self.media_ctrl.art_cache);
+                        }
+                    }
+                }
+                if self.qr_share.as_ref().is_some_and(|s| s.is_expired()) {
+                    self.stop_qr_share();
+                }
+                let mirror_status = self.webcam_mirror.as_ref().map(|m| m.status());
+                if let Some(m) = self.webcam_mirror.as_ref() {
+                    if let Some(frame) = m.latest_frame() {
+                        if frame.seq != self.mirror_frame_seq {
+                            self.mirror_bmp = self.compositor.bitmap_from_bgra(frame.w, frame.h, &frame.bgra);
+                            self.mirror_frame_size = Some((frame.w, frame.h));
+                            self.mirror_frame_seq = frame.seq;
                         }
                     }
                 }
@@ -2135,6 +2388,11 @@ mod win_app {
                         input_focused: self.notes_focused && self.overlay_state.is_input_focused(),
                     }
                 });
+                let mirror_overlay = mirror_status.as_ref().map(|status| MirrorOverlayView {
+                    status,
+                    frame_bmp: self.mirror_bmp.as_ref(),
+                    frame_size: self.mirror_frame_size,
+                });
                 let vm = ExpandedViewModel {
                     fx: &self.ctl_motion,
                     press: self.press_logical,
@@ -2175,6 +2433,8 @@ mod win_app {
                     notes_view,
                     audio_picker_open: self.audio_picker_open,
                     audio_devices: &self.audio_devices,
+                    mirror_overlay,
+                    qr_overlay: self.qr_share.as_ref(),
                 };
                 // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
                 // blur 8->0, y -6->0 (`expanded_opacity` already lags the shell spring).
@@ -2305,7 +2565,8 @@ mod win_app {
                             continue;
                         }
                         let p_is_privacy = p.kind == "privacy";
-                        let p_is_card = crate::platform::system_hud::is_bluetooth_card(&p);
+                        let p_is_card = crate::platform::system_hud::is_bluetooth_card(&p)
+                            || crate::platform::system_hud::is_charging_card(&p);
                         self.active_popup = Some(p);
                         self.active_hud = None;
                         unsafe {
@@ -2487,6 +2748,10 @@ mod win_app {
                         use crate::platform::foreground::AppCategory;
                         self.fg_category = cat;
                         self.code_since = (cat == AppCategory::Code).then(Instant::now);
+                    }
+                    AppEvent::Preview(kind) => {
+                        self.handle_preview_event(kind);
+                        need_render = true;
                     }
                     AppEvent::RequestExit => unsafe {
                         let _ = DestroyWindow(self.hwnd);
@@ -2709,6 +2974,16 @@ mod win_app {
             if let Some(a) = self.ask.as_mut() {
                 let fx = a.click(lx, ly);
                 self.apply_ask_effect(fx);
+                return;
+            }
+
+            if self.webcam_mirror.is_some() || self.qr_share.is_some() {
+                if self.expanded_hits.overlay_close.contains(lx, ly) {
+                    self.stop_mirror();
+                    self.stop_qr_share();
+                    self.sync_target_springs();
+                    self.render_frame();
+                }
                 return;
             }
 
@@ -3027,6 +3302,12 @@ mod win_app {
                 focus_summary: Default::default(),
                 audio_picker_open: false,
                 audio_devices: Vec::new(),
+                caffeine: crate::platform::caffeine::CaffeineController::new(),
+                webcam_mirror: None,
+                mirror_bmp: None,
+                mirror_frame_size: None,
+                mirror_frame_seq: 0,
+                qr_share: None,
             };
             app_state
                 .pages

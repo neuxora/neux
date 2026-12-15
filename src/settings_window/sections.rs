@@ -366,6 +366,9 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Context awareness", "/general/contextAware"),
             toggle("Hide in full screen", "/general/hideFullscreen"),
             group_preview_row("LIVE PREVIEW", "Preview Download Activity", PreviewKind::DownloadActivity),
+            group_row("QUICK TOOLS", "Color Picker", Ctl::Button("Pick", Action::Preview(PreviewKind::ColorPicker))),
+            row("Quick Mirror", Ctl::Button("Toggle", Action::Preview(PreviewKind::QuickMirror))),
+            row("Caffeine (Keep Awake)", Ctl::Button("Toggle", Action::Preview(PreviewKind::CaffeineToggle))),
         ],
         Section::Pages => vec![
             row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
@@ -1198,12 +1201,15 @@ mod tests {
             (Section::Today, PreviewKind::Notification),
             (Section::General, PreviewKind::DownloadActivity),
             (Section::Pomodoro, PreviewKind::FocusSummary),
+            (Section::General, PreviewKind::ColorPicker),
+            (Section::General, PreviewKind::QuickMirror),
+            (Section::General, PreviewKind::CaffeineToggle),
         ];
         for &(sec, kind) in cases {
             let rs = rows(sec);
             let idx = rs
                 .iter()
-                .position(|r| matches!(r.ctl, Ctl::Button("Preview", Action::Preview(k)) if k == kind))
+                .position(|r| matches!(r.ctl, Ctl::Button(_, Action::Preview(k)) if k == kind))
                 .unwrap_or_else(|| panic!("missing Preview({kind:?}) in {sec:?}"));
             let (lay, _) = layout_rows(&rs);
             let n = |_i: usize| 0usize;

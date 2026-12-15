@@ -55,6 +55,10 @@ pub struct ExpandedHitTargets {
     /// (index into shelf items, card rect)
     pub shelf_cards: Vec<(usize, HitRect)>,
     pub shelf_remove: Vec<(usize, HitRect)>,
+    /// (index into shelf items, Share pill button rect on hovered file cards)
+    pub shelf_share: Vec<(usize, HitRect)>,
+    /// Close / Stop button for Quick Mirror or QR Share overlay.
+    pub overlay_close: HitRect,
     /// (index into clipboard items, row rect / pin chip rect)
     pub clip_rows: Vec<(usize, HitRect)>,
     pub clip_pins: Vec<(usize, HitRect)>,
@@ -142,6 +146,19 @@ pub struct ExpandedViewModel<'a> {
     pub audio_picker_open: bool,
     /// Active Windows audio output devices for the inline switcher.
     pub audio_devices: &'a [crate::platform::audio_devices::AudioOutputDevice],
+    // ---- Milestone I overlays ----
+    /// Live Quick Mirror webcam overlay when active.
+    pub mirror_overlay: Option<MirrorOverlayView<'a>>,
+    /// Active AirDrop-style QR File Share overlay when sharing a file.
+    pub qr_overlay: Option<&'a crate::services::qr_share::ShareSession>,
+}
+
+/// View data for the Quick Mirror live webcam overlay inside the expanded Island.
+pub struct MirrorOverlayView<'a> {
+    pub status: &'a crate::platform::webcam::MirrorStatus,
+    #[cfg(windows)]
+    pub frame_bmp: Option<&'a windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
+    pub frame_size: Option<(u32, u32)>,
 }
 
 /// Collapse whitespace/newlines and cut to `max` chars with an ellipsis.
@@ -284,6 +301,14 @@ pub fn draw_expanded_notch(
 
     let mut hits = ExpandedHitTargets::default();
     if vm.opacity <= 0.05 {
+        return hits;
+    }
+    if let Some(mirror) = vm.mirror_overlay.as_ref() {
+        draw_mirror_overlay(comp, pill, vm, mirror, &mut hits);
+        return hits;
+    }
+    if let Some(session) = vm.qr_overlay {
+        draw_qr_share_overlay(comp, pill, vm, session, &mut hits);
         return hits;
     }
     let content_top = pill.top + CONTENT_TOP_INSET;
@@ -1336,6 +1361,14 @@ unsafe fn draw_shelf_page(
                     let x = HitRect::new(r.right - 24.0, r.top + 6.0, r.right - 6.0, r.top + 24.0);
                     hits.shelf_remove.push((i, x));
                     icon_button(comp, &ui, &format!("shelf.rm{slot}"), x, Icon::Close, 10.0, alpha);
+                    if item.kind == "file" && !item.path.is_empty() {
+                        let sb = HitRect::new(r.left + 8.0, r.bottom - 22.0, r.right - 8.0, r.bottom - 5.0);
+                        hits.shelf_share.push((i, sb));
+                        let sh = ui.hover_t(&format!("shelf.sh{slot}"), sb);
+                        let bg = mix(colors::BLUE.with_alpha(0.78), colors::BLUE, sh).fade(alpha);
+                        comp.fill_squircle((sb.left, sb.top, sb.right, sb.bottom), 8.5, bg);
+                        put_text(comp, "Share", TextStyle::Caption, sb, colors::TEXT_PRIMARY, Align::Center, alpha);
+                    }
                 }
             }
             let after = n - start - shown;
@@ -1428,6 +1461,223 @@ unsafe fn draw_shelf_page(
         );
         empty_state(comp, zone, Icon::Add, "Drop to add to Shelf", "Release to keep it here", colors::BLUE, alpha * d);
     }
+}
+
+/// Quick Mirror live webcam overlay inside the expanded Island.
+#[cfg(windows)]
+fn draw_mirror_overlay(
+    comp: &crate::render::compositor::NativeCompositor,
+    pill: &PillRect,
+    vm: &ExpandedViewModel<'_>,
+    mirror: &MirrorOverlayView<'_>,
+    hits: &mut ExpandedHitTargets,
+) {
+    use crate::platform::webcam::MirrorStatus;
+    use crate::render::compositor::Align;
+    use crate::render::icons::{self, Icon};
+    use crate::render::pages::common::{mix, put_text, Ui};
+    use crate::render::tokens::{colors, TextStyle};
+
+    let ui = Ui::from_vm(vm);
+    let pad = 16.0;
+    let left = pill.left + pad;
+    let right = pill.right() - pad;
+    let top = pill.top + 12.0;
+
+    // Header row: title + live dot + Close button.
+    put_text(
+        comp,
+        "Quick Mirror",
+        TextStyle::Title,
+        HitRect::new(left, top, left + 120.0, top + 22.0),
+        colors::TEXT_PRIMARY,
+        Align::Leading,
+        1.0,
+    );
+    if matches!(mirror.status, MirrorStatus::Active) {
+        let dot_x = left + 104.0;
+        let dot_y = top + 11.0;
+        comp.fill_squircle((dot_x - 3.5, dot_y - 3.5, dot_x + 3.5, dot_y + 3.5), 3.5, colors::GREEN);
+        put_text(
+            comp,
+            "Live",
+            TextStyle::Caption,
+            HitRect::new(dot_x + 8.0, top + 2.0, dot_x + 56.0, top + 20.0),
+            colors::GREEN,
+            Align::Leading,
+            1.0,
+        );
+    }
+    let close_r = HitRect::new(right - 64.0, top, right, top + 24.0);
+    hits.overlay_close = close_r;
+    let ch = ui.hover_t("mirror.close", close_r);
+    comp.fill_squircle(
+        (close_r.left, close_r.top, close_r.right, close_r.bottom),
+        12.0,
+        mix(colors::FILL, colors::FILL_HOVER, ch),
+    );
+    put_text(comp, "Close", TextStyle::Caption, close_r, colors::TEXT_PRIMARY, Align::Center, 1.0);
+
+    // Camera viewport area.
+    let body = HitRect::new(left, top + 30.0, right, pill.bottom() - 14.0);
+    let bw = (body.right - body.left).max(1.0);
+    let bh = (body.bottom - body.top).max(1.0);
+
+    if let Some(bmp) = mirror.frame_bmp {
+        let (fw, fh) = mirror.frame_size.unwrap_or((16, 9));
+        let aspect = (fw as f32 / fh.max(1) as f32).clamp(0.5, 2.5);
+        let (dw, dh) = if bw / bh > aspect {
+            (bh * aspect, bh)
+        } else {
+            (bw, bw / aspect)
+        };
+        let x0 = body.left + (bw - dw) * 0.5;
+        let y0 = body.top + (bh - dh) * 0.5;
+        comp.draw_bitmap_rounded(bmp, (x0, y0, x0 + dw, y0 + dh), 12.0, 1.0);
+        comp.stroke_squircle(
+            (x0, y0, x0 + dw, y0 + dh),
+            12.0,
+            1.0,
+            colors::GLASS_SPECULAR.with_alpha(0.22),
+        );
+        hits.keep_animating = true;
+    } else {
+        comp.fill_squircle((body.left, body.top, body.right, body.bottom), 12.0, colors::FILL);
+        let cx = (body.left + body.right) * 0.5;
+        let cy = (body.top + body.bottom) * 0.5;
+        icons::draw(comp, Icon::Camera, (cx, cy - 14.0), 26.0, colors::TEXT_SECONDARY, 1.0);
+        let msg = match mirror.status {
+            MirrorStatus::Starting => "Starting camera\u{2026}",
+            MirrorStatus::Active => "Waiting for camera frame\u{2026}",
+            MirrorStatus::Unavailable(s) => s.as_str(),
+            MirrorStatus::Stopped => "Camera stopped",
+        };
+        put_text(
+            comp,
+            msg,
+            TextStyle::Caption,
+            HitRect::new(body.left + 14.0, cy + 8.0, body.right - 14.0, cy + 28.0),
+            colors::TEXT_SECONDARY,
+            Align::Center,
+            1.0,
+        );
+    }
+}
+
+/// AirDrop-style Local QR File Share overlay inside the expanded Island.
+#[cfg(windows)]
+fn draw_qr_share_overlay(
+    comp: &crate::render::compositor::NativeCompositor,
+    pill: &PillRect,
+    vm: &ExpandedViewModel<'_>,
+    session: &crate::services::qr_share::ShareSession,
+    hits: &mut ExpandedHitTargets,
+) {
+    use crate::render::compositor::Align;
+    use crate::render::pages::common::{mix, put_text, Ui};
+    use crate::render::tokens::{colors, Rgba, TextStyle};
+    use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+
+    let ui = Ui::from_vm(vm);
+    let pad = 16.0;
+    let card_sz = (pill.height - pad * 2.0).clamp(112.0, 152.0);
+    let qx = pill.left + pad;
+    let qy = pill.top + (pill.height - card_sz) * 0.5;
+
+    // White rounded quiet-zone card on the left.
+    comp.fill_squircle(
+        (qx, qy, qx + card_sz, qy + card_sz),
+        12.0,
+        Rgba::hex(0xFFFFFF, 1.0),
+    );
+    let n = session.qr.size.max(1);
+    let quiet = 10.0;
+    let grid_sz = (card_sz - quiet * 2.0).max(21.0);
+    let cell = grid_sz / n as f32;
+    let ox = qx + quiet;
+    let oy = qy + quiet;
+    unsafe {
+        let black = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+        if let Ok(brush) = comp.d2d_ctx.CreateSolidColorBrush(&black, None) {
+            for row in 0..n {
+                for col in 0..n {
+                    if session.qr.get(row, col) {
+                        let x0 = ox + col as f32 * cell;
+                        let y0 = oy + row as f32 * cell;
+                        let rc = D2D_RECT_F {
+                            left: x0,
+                            top: y0,
+                            right: x0 + cell + 0.15,
+                            bottom: y0 + cell + 0.15,
+                        };
+                        comp.d2d_ctx.FillRectangle(&rc, &brush);
+                    }
+                }
+            }
+        }
+    }
+
+    // Right column: title, instruction, LAN URL, and Stop button.
+    let rx = qx + card_sz + 16.0;
+    let rr = pill.right() - pad;
+    let y0 = qy + 4.0;
+
+    put_text(
+        comp,
+        "QR File Share",
+        TextStyle::Caption,
+        HitRect::new(rx, y0, rr, y0 + 16.0),
+        colors::BLUE,
+        Align::Leading,
+        1.0,
+    );
+    let fname = truncate_chars(&session.filename, 28);
+    put_text(
+        comp,
+        &fname,
+        TextStyle::Title,
+        HitRect::new(rx, y0 + 18.0, rr, y0 + 40.0),
+        colors::TEXT_PRIMARY,
+        Align::Leading,
+        1.0,
+    );
+    put_text(
+        comp,
+        "Scan with phone on same Wi-Fi",
+        TextStyle::Caption,
+        HitRect::new(rx, y0 + 42.0, rr, y0 + 58.0),
+        colors::TEXT_SECONDARY,
+        Align::Leading,
+        1.0,
+    );
+    let url_box = HitRect::new(rx, y0 + 64.0, rr, y0 + 86.0);
+    comp.fill_squircle((url_box.left, url_box.top, url_box.right, url_box.bottom), 6.0, colors::FILL);
+    let url_short = truncate_chars(&session.url, 36);
+    put_text(
+        comp,
+        &url_short,
+        TextStyle::Caption,
+        HitRect::new(url_box.left + 8.0, url_box.top, url_box.right - 8.0, url_box.bottom),
+        colors::TEXT_TERTIARY,
+        Align::Leading,
+        1.0,
+    );
+
+    let stop_r = HitRect::new(rx, qy + card_sz - 28.0, rx + 84.0, qy + card_sz - 2.0);
+    hits.overlay_close = stop_r;
+    let sh = ui.hover_t("qr.stop", stop_r);
+    comp.fill_squircle(
+        (stop_r.left, stop_r.top, stop_r.right, stop_r.bottom),
+        13.0,
+        mix(colors::RED.with_alpha(0.22), colors::RED.with_alpha(0.38), sh),
+    );
+    comp.stroke_squircle(
+        (stop_r.left, stop_r.top, stop_r.right, stop_r.bottom),
+        13.0,
+        1.0,
+        colors::RED.with_alpha(0.45),
+    );
+    put_text(comp, "Stop", TextStyle::Caption, stop_r, colors::RED, Align::Center, 1.0);
 }
 
 #[cfg(test)]
