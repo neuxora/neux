@@ -5,7 +5,7 @@ use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
 use crate::render::pages::common::draw_arc_ring;
 use crate::render::pages::PageAction;
-use crate::render::tokens::{colors, d4_layout as dl, icon_size, Rgba, TextStyle};
+use crate::render::tokens::{colors, d4_layout as dl, header_layout as hl, icon_size, Rgba, TextStyle};
 use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::water::{bottle_ml, goal_ml};
 
@@ -56,8 +56,8 @@ pub unsafe fn draw(
 ) {
     let w = &vm.settings.water;
     let log = &vm.pages.water.log;
-    let left = pill.left + dl::INSET;
-    let right = pill.right() - dl::INSET;
+    let left = pill.left + hl::SIDE_PAD;
+    let right = pill.right() - hl::SIDE_PAD;
     let frac = log.fraction(w);
     let goal = goal_ml(w);
     let top = content_top + 2.0;
@@ -98,7 +98,7 @@ pub unsafe fn draw(
     );
 
     // Row 2: 4 px track + caption times.
-    let ty = top + 60.0;
+    let ty = top + 56.0;
     comp.fill_squircle((left, ty, right, ty + dl::TRACK_H), dl::TRACK_H * 0.5, colors::TRACK_BG.fade(alpha));
     if frac > 0.005 {
         let fw = ((right - left) * frac).max(dl::TRACK_H);
@@ -108,7 +108,7 @@ pub unsafe fn draw(
     comp.text_tnum(&fmt_litres(goal), TextStyle::Caption, rect(right - 80.0, ty + 6.0, right, ty + 20.0), colors::TEXT_TERTIARY.fade(alpha), Align::Trailing);
 
     // Row 3: hint on the left, round controls on the right.
-    let cy = content_bottom - dl::CTRL_D * 0.5 - 2.0;
+    let cy = content_bottom - dl::CTRL_D * 0.5 - 4.0;
     icons::draw(comp, Icon::WaterDrop, (left + 7.0, cy), icon_size::INLINE, colors::TEXT_SECONDARY, alpha);
     comp.text_tnum(
         &format!("{} ml per drink", bottle_ml(w)),

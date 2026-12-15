@@ -206,8 +206,8 @@ pub fn page_icon(page_id: &str) -> crate::render::icons::Icon {
 
 /// Top inset of page content inside the expanded island (below the D6 top status bar).
 pub const CONTENT_TOP_INSET: f32 = 34.0;
-/// Bottom space reserved for the page indicator.
-pub const CONTENT_BOTTOM_INSET: f32 = 24.0;
+/// Bottom space reserved for the page indicator / hover-hold icon dock.
+pub const CONTENT_BOTTOM_INSET: f32 = 28.0;
 
 /// Short title shown in the top-left of the D6 status bar.
 pub fn page_header_title(page_id: &str) -> &'static str {
@@ -587,8 +587,8 @@ fn draw_page_indicator(
             let cl = (slot_cx - cap_w * 0.5).clamp(pill.left + 16.0, pill.right() - 16.0 - cap_w);
             let cb = dt - 4.0;
             let ct = cb - il::CAPTION_H;
-            comp.fill_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, colors::ISLAND_BG.fade(0.94 * dock_t));
-            comp.fill_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, colors::FILL_HOVER.fade(dock_t));
+            comp.fill_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, colors::ISLAND_BG.fade(0.96 * dock_t));
+            comp.stroke_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, 1.0, colors::TEXT_PRIMARY.fade(0.14 * dock_t));
             comp.text(
                 label,
                 TextStyle::Caption,
@@ -738,7 +738,7 @@ unsafe fn draw_music_page(
     let ui = Ui::from_vm(vm);
     let reduced = comp.reduced_motion.get();
     let split = vm.music_lyrics_open;
-    let split_x = pill.left + pill.width * 0.52;
+    let split_x = pill.left + pill.width * 0.50;
     let col_r = if split { split_x - 14.0 } else { right };
 
     // ---- Row 1: top-left rounded square album art + title / artist
@@ -803,7 +803,7 @@ unsafe fn draw_music_page(
     }
 
     // ---- Row 2: single-line inline seek row (`03:53 [thick white bar] -00:09`)
-    let seek_cy = pill.top + 98.0;
+    let seek_cy = pill.top + 92.0;
     let has_dur = vm.media.duration_ms > 0;
     let elapsed_w = if has_dur { 42.0 } else { 0.0 };
     let rem_w = if has_dur { 48.0 } else { 0.0 };
@@ -848,8 +848,8 @@ unsafe fn draw_music_page(
         bar_t + bar_h + music_layout::SEEK_HIT_PAD,
     );
 
-    // ---- Row 3: borderless crisp white glyphs (lyrics left | << || >> center | mute right)
-    let ctrl_cy = pill.top + 134.0;
+    // ---- Row 3: borderless crisp white glyphs (lyrics left | << || >> center | mute right when not split)
+    let ctrl_cy = pill.top + 126.0;
     let hit_box = |cx: f32| HitRect::new(cx - 16.0, ctrl_cy - 14.0, cx + 16.0, ctrl_cy + 14.0);
 
     // Far left: lyrics quote-bubble toggle
@@ -877,9 +877,9 @@ unsafe fn draw_music_page(
         }
     });
 
-    // Center: borderless prev / play-pause / next
-    let mid = (left + col_r) * 0.5;
-    let step = if split { 38.0 } else { 46.0 };
+    // Center: solid-filled borderless prev / play-pause / next
+    let mid = if split { (lyr_cx + 22.0 + col_r) * 0.5 } else { (left + col_r) * 0.5 };
+    let step = if split { 40.0 } else { 46.0 };
     let prev_cx = mid - step;
     let play_cx = mid;
     let next_cx = mid + step;
@@ -900,53 +900,57 @@ unsafe fn draw_music_page(
         });
     };
     draw_glyph_btn("music.prev", prev_cx, hits.prev_track, &|c, a| {
-        icons::draw(c, Icon::Previous, (prev_cx, ctrl_cy), 17.0, colors::TEXT_PRIMARY, a);
+        icons::skip_glyph(c, (prev_cx, ctrl_cy), 18.0, false, colors::TEXT_PRIMARY, a);
     });
     draw_glyph_btn("music.play", play_cx, hits.toggle_play, &|c, a| {
         icons::play_pause_morph(c, (play_cx, ctrl_cy), 20.0, vm.play_morph, colors::TEXT_PRIMARY, a);
     });
     draw_glyph_btn("music.next", next_cx, hits.next_track, &|c, a| {
-        icons::draw(c, Icon::Next, (next_cx, ctrl_cy), 17.0, colors::TEXT_PRIMARY, a);
+        icons::skip_glyph(c, (next_cx, ctrl_cy), 18.0, true, colors::TEXT_PRIMARY, a);
     });
 
-    // Far right: mute/audio toggle
-    let mute_cx = col_r - 16.0;
-    let mute_hit = hit_box(mute_cx);
-    hits.toggle_mute = mute_hit;
-    draw_glyph_btn("music.mute", mute_cx, mute_hit, &|c, a| {
-        let ic = if vm.music_muted { Icon::VolumeMute } else { Icon::Volume };
-        let col = if vm.music_muted { colors::TEXT_TERTIARY } else { colors::TEXT_PRIMARY };
-        icons::draw(c, ic, (mute_cx, ctrl_cy), 16.0, col, a);
-    });
+    // Far right: mute/audio toggle (hidden in 2-col lyrics split so transport stays uncramped)
+    if !split {
+        let mute_cx = col_r - 16.0;
+        let mute_hit = hit_box(mute_cx);
+        hits.toggle_mute = mute_hit;
+        draw_glyph_btn("music.mute", mute_cx, mute_hit, &|c, a| {
+            let ic = if vm.music_muted { Icon::VolumeMute } else { Icon::Volume };
+            let col = if vm.music_muted { colors::TEXT_TERTIARY } else { colors::TEXT_PRIMARY };
+            icons::draw(c, ic, (mute_cx, ctrl_cy), 16.0, col, a);
+        });
+    }
 
     // ---- Right column (when 2-column lyrics split is open)
     if split {
         comp.fill_squircle(
-            (split_x - 0.5, pill.top + 38.0, split_x + 0.5, content_bottom - 4.0),
+            (split_x - 0.5, pill.top + 38.0, split_x + 0.5, content_bottom - 10.0),
             0.0,
             colors::SEPARATOR.fade(alpha),
         );
         let rl = split_x + 14.0;
         let rr = right;
         if vm.lyric_lines.iter().any(|l| l.is_some()) {
-            let cy = (content_top + content_bottom) * 0.5;
+            let cy = (content_top + content_bottom - 6.0) * 0.5;
+            let (lt, slide) = if reduced { (1.0, 0.0) } else { (vm.lyric_t.clamp(0.0, 1.0), 8.0) };
+            let dy = slide * (1.0 - lt);
             if let Some(prev_line) = vm.lyric_lines[0] {
                 put_text(
                     comp,
                     prev_line,
                     TextStyle::Body,
-                    HitRect::new(rl, cy - 48.0, rr, cy - 28.0),
+                    HitRect::new(rl, cy - 46.0 + dy * 0.5, rr, cy - 26.0 + dy * 0.5),
                     colors::TEXT_TERTIARY,
                     Align::Leading,
-                    alpha,
+                    alpha * (0.5 + 0.5 * lt),
                 );
             }
             if let Some(cur) = vm.lyric_lines[1] {
                 comp.text_wrapped(
                     cur,
                     TextStyle::Title,
-                    rect(rl, cy - 22.0, rr, cy + 22.0),
-                    colors::TEXT_PRIMARY.fade(alpha),
+                    rect(rl, cy - 22.0 + dy, rr, cy + 22.0 + dy),
+                    colors::TEXT_PRIMARY.fade(alpha * lt),
                     Align::Leading,
                 );
             }
@@ -955,16 +959,16 @@ unsafe fn draw_music_page(
                     comp,
                     next_line,
                     TextStyle::Body,
-                    HitRect::new(rl, cy + 26.0, rr, cy + 46.0),
+                    HitRect::new(rl, cy + 24.0 + dy * 0.5, rr, cy + 44.0 + dy * 0.5),
                     colors::TEXT_SECONDARY,
                     Align::Leading,
-                    alpha,
+                    alpha * (0.5 + 0.5 * lt),
                 );
             }
         } else {
             empty_state(
                 comp,
-                HitRect::new(rl, content_top, rr, content_bottom),
+                HitRect::new(rl, content_top, rr, content_bottom - 6.0),
                 Icon::Lyrics,
                 "No synced lyrics",
                 "Lyrics appear here when available",
@@ -1047,7 +1051,7 @@ unsafe fn draw_shelf_page(
     if !on_clip {
         if vm.shelf_items.is_empty() {
             let d = ui.spring("shelf.drop", vm.drop_active as u8 as f32, MotionPreset::Content);
-            let tile = HitRect::new(body.left, body.top, body.right, body.bottom - 4.0);
+            let tile = HitRect::new(body.left, body.top, body.right, body.bottom - 8.0);
             if d > 0.01 {
                 comp.fill_squircle(
                     (tile.left, tile.top, tile.right, tile.bottom),
@@ -1061,13 +1065,26 @@ unsafe fn draw_shelf_page(
                 1.0,
                 mix(colors::TEXT_PRIMARY.with_alpha(0.25), colors::BLUE, d).fade(alpha),
             );
-            empty_state(
+            let cx = (tile.left + tile.right) * 0.5;
+            let cy = (tile.top + tile.bottom) * 0.5;
+            let ic_col = mix(colors::TEXT_SECONDARY, colors::BLUE, d);
+            icons::draw(comp, Icon::Folder, (cx, cy - 18.0), 22.0, ic_col, alpha);
+            put_text(
                 comp,
-                tile,
-                Icon::Folder,
                 "Drop files here",
+                TextStyle::Title,
+                HitRect::new(tile.left + 12.0, cy - 2.0, tile.right - 12.0, cy + 16.0),
+                colors::TEXT_PRIMARY,
+                Align::Center,
+                alpha,
+            );
+            put_text(
+                comp,
                 "Drag out anytime \u{00B7} click to open or copy",
-                mix(colors::TEXT_SECONDARY, colors::BLUE, d),
+                TextStyle::Caption,
+                HitRect::new(tile.left + 12.0, cy + 16.0, tile.right - 12.0, cy + 30.0),
+                colors::TEXT_TERTIARY,
+                Align::Center,
                 alpha,
             );
         } else {

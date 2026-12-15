@@ -203,7 +203,7 @@ impl Default for MusicSettings {
         Self {
             show_lyrics: true,
             lyrics_earlier: 0.3,
-            compact_lyrics: false,
+            compact_lyrics: true,
         }
     }
 }
@@ -668,10 +668,10 @@ mod tests {
     }
 
     #[test]
-    fn music_compact_lyrics_defaults_false_when_absent() {
+    fn music_compact_lyrics_defaults_true_when_absent() {
         let parsed: MusicSettings =
             serde_json::from_str(r#"{"showLyrics":true,"lyricsEarlier":0.6}"#).unwrap();
         assert!(parsed.show_lyrics);
-        assert!(!parsed.compact_lyrics);
+        assert!(parsed.compact_lyrics);
     }
 }

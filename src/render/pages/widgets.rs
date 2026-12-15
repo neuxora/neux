@@ -345,15 +345,15 @@ pub fn draw(
 ) -> WidgetsHits {
     use crate::render::compositor::{rect, squircle_path, Align};
     use crate::render::icons;
-    use crate::render::tokens::{colors, icon_size, widgets_layout as wl, Rgba, TextStyle};
+    use crate::render::tokens::{colors, header_layout as hl, icon_size, widgets_layout as wl, Rgba, TextStyle};
 
     let mut hits = WidgetsHits::default();
-    let left = pill.left + 24.0;
-    let right = pill.right() - 24.0;
+    let left = pill.left + hl::SIDE_PAD;
+    let right = pill.right() - hl::SIDE_PAD;
     let gap = 10.0;
     let w = (right - left - gap) * 0.5;
     let top = content_top + 4.0;
-    let bottom = content_bottom - 4.0;
+    let bottom = content_bottom - 6.0;
 
     for (i, content) in view.slots.iter().enumerate() {
         let x = left + i as f32 * (w + gap);

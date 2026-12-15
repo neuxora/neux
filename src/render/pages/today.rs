@@ -157,11 +157,11 @@ pub fn draw(
     use crate::render::compositor::{rect, squircle_path, Align};
     use crate::render::icons::{self, Icon};
     use crate::render::pages::common::{fill_circle, stroke_circle};
-    use crate::render::tokens::{colors, d4_layout as dl, Rgba, TextStyle};
+    use crate::render::tokens::{colors, d4_layout as dl, header_layout as hl, Rgba, TextStyle};
 
     let mut hits = TodayHits::default();
-    let left = pill.left + 24.0;
-    let right = pill.right() - 24.0;
+    let left = pill.left + hl::SIDE_PAD;
+    let right = pill.right() - hl::SIDE_PAD;
     let total_w = (right - left).max(200.0);
     let h = (content_bottom - content_top).max(96.0);
     let y0 = content_top + ((h - 104.0) * 0.5).max(2.0);
@@ -173,7 +173,7 @@ pub fn draw(
 
     // Faint 1px vertical hairline divider.
     comp.fill_squircle(
-        (div_x, y0 + 2.0, div_x + 1.0, y0 + 100.0),
+        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 100.0).min(content_bottom - 6.0)),
         0.0,
         Rgba::hex(0xFFFFFF, 0.10 * alpha),
     );
@@ -233,15 +233,15 @@ pub fn draw(
         );
 
         let body_top = y0 + 22.0;
-        let row_h = 27.0;
-        let rows = (((content_bottom - body_top) / row_h).floor().max(1.0) as usize).min(3);
+        let row_h = 26.0;
+        let rows = (((content_bottom - 6.0 - body_top) / row_h).floor().max(1.0) as usize).min(3);
         let shown = view.notifications.len().min(rows);
         for (i, n) in view.notifications.iter().take(shown).enumerate() {
             let y = body_top + i as f32 * row_h;
             let r = HitRect::new(left, y, l_right, y + row_h);
             list_row_bg(comp, r, hot(r), i + 1 < shown, alpha);
             let cy = (r.top + r.bottom) * 0.5;
-            let tile = (r.left + 4.0, cy - 9.5, r.left + 23.0, cy + 9.5);
+            let tile = (r.left + 6.0, cy - 9.0, r.left + 24.0, cy + 9.0);
             comp.fill_squircle(tile, 6.0, app_accent(&n.app_name).fade(0.9 * alpha));
             comp.text(
                 &app_initial(&n.app_name),
@@ -251,7 +251,7 @@ pub fn draw(
                 Align::Center,
             );
             let (a, b) = notif_lines(n);
-            let tx = r.left + 30.0;
+            let tx = r.left + 32.0;
             comp.text(
                 &a,
                 TextStyle::Caption,
@@ -285,7 +285,7 @@ pub fn draw(
 
     // Bottom summary card (r=12, 4% white fill, 10% white border).
     let card_t = y0 + 60.0;
-    let card_b = (y0 + 102.0).min(content_bottom - 2.0);
+    let card_b = (y0 + 102.0).min(content_bottom - 6.0);
     let card_r = (r_left, card_t, right, card_b);
     comp.fill_squircle(card_r, 12.0, Rgba::hex(0xFFFFFF, 0.04 * alpha));
     if let Ok(g) = comp.path_geometry(&squircle_path((card_r.0 + 0.5, card_r.1 + 0.5, card_r.2 - 0.5, card_r.3 - 0.5), [12.0; 4], 0.0)) {
