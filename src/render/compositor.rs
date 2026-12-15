@@ -1391,6 +1391,38 @@ mod win_impl {
         }
     }
 
+    // ---- D2 ----
+    impl NativeCompositor {
+        /// 4x4 premultiplied-BGRA downsample of encoded image bytes (album-art accent source).
+        pub fn downsample_4x4(&self, bytes: &[u8]) -> Option<[u8; 64]> {
+            use windows::Win32::Graphics::Imaging::WICBitmapInterpolationModeFant;
+            let wic = self.wic_factory.as_ref()?;
+            unsafe {
+                let stream = wic.CreateStream().ok()?;
+                stream.InitializeFromMemory(bytes).ok()?;
+                let decoder = wic
+                    .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                    .ok()?;
+                let frame = decoder.GetFrame(0).ok()?;
+                let conv = wic.CreateFormatConverter().ok()?;
+                conv.Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .ok()?;
+                let scaler = wic.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&conv, 4, 4, WICBitmapInterpolationModeFant).ok()?;
+                let mut out = [0u8; 64];
+                scaler.CopyPixels(std::ptr::null(), 16, &mut out).ok()?;
+                Some(out)
+            }
+        }
+    }
+
     /// `D2D_RECT_F` from `(left, top, right, bottom)`.
     pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
         D2D_RECT_F { left: l, top: t, right: r, bottom: b }

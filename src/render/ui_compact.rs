@@ -1,9 +1,254 @@
-//! Native Direct2D + DirectWrite Compact / Minimal / Media / Lyrics / HUD pill renderer.
+//! Compact island (design-spec §6): `[leading visual] ........ [trailing indicator]`, 12 px insets,
+//! vertically centered; HUD / popup variants; cross-dissolve between states. No strokes, no gray
+//! cards, text only in the three opacities. All numbers live in `tokens::compact_layout`.
+//!
+//! Animation values come from [`CompactFx::compute`] (keyed springs in `Motion`), computed once per
+//! frame by the frame loop and passed in via [`CompactViewModel::fx`].
+
+use std::cell::RefCell;
 
 use crate::platform::media::MediaState;
 use crate::platform::system_hud::{BatteryStatus, HudEventPayload, PopupEventPayload};
 use crate::render::compositor::PillRect;
+use crate::render::motion::{Motion, MotionPreset};
+use crate::render::tokens::{compact_layout as cl, Rgba};
 use crate::services::store::SettingsState;
+
+/// Which compact layout is the "current" one (drives the cross-dissolve).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CState {
+    Idle,
+    Minimal,
+    Music,
+    Hud,
+    Popup,
+}
+
+/// Precedence: HUD > popup > live music > minimal > idle.
+pub fn choose_state(hud: bool, popup: bool, music: bool, minimal: bool) -> CState {
+    if hud {
+        CState::Hud
+    } else if popup {
+        CState::Popup
+    } else if music {
+        CState::Music
+    } else if minimal {
+        CState::Minimal
+    } else {
+        CState::Idle
+    }
+}
+
+/// Line shown next to the album art: synced lyric when enabled & present, else the title.
+pub fn display_line<'a>(show_lyrics: bool, lyric: Option<&'a str>, title: &'a str) -> &'a str {
+    if show_lyrics {
+        lyric.unwrap_or(title)
+    } else {
+        title
+    }
+}
+
+/// Pseudo-random equalizer target in `EQ_MIN_LEVEL..=1` for time slot `slot` and bar `bar`.
+pub fn eq_target(slot: u32, bar: usize) -> f32 {
+    let mut x = slot.wrapping_mul(0x9E37_79B1) ^ (bar as u32 + 1).wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    let f = (x & 0xFFFF) as f32 / 65535.0;
+    cl::EQ_MIN_LEVEL + (1.0 - cl::EQ_MIN_LEVEL) * f
+}
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d <= 1e-6 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h, if max <= 1e-6 { 0.0 } else { d / max }, max)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (r + m, g + m, b + m)
+}
+
+/// Accent from a 4x4 premultiplied-BGRA downsample: average, boost saturation, clamp brightness
+/// so it reads on black (design-spec §3).
+pub fn accent_from_4x4(px: &[u8]) -> Option<Rgba> {
+    if px.len() < 64 {
+        return None;
+    }
+    let (mut r, mut g, mut b, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for p in px.chunks_exact(4).take(16) {
+        let a = p[3] as f32 / 255.0;
+        if a < 0.1 {
+            continue;
+        }
+        b += (p[0] as f32 / 255.0 / a).min(1.0);
+        g += (p[1] as f32 / 255.0 / a).min(1.0);
+        r += (p[2] as f32 / 255.0 / a).min(1.0);
+        n += 1.0;
+    }
+    if n == 0.0 {
+        return None;
+    }
+    let (h, s, v) = rgb_to_hsv(r / n, g / n, b / n);
+    let s = (s * cl::ACCENT_SAT_BOOST).clamp(0.0, 1.0);
+    let v = v.max(cl::ACCENT_VAL_MIN);
+    let (r, g, b) = hsv_to_rgb(h, s, v);
+    Some(Rgba::new(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), 1.0))
+}
+
+thread_local! {
+    /// `(art_hash, accent)` of the last album art (computed once per hash).
+    static ART_ACCENT: RefCell<Option<(String, Option<Rgba>)>> = const { RefCell::new(None) };
+    /// `(current, previous)` display line for the lyric slide.
+    static LYRIC: RefCell<(String, String)> = const { RefCell::new((String::new(), String::new())) };
+    /// Last HUD / popup payloads so they can fade out after the event is gone.
+    static LAST_HUD: RefCell<Option<HudEventPayload>> = const { RefCell::new(None) };
+    static LAST_POPUP: RefCell<Option<PopupEventPayload>> = const { RefCell::new(None) };
+}
+
+/// Dominant accent of the current album art; decoded once per art hash and cached.
+#[cfg(windows)]
+pub fn album_accent(
+    comp: &crate::render::compositor::NativeCompositor,
+    art_hash: Option<&str>,
+    bytes: Option<&[u8]>,
+) -> Option<Rgba> {
+    let hash = art_hash?;
+    if let Some(hit) = ART_ACCENT.with(|c| {
+        c.borrow().as_ref().filter(|(h, _)| h == hash).map(|(_, a)| *a)
+    }) {
+        return hit;
+    }
+    let acc = comp.downsample_4x4(bytes?).and_then(|px| accent_from_4x4(&px));
+    ART_ACCENT.with(|c| *c.borrow_mut() = Some((hash.to_string(), acc)));
+    acc
+}
+
+/// Inputs of [`CompactFx::compute`].
+pub struct FxInput<'a> {
+    pub hud: bool,
+    pub popup: bool,
+    pub music: bool,
+    pub minimal: bool,
+    pub playing: bool,
+    /// Line shown beside the art (see [`display_line`]).
+    pub display: &'a str,
+    pub t: f32,
+    pub art_accent: Option<Rgba>,
+}
+
+/// Per-frame animated values of the compact island.
+#[derive(Debug, Clone)]
+pub struct CompactFx {
+    /// Cross-dissolve weights (0..1) per layout.
+    pub w_idle: f32,
+    pub w_minimal: f32,
+    pub w_music: f32,
+    pub w_hud: f32,
+    pub w_popup: f32,
+    /// Icon pop scale (POP_FROM -> 1 with overshoot).
+    pub hud_pop: f32,
+    pub popup_pop: f32,
+    /// Equalizer bar levels (spring-chased, may under/overshoot slightly).
+    pub eq: [f32; 4],
+    /// Lyric slide progress 0 -> 1 and the previous line.
+    pub lyric_t: f32,
+    pub lyric_prev: String,
+    pub accent: Rgba,
+}
+
+impl Default for CompactFx {
+    fn default() -> Self {
+        Self {
+            w_idle: 1.0,
+            w_minimal: 0.0,
+            w_music: 0.0,
+            w_hud: 0.0,
+            w_popup: 0.0,
+            hud_pop: 1.0,
+            popup_pop: 1.0,
+            eq: [0.0; 4],
+            lyric_t: 1.0,
+            lyric_prev: String::new(),
+            accent: crate::render::tokens::colors::PINK,
+        }
+    }
+}
+
+impl CompactFx {
+    /// Read/advance every keyed spring the compact island needs (call once per frame).
+    pub fn compute(m: &mut Motion, i: &FxInput<'_>) -> Self {
+        let st = choose_state(i.hud, i.popup, i.music, i.minimal);
+        let mut w = |key: &str, s: CState| {
+            m.spring(key, (st == s) as u8 as f32, MotionPreset::Content).clamp(0.0, 1.0)
+        };
+        let (w_idle, w_minimal, w_music, w_hud, w_popup) = (
+            w("c.idle", CState::Idle),
+            w("c.minimal", CState::Minimal),
+            w("c.music", CState::Music),
+            w("c.hud", CState::Hud),
+            w("c.popup", CState::Popup),
+        );
+        // Icon pop: rests at POP_FROM while hidden, so showing springs POP_FROM -> 1 (Bump overshoots).
+        let hud_pop = m.spring("c.hud_pop", if i.hud { 1.0 } else { cl::POP_FROM }, MotionPreset::Bump);
+        let popup_pop =
+            m.spring("c.popup_pop", if i.popup { 1.0 } else { cl::POP_FROM }, MotionPreset::Bump);
+
+        let slot = (i.t.max(0.0) / cl::EQ_STEP_SECS) as u32;
+        let mut eq = [0.0; 4];
+        for (b, e) in eq.iter_mut().enumerate() {
+            let target = if i.playing { eq_target(slot, b) } else { 0.0 };
+            *e = m.spring(&format!("c.eq{b}"), target, MotionPreset::Press);
+        }
+
+        let lyric_prev = LYRIC.with(|l| {
+            let mut l = l.borrow_mut();
+            if l.0 != i.display {
+                l.1 = std::mem::take(&mut l.0);
+                l.0 = i.display.to_string();
+                m.snap("c.lyric", 0.0);
+            }
+            l.1.clone()
+        });
+        let lyric_t = m.spring("c.lyric", 1.0, MotionPreset::Content).clamp(0.0, 1.0);
+
+        Self {
+            w_idle,
+            w_minimal,
+            w_music,
+            w_hud,
+            w_popup,
+            hud_pop,
+            popup_pop,
+            eq,
+            lyric_t,
+            lyric_prev,
+            accent: i.art_accent.unwrap_or(crate::render::tokens::colors::PINK),
+        }
+    }
+}
 
 /// Snapshot of state needed to render the compact pill.
 pub struct CompactViewModel<'a> {
@@ -22,523 +267,523 @@ pub struct CompactViewModel<'a> {
     pub ring_progress: Option<(f32, crate::render::tokens::Rgba)>,
     /// Remaining Pomodoro time shown in place of the date while the timer runs.
     pub focus_label: Option<&'a str>,
+    pub fx: &'a CompactFx,
 }
 
 #[cfg(windows)]
-pub fn draw_compact_pill(
-    comp: &crate::render::compositor::NativeCompositor,
-    pill: &PillRect,
-    vm: &CompactViewModel<'_>,
-    album_art: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
-) {
-    use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
-    use windows::Win32::Graphics::Direct2D::{
-        D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR,
-        D2D1_ROUNDED_RECT,
-    };
-
-    use crate::render::tokens::colors;
-
-    if vm.opacity <= 0.02 {
-        return;
-    }
-
-    let ctx = &comp.d2d_ctx;
-    let alpha = vm.opacity.clamp(0.0, 1.0);
-    let cy = pill.top + pill.height * 0.5;
-
-    unsafe {
-        // 1. Transient HUD Mode (Volume / Brightness / Caps Lock / Input Language)
-        if let Some(hud) = vm.active_hud {
-            let pad_x = 16.0;
-            let bar_x = pill.left + pad_x + 26.0;
-            let bar_w = (pill.width - pad_x * 2.0 - 74.0).max(40.0);
-            let bar_h = 6.0;
-
-            let muted = hud.kind == "volume" && hud.muted == Some(true);
-            let accent = match hud.kind.as_str() {
-                "volume" if muted => colors::ACCENT_ROSE,
-                "brightness" => colors::ACCENT_AMBER,
-                "caps_lock" if hud.active == Some(true) => colors::ACCENT_GREEN,
-                "caps_lock" => colors::TEXT_SECONDARY,
-                _ => colors::ACCENT_BLUE,
-            };
-
-            // Left indicator icon circle
-            if let Ok(icon_brush) = comp.create_brush(accent.with_alpha(alpha).to_d2d()) {
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: pill.left + pad_x + 8.0,
-                            y: cy,
-                        },
-                        radiusX: 5.5,
-                        radiusY: 5.5,
-                    },
-                    &icon_brush,
-                );
-            }
-
-            if hud.kind == "volume" || hud.kind == "brightness" {
-                // Background track
-                if let Ok(bg) = comp.create_brush(colors::TRACK_BG.with_alpha(colors::TRACK_BG.a * alpha).to_d2d()) {
-                    let track = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: bar_x,
-                            top: cy - bar_h * 0.5,
-                            right: bar_x + bar_w,
-                            bottom: cy + bar_h * 0.5,
-                        },
-                        radiusX: bar_h * 0.5,
-                        radiusY: bar_h * 0.5,
-                    };
-                    ctx.FillRoundedRectangle(&track, &bg);
-                }
-                // Filled level
-                let frac = if muted {
-                    0.0
-                } else {
-                    (vm.hud_level_anim / 100.0).clamp(0.0, 1.0)
-                };
-                if frac > 0.01 {
-                    if let Ok(fill) = comp.create_brush(accent.with_alpha(alpha).to_d2d()) {
-                        let fill_w = (bar_w * frac).max(bar_h);
-                        let bar = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: bar_x,
-                                top: cy - bar_h * 0.5,
-                                right: bar_x + fill_w,
-                                bottom: cy + bar_h * 0.5,
-                            },
-                            radiusX: bar_h * 0.5,
-                            radiusY: bar_h * 0.5,
-                        };
-                        ctx.FillRoundedRectangle(&bar, &fill);
-                    }
-                }
-            }
-
-            // Right-aligned label (e.g. "64%" or "Caps Lock On" or "ENG")
-            let label = if muted { Some("Muted".to_string()) } else { hud.label.clone() };
-            if let Some(ref label) = label {
-                if let Ok(text_brush) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha).to_d2d()) {
-                    let wide: Vec<u16> = label.encode_utf16().collect();
-                    let rect = D2D_RECT_F {
-                        left: pill.left + pad_x + 22.0,
-                        top: pill.top,
-                        right: pill.right() - pad_x,
-                        bottom: pill.bottom(),
-                    };
-                    ctx.DrawText(
-                        &wide,
-                        &comp.formats.hud_label,
-                        &rect,
-                        &text_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-            }
-            return;
-        }
-
-        // 1b. System popup (Battery / Wi-Fi / Bluetooth): dot + title left, subtitle right.
-        if let Some(p) = vm.active_popup {
-            let pad_x = 16.0;
-            let accent = match p.state.as_str() {
-                "low" => colors::ACCENT_AMBER,
-                "critical" | "disconnected" => colors::ACCENT_ROSE,
-                "limited" => colors::ACCENT_AMBER,
-                "charging" | "full" | "connected" => colors::ACCENT_GREEN,
-                _ => colors::ACCENT_BLUE,
-            };
-            if let Ok(b) = comp.create_brush(accent.with_alpha(alpha).to_d2d()) {
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: pill.left + pad_x + 8.0, y: cy },
-                        radiusX: 5.5,
-                        radiusY: 5.5,
-                    },
-                    &b,
-                );
-            }
-            let text_left = pill.left + pad_x + 26.0;
-            if let Ok(tb) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha).to_d2d()) {
-                let wide: Vec<u16> = p.title.encode_utf16().collect();
-                let rect = D2D_RECT_F {
-                    left: text_left,
-                    top: pill.top,
-                    right: pill.left + pill.width * 0.58,
-                    bottom: pill.bottom(),
-                };
-                ctx.DrawText(
-                    &wide,
-                    &comp.formats.compact_title,
-                    &rect,
-                    &tb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-            if let Ok(sb) = comp.create_brush(colors::TEXT_SECONDARY.with_alpha(colors::TEXT_SECONDARY.a * alpha).to_d2d()) {
-                let wide: Vec<u16> = p.subtitle.encode_utf16().collect();
-                let rect = D2D_RECT_F {
-                    left: pill.left + pill.width * 0.58,
-                    top: pill.top,
-                    right: pill.right() - pad_x,
-                    bottom: pill.bottom(),
-                };
-                ctx.DrawText(
-                    &wide,
-                    &comp.formats.hud_label,
-                    &rect,
-                    &sb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-            return;
-        }
-
-        // 2. Live Media / Synced Lyrics Compact Pill
-        if vm.media.has_session && !vm.media.title.is_empty() {
-            let pad_x = 12.0;
-            let art_size = 22.0;
-            let art_x = pill.left + pad_x;
-            let art_y = cy - art_size * 0.5;
-            let art_rect = D2D_RECT_F {
-                left: art_x,
-                top: art_y,
-                right: art_x + art_size,
-                bottom: art_y + art_size,
-            };
-
-            if let Some(bmp) = album_art {
-                ctx.DrawBitmap(
-                    bmp,
-                    Some(&art_rect),
-                    alpha,
-                    D2D1_INTERPOLATION_MODE_LINEAR,
-                    None,
-                    None,
-                );
-            } else if let Ok(ph_brush) = comp.create_brush(colors::SURFACE_ELEVATED.with_alpha(0.18 * alpha).to_d2d()) {
-                let rrect = D2D1_ROUNDED_RECT {
-                    rect: art_rect,
-                    radiusX: 6.0,
-                    radiusY: 6.0,
-                };
-                ctx.FillRoundedRectangle(&rrect, &ph_brush);
-            }
-
-            // Center text: synced lyrics line if enabled & present, else track title
-            let text_left = art_x + art_size + 10.0;
-            let text_right = pill.right() - pad_x - 28.0;
-            let display_str = if vm.settings.music.show_lyrics {
-                vm.synced_lyric_line.unwrap_or(&vm.media.title)
-            } else {
-                &vm.media.title
-            };
-
-            if let Ok(text_brush) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha).to_d2d()) {
-                let wide: Vec<u16> = display_str.encode_utf16().collect();
-                let text_rect = D2D_RECT_F {
-                    left: text_left,
-                    top: pill.top,
-                    right: text_right.max(text_left + 10.0),
-                    bottom: pill.bottom(),
-                };
-                let fmt = if vm.synced_lyric_line.is_some() && vm.settings.music.show_lyrics {
-                    &comp.formats.compact_lyrics
-                } else {
-                    &comp.formats.compact_title
-                };
-                ctx.DrawText(
-                    &wide,
-                    fmt,
-                    &text_rect,
-                    &text_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-
-            // Right: Animated 4-bar Equalizer
-            let eq_right = pill.right() - pad_x;
-            draw_equalizer_bars(comp, eq_right - 18.0, cy, vm.media.playing, vm.anim_time_secs, alpha);
-            return;
-        }
-
-        // 3. Minimal Mode (sleek slim pill)
-        if vm.settings.general.minimal {
-            if let Ok(dot_brush) = comp.create_brush(colors::ACCENT_BLUE.with_alpha(0.85 * alpha).to_d2d()) {
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: pill.left + 16.0,
-                            y: cy,
-                        },
-                        radiusX: 3.0,
-                        radiusY: 3.0,
-                    },
-                    &dot_brush,
-                );
-            }
-            if let Ok(text_brush) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha).to_d2d()) {
-                let wide: Vec<u16> = vm.clock_text.encode_utf16().collect();
-                let rect = D2D_RECT_F {
-                    left: pill.left + 26.0,
-                    top: pill.top,
-                    right: pill.right() - 12.0,
-                    bottom: pill.bottom(),
-                };
-                ctx.DrawText(
-                    &wide,
-                    &comp.formats.clock,
-                    &rect,
-                    &text_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-            return;
-        }
-
-        // 4. Standard Compact Idle Mode (Status Ring + Clock & Date + Original XarrIsland Mascot)
-        let mut cursor_x = pill.left + 14.0;
-
-        // Status Ring (Battery)
-        if vm.settings.general.status_ring != "none" {
-            let ring_cx = cursor_x + 7.0;
-            if let Some((frac, col)) = vm.ring_progress {
-                crate::render::pages::common::draw_arc_ring(comp, ring_cx, cy, 6.5, 2.0, frac, col, alpha);
-            } else {
-                draw_status_ring(comp, ring_cx, cy, vm.battery, alpha);
-            }
-            cursor_x += 22.0;
-        }
-
-        // Clock & Date
-        if vm.settings.general.show_clock {
-            if let Ok(clock_brush) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha).to_d2d()) {
-                let wide_clock: Vec<u16> = vm.clock_text.encode_utf16().collect();
-                let rect = D2D_RECT_F {
-                    left: cursor_x,
-                    top: pill.top,
-                    right: cursor_x + 48.0,
-                    bottom: pill.bottom(),
-                };
-                ctx.DrawText(
-                    &wide_clock,
-                    &comp.formats.clock,
-                    &rect,
-                    &clock_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-            if let Ok(date_brush) = comp.create_brush(colors::TEXT_SECONDARY.with_alpha(colors::TEXT_SECONDARY.a * alpha).to_d2d()) {
-                let wide_date: Vec<u16> = vm.focus_label.unwrap_or(vm.date_text).encode_utf16().collect();
-                let rect = D2D_RECT_F {
-                    left: cursor_x + 44.0,
-                    top: pill.top,
-                    right: pill.right() - 36.0,
-                    bottom: pill.bottom(),
-                };
-                ctx.DrawText(
-                    &wide_date,
-                    &comp.formats.date,
-                    &rect,
-                    &date_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-        }
-
-        // Original Vector XarrIsland Mascot on the right
-        if vm.settings.general.mascot {
-            draw_xarr_mascot(comp, pill.right() - 20.0, cy, vm.anim_time_secs, alpha);
-        }
-    }
-}
+pub use win::{control_button, draw_compact_pill, Face};
 
 #[cfg(windows)]
-unsafe fn draw_status_ring(
-    comp: &crate::render::compositor::NativeCompositor,
-    cx: f32,
-    cy: f32,
-    battery: &BatteryStatus,
-    alpha: f32,
-) {
-    use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
-    use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
-
-    use crate::render::tokens::colors;
-
-    let ctx = &comp.d2d_ctx;
-    let r = 6.5;
-
-    // Background ring track
-    if let Ok(bg) = comp.create_brush(colors::TRACK_BG.with_alpha(colors::TRACK_BG.a * alpha).to_d2d()) {
-        ctx.DrawEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: r,
-                radiusY: r,
-            },
-            &bg,
-            2.0,
-            None,
-        );
-    }
-
-    // Active status ring color
-    let color = if battery.charging {
-        colors::ACCENT_BLUE
-    } else if battery.percent <= 20 {
-        colors::ACCENT_ROSE
-    } else if battery.percent <= 45 {
-        colors::ACCENT_AMBER
-    } else {
-        colors::ACCENT_GREEN
-    };
-
-    if let Ok(fg) = comp.create_brush(color.with_alpha(alpha).to_d2d()) {
-        // Draw proportional inner dot + ring glow based on battery percentage
-        let inner_r = (2.8 * (battery.percent as f32 / 100.0).clamp(0.25, 1.0)).max(1.5);
-        ctx.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: inner_r,
-                radiusY: inner_r,
-            },
-            &fg,
-        );
-        ctx.DrawEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: r,
-                radiusY: r,
-            },
-            &fg,
-            1.6,
-            None,
-        );
-    }
-}
-
-#[cfg(windows)]
-unsafe fn draw_equalizer_bars(
-    comp: &crate::render::compositor::NativeCompositor,
-    left_x: f32,
-    cy: f32,
-    playing: bool,
-    t: f32,
-    alpha: f32,
-) {
+mod win {
+    use super::*;
+    use crate::render::compositor::{rect, squircle_path, Align, LayerFx, NativeCompositor};
+    use crate::render::icons::{self, Icon};
+    use crate::render::tokens::{colors, icon_size, TextStyle};
+    use crate::render::ui_expanded::HitRect;
+    use windows::core::Interface;
+    use windows::Foundation::Numerics::Matrix3x2;
     use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-    use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
-
-    use crate::render::tokens::colors;
-
-    let color = if playing {
-        colors::EQ_BAR_ACTIVE
-    } else {
-        colors::EQ_BAR_IDLE
+    use windows::Win32::Graphics::Direct2D::{
+        ID2D1Bitmap, ID2D1Geometry, ID2D1Layer, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     };
-    let Ok(brush) = comp.create_brush(color.with_alpha(color.a * alpha).to_d2d()) else {
-        return;
-    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 
-    let bar_w = 2.6;
-    let gap = 2.2;
-    let freqs = [5.2_f32, 7.1, 4.4, 6.3];
-    let phases = [0.0_f32, 1.3, 2.7, 0.8];
-
-    for i in 0..4 {
-        let h = if playing {
-            let wave = ((t * freqs[i] + phases[i]).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
-            4.5 + wave * 10.5
+    fn put(
+        comp: &NativeCompositor,
+        s: &str,
+        style: TextStyle,
+        (l, r): (f32, f32),
+        cy: f32,
+        color: Rgba,
+        alpha: f32,
+        align: Align,
+        tnum: bool,
+    ) {
+        let rc = rect(l, cy - 12.0, r.max(l + 2.0), cy + 12.0);
+        let c = color.fade(alpha);
+        if tnum {
+            comp.text_tnum(s, style, rc, c, align);
         } else {
-            4.0
-        };
-        let x = left_x + i as f32 * (bar_w + gap);
-        let rrect = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: x,
-                top: cy - h * 0.5,
-                right: x + bar_w,
-                bottom: cy + h * 0.5,
-            },
-            radiusX: 1.3,
-            radiusY: 1.3,
-        };
-        comp.d2d_ctx.FillRoundedRectangle(&rrect, &brush);
-    }
-}
-
-/// Original minimalist vector XarrIsland Mascot (floating capsule buddy with gentle breathing & blink).
-#[cfg(windows)]
-unsafe fn draw_xarr_mascot(
-    comp: &crate::render::compositor::NativeCompositor,
-    cx: f32,
-    cy: f32,
-    t: f32,
-    alpha: f32,
-) {
-    use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
-    use windows::Win32::Graphics::Direct2D::{D2D1_ELLIPSE, D2D1_ROUNDED_RECT};
-
-    use crate::render::tokens::colors;
-
-    let bob = (t * 2.4).sin() * 1.1;
-    let y = cy + bob;
-
-    // Soft glowing capsule body
-    if let Ok(body_brush) = comp.create_brush(colors::ACCENT_BLUE.with_alpha(0.28 * alpha).to_d2d()) {
-        let body = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: cx - 8.5,
-                top: y - 7.0,
-                right: cx + 8.5,
-                bottom: y + 7.0,
-            },
-            radiusX: 6.5,
-            radiusY: 6.5,
-        };
-        comp.d2d_ctx.FillRoundedRectangle(&body, &body_brush);
-    }
-    if let Ok(outline_brush) = comp.create_brush(colors::ACCENT_BLUE.with_alpha(0.88 * alpha).to_d2d()) {
-        let body = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: cx - 8.5,
-                top: y - 7.0,
-                right: cx + 8.5,
-                bottom: y + 7.0,
-            },
-            radiusX: 6.5,
-            radiusY: 6.5,
-        };
-        comp.d2d_ctx.DrawRoundedRectangle(&body, &outline_brush, 1.2, None);
+            comp.text(s, style, rc, c, align);
+        }
     }
 
-    // Expressive eyes (periodic quick blink every ~4.5s)
-    let blink_phase = t % 4.5;
-    let eye_ry = if blink_phase > 4.35 { 0.45 } else { 1.6 };
-    if let Ok(eye_brush) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(0.95 * alpha).to_d2d()) {
+    pub fn draw_compact_pill(
+        comp: &NativeCompositor,
+        pill: &PillRect,
+        vm: &CompactViewModel<'_>,
+        album_art: Option<&ID2D1Bitmap>,
+    ) {
+        if vm.opacity <= 0.02 {
+            return;
+        }
+        let alpha = vm.opacity.clamp(0.0, 1.0);
+        let fx = vm.fx;
+        let center = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
+        // Cross-dissolve: opacity + scale 0.9 -> 1 about the shell center.
+        let layer = |w: f32| {
+            LayerFx::new(w, cl::DISSOLVE_SCALE + (1.0 - cl::DISSOLVE_SCALE) * w, (0.0, 0.0), 0.0, center)
+        };
+
+        if let Some(h) = vm.active_hud {
+            LAST_HUD.with(|c| *c.borrow_mut() = Some(h.clone()));
+        }
+        if let Some(p) = vm.active_popup {
+            LAST_POPUP.with(|c| *c.borrow_mut() = Some(p.clone()));
+        }
+
+        if fx.w_hud > 0.02 {
+            if let Some(h) = LAST_HUD.with(|c| c.borrow().clone()) {
+                comp.with_layer(layer(fx.w_hud), |c| draw_hud(c, pill, vm, &h, alpha));
+            }
+        }
+        if fx.w_popup > 0.02 {
+            if let Some(p) = LAST_POPUP.with(|c| c.borrow().clone()) {
+                comp.with_layer(layer(fx.w_popup), |c| draw_popup(c, pill, fx, &p, alpha));
+            }
+        }
+        if fx.w_music > 0.02 {
+            comp.with_layer(layer(fx.w_music), |c| draw_music(c, pill, vm, album_art, alpha));
+        }
+        if fx.w_minimal > 0.02 {
+            comp.with_layer(layer(fx.w_minimal), |c| draw_minimal(c, pill, vm, alpha));
+        }
+        if fx.w_idle > 0.02 {
+            comp.with_layer(layer(fx.w_idle), |c| draw_idle(c, pill, vm, alpha));
+        }
+    }
+
+    fn cy_of(pill: &PillRect) -> f32 {
+        pill.top + pill.height * 0.5
+    }
+
+    // ------------------------------------------------------------------ idle / minimal
+
+    fn draw_idle(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, alpha: f32) {
+        let cy = cy_of(pill);
+        let right = pill.right() - cl::INSET;
+        let g = &vm.settings.general;
+        let mut x = pill.left + cl::INSET;
+
+        if let Some(label) = vm.focus_label {
+            // Live activity: activity icon leading, timer trailing, both in the accent color.
+            icons::draw(comp, Icon::Timer, (x + icon_size::COMPACT * 0.5, cy), icon_size::COMPACT, colors::ORANGE, alpha);
+            x += icon_size::COMPACT + cl::GAP;
+            if g.show_clock {
+                put(comp, vm.clock_text, TextStyle::Compact, (x, x + 56.0), cy, colors::TEXT_SECONDARY, alpha, Align::Leading, true);
+            }
+            put(comp, label, TextStyle::Compact, (x, right), cy, colors::ORANGE, alpha, Align::Trailing, true);
+            return;
+        }
+
+        if g.status_ring != "none" {
+            let d = cl::RING_R * 2.0;
+            let (frac, col) = vm.ring_progress.unwrap_or_else(|| battery_ring(vm.battery));
+            unsafe {
+                crate::render::pages::common::draw_arc_ring(
+                    comp,
+                    x + cl::RING_R,
+                    cy,
+                    cl::RING_R - cl::RING_W * 0.5,
+                    cl::RING_W,
+                    frac,
+                    col,
+                    alpha,
+                );
+            }
+            x += d + cl::GAP;
+        }
+        let mut clock_end = x;
+        if g.show_clock {
+            let w = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
+            put(comp, vm.clock_text, TextStyle::Compact, (x, x + w), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+            clock_end = x + w + cl::GAP;
+        }
+        if g.mascot {
+            draw_mascot(comp, right - 8.5, cy, vm.anim_time_secs, alpha);
+        } else if g.show_clock {
+            put(comp, vm.date_text, TextStyle::Compact, (clock_end, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
+        }
+    }
+
+    /// `(fraction, color)` of the battery status ring.
+    fn battery_ring(b: &BatteryStatus) -> (f32, Rgba) {
+        let col = if b.charging {
+            colors::GREEN
+        } else if b.percent <= 20 {
+            colors::RED
+        } else if b.percent <= 45 {
+            colors::ORANGE
+        } else {
+            colors::GREEN
+        };
+        ((b.percent as f32 / 100.0).clamp(0.0, 1.0), col)
+    }
+
+    fn draw_minimal(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, alpha: f32) {
+        let cy = cy_of(pill);
+        let tw = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
+        let total = icon_size::INLINE + cl::GAP * 0.75 + tw;
+        let x0 = pill.left + (pill.width - total) * 0.5;
+        icons::draw(comp, Icon::Clock, (x0 + icon_size::INLINE * 0.5, cy), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+        let tx = x0 + icon_size::INLINE + cl::GAP * 0.75;
+        put(comp, vm.clock_text, TextStyle::Compact, (tx, tx + tw), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+    }
+
+    /// Flat vector buddy: solid accent capsule with black eyes (no outline), gentle bob + blink.
+    fn draw_mascot(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, alpha: f32) {
+        let y = cy + (t * 2.4).sin() * 1.1;
+        comp.fill_squircle((cx - 8.5, y - 7.0, cx + 8.5, y + 7.0), 6.5, colors::BLUE.fade(0.95 * alpha));
+        let eye_ry = if t % 4.5 > 4.35 { 0.45 } else { 1.6 };
         for dx in [-3.0_f32, 3.0] {
-            comp.d2d_ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: cx + dx,
-                        y: y - 0.5,
-                    },
-                    radiusX: 1.4,
-                    radiusY: eye_ry,
-                },
-                &eye_brush,
+            comp.fill_squircle(
+                (cx + dx - 1.4, y - 0.5 - eye_ry, cx + dx + 1.4, y - 0.5 + eye_ry),
+                1.4,
+                colors::OBSIDIAN_SOLID.fade(alpha),
             );
         }
+    }
+
+    // ------------------------------------------------------------------ music
+
+    fn draw_music(
+        comp: &NativeCompositor,
+        pill: &PillRect,
+        vm: &CompactViewModel<'_>,
+        art: Option<&ID2D1Bitmap>,
+        alpha: f32,
+    ) {
+        let fx = vm.fx;
+        let cy = cy_of(pill);
+        let left = pill.left + cl::INSET;
+        let right = pill.right() - cl::INSET;
+        let box_ = (left, cy - cl::LEADING * 0.5, left + cl::LEADING, cy + cl::LEADING * 0.5);
+        match art {
+            Some(bmp) => unsafe { draw_art(comp, bmp, box_, cl::ART_RADIUS, alpha) },
+            None => {
+                comp.fill_squircle(box_, cl::ART_RADIUS, colors::FILL.fade(alpha));
+                icons::draw(comp, Icon::MusicNote, (left + cl::LEADING * 0.5, cy), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+            }
+        }
+
+        // Trailing equalizer tinted by the album accent (dimmed while paused).
+        let eq_w = 4.0 * 3.0 + 3.0 * 2.5;
+        let eq_a = if vm.media.playing { 1.0 } else { 0.55 };
+        icons::equalizer(comp, (right - eq_w * 0.5, cy), cl::EQ_MAX_H, fx.eq, fx.accent, alpha * eq_a);
+
+        // Title / lyric with slide-up + crossfade; the previous line fades to 35% and out.
+        let span = (left + cl::LEADING + cl::GAP, right - eq_w - cl::GAP);
+        let cur = display_line(vm.settings.music.show_lyrics, vm.synced_lyric_line, &vm.media.title);
+        let t = fx.lyric_t;
+        if t >= 0.999 || fx.lyric_prev.is_empty() {
+            put(comp, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+        } else {
+            let prev = LayerFx::new(cl::LYRIC_PREV_ALPHA * (1.0 - t), 1.0, (0.0, -cl::LYRIC_SLIDE * t), 0.0, (0.0, 0.0));
+            comp.with_layer(prev, |c| {
+                put(c, &fx.lyric_prev, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false)
+            });
+            let next = LayerFx::new(t, 1.0, (0.0, cl::LYRIC_SLIDE * (1.0 - t)), 0.0, (0.0, 0.0));
+            comp.with_layer(next, |c| {
+                put(c, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false)
+            });
+        }
+    }
+
+    /// Album art clipped to a squircle (geometric-mask layer + DrawBitmap).
+    unsafe fn draw_art(
+        comp: &NativeCompositor,
+        bmp: &ID2D1Bitmap,
+        r: (f32, f32, f32, f32),
+        radius: f32,
+        alpha: f32,
+    ) {
+        let ctx = &comp.d2d_ctx;
+        let dest = D2D_RECT_F { left: r.0, top: r.1, right: r.2, bottom: r.3 };
+        let mask = comp
+            .path_geometry(&squircle_path(r, [radius; 4], 0.0))
+            .ok()
+            .and_then(|g| g.cast::<ID2D1Geometry>().ok());
+        let Some(mask) = mask else {
+            ctx.DrawBitmap(bmp, Some(&dest), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            return;
+        };
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F { left: -1.0e6, top: -1.0e6, right: 1.0e6, bottom: 1.0e6 },
+            geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        ctx.PushLayer(&params, None::<&ID2D1Layer>);
+        ctx.DrawBitmap(bmp, Some(&dest), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+        ctx.PopLayer();
+        drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
+    }
+
+    // ------------------------------------------------------------------ HUD / popup
+
+    /// Draw `icon` popped to `scale` about its own center.
+    fn pop_icon(comp: &NativeCompositor, icon: Icon, c: (f32, f32), scale: f32, color: Rgba, alpha: f32) {
+        comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, c), |cc| {
+            icons::draw(cc, icon, c, icon_size::COMPACT, color, alpha)
+        });
+    }
+
+    fn draw_hud(
+        comp: &NativeCompositor,
+        pill: &PillRect,
+        vm: &CompactViewModel<'_>,
+        hud: &HudEventPayload,
+        alpha: f32,
+    ) {
+        let cy = cy_of(pill);
+        let left = pill.left + cl::INSET;
+        let right = pill.right() - cl::INSET;
+        let muted = hud.kind == "volume" && (hud.muted == Some(true));
+        let (icon, tint, fill) = match hud.kind.as_str() {
+            "volume" if muted || hud.value <= 0.001 => (Icon::VolumeMute, colors::RED, colors::TEXT_PRIMARY),
+            "volume" => (Icon::Volume, colors::TEXT_PRIMARY, colors::TEXT_PRIMARY),
+            "brightness" => (Icon::Brightness, colors::YELLOW, colors::YELLOW),
+            "caps_lock" if hud.active == Some(true) => (Icon::CapsLock, colors::GREEN, colors::GREEN),
+            "caps_lock" => (Icon::CapsLock, colors::TEXT_TERTIARY, colors::TEXT_TERTIARY),
+            _ => (Icon::Keyboard, colors::TEXT_PRIMARY, colors::TEXT_PRIMARY),
+        };
+        pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), vm.fx.hud_pop, tint, alpha);
+
+        let x = left + cl::LEADING + cl::GAP;
+        if hud.kind == "volume" || hud.kind == "brightness" {
+            let label = if muted { "Muted".to_string() } else { hud.label.clone().unwrap_or_default() };
+            let lw = comp.measure_text(&label, TextStyle::Compact, true).ceil().max(30.0) + 2.0;
+            put(comp, &label, TextStyle::Compact, (right - lw, right), cy, colors::TEXT_PRIMARY, alpha, Align::Trailing, true);
+            let (bl, br) = (x, (right - lw - cl::GAP).max(x + 20.0));
+            let h = cl::HUD_BAR_H;
+            comp.fill_squircle((bl, cy - h * 0.5, br, cy + h * 0.5), h * 0.5, colors::TRACK_BG.fade(alpha));
+            let frac = if muted { 0.0 } else { (vm.hud_level_anim / 100.0).clamp(0.0, 1.0) };
+            if frac > 0.01 {
+                let w = ((br - bl) * frac).max(h);
+                comp.fill_squircle((bl, cy - h * 0.5, bl + w, cy + h * 0.5), h * 0.5, fill.fade(alpha));
+            }
+        } else {
+            let label = hud.label.clone().unwrap_or_else(|| {
+                if hud.kind == "caps_lock" {
+                    if hud.active == Some(true) { "Caps Lock On" } else { "Caps Lock Off" }.to_string()
+                } else {
+                    String::new()
+                }
+            });
+            put(comp, &label, TextStyle::Compact, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+        }
+    }
+
+    fn draw_popup(comp: &NativeCompositor, pill: &PillRect, fx: &CompactFx, p: &PopupEventPayload, alpha: f32) {
+        let cy = cy_of(pill);
+        let left = pill.left + cl::INSET;
+        let right = pill.right() - cl::INSET;
+        let accent = match p.state.as_str() {
+            "low" | "limited" => colors::ORANGE,
+            "critical" | "disconnected" => colors::RED,
+            "charging" | "full" | "connected" => colors::GREEN,
+            _ => colors::BLUE,
+        };
+        let icon = match p.kind.as_str() {
+            "battery" => Icon::battery(p.level.unwrap_or(0), p.state == "charging"),
+            "wifi" if p.state == "disconnected" => Icon::WifiOff,
+            "wifi" => Icon::Wifi,
+            "bluetooth" => Icon::Bluetooth,
+            _ => Icon::Bell,
+        };
+        pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), fx.popup_pop, accent, alpha);
+        let x = left + cl::LEADING + cl::GAP;
+        let split = pill.left + pill.width * 0.58;
+        put(comp, &p.title, TextStyle::Compact, (x, split), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+        put(comp, &p.subtitle, TextStyle::Caption, (split + cl::GAP, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
+    }
+
+    // ------------------------------------------------------------------ round controls
+
+    /// Face of a [`control_button`].
+    pub enum Face<'a> {
+        Text(&'a str),
+        Icon(Icon),
+    }
+
+    fn lbutton_down() -> bool {
+        unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
+    }
+
+    /// Round (or capsule, by `r` size) control: FILL that springs to FILL_HOVER on hover, press scale
+    /// 0.90 on mouse-down, springing back. `primary` = solid accent with black face.
+    /// `key` must be unique per button (it names the hover/press springs in `motion`).
+    pub fn control_button(
+        comp: &NativeCompositor,
+        motion: &mut Motion,
+        key: &str,
+        r: HitRect,
+        face: Face<'_>,
+        hover: Option<(f32, f32)>,
+        alpha: f32,
+        primary: Option<Rgba>,
+    ) {
+        let hovered = hover.is_some_and(|(x, y)| r.contains(x, y));
+        let down = hovered && lbutton_down();
+        let h = motion.spring(&format!("{key}.h"), hovered as u8 as f32, MotionPreset::Content).clamp(0.0, 1.0);
+        let s = motion.spring(&format!("{key}.p"), if down { cl::PRESS_SCALE } else { 1.0 }, MotionPreset::Press);
+        let c = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+        let press_t = ((1.0 - s) / (1.0 - cl::PRESS_SCALE)).clamp(0.0, 1.0);
+        let (fill, ink) = match primary {
+            Some(a) => (a.fade(0.88 + 0.12 * h), colors::OBSIDIAN_SOLID),
+            None => {
+                let a = colors::FILL.a
+                    + (colors::FILL_HOVER.a - colors::FILL.a) * h
+                    + (colors::FILL_PRESSED.a - colors::FILL_HOVER.a) * press_t;
+                (colors::TEXT_PRIMARY.with_alpha(a), colors::TEXT_PRIMARY)
+            }
+        };
+        comp.with_layer(LayerFx::new(alpha, s, (0.0, 0.0), 0.0, c), |cc| {
+            cc.fill_squircle((r.left, r.top, r.right, r.bottom), (r.bottom - r.top) * 0.5, fill);
+            match face {
+                Face::Text(t) => cc.text(
+                    t,
+                    TextStyle::Caption,
+                    rect(r.left, r.top, r.right, r.bottom),
+                    ink,
+                    Align::Center,
+                ),
+                Face::Icon(i) => icons::draw(cc, i, c, icon_size::COMPACT, ink, 1.0),
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_precedence() {
+        assert_eq!(choose_state(true, true, true, true), CState::Hud);
+        assert_eq!(choose_state(false, true, true, true), CState::Popup);
+        assert_eq!(choose_state(false, false, true, true), CState::Music);
+        assert_eq!(choose_state(false, false, false, true), CState::Minimal);
+        assert_eq!(choose_state(false, false, false, false), CState::Idle);
+    }
+
+    #[test]
+    fn display_line_prefers_lyric_only_when_enabled() {
+        assert_eq!(display_line(true, Some("la"), "Title"), "la");
+        assert_eq!(display_line(true, None, "Title"), "Title");
+        assert_eq!(display_line(false, Some("la"), "Title"), "Title");
+    }
+
+    #[test]
+    fn eq_targets_are_bounded_and_vary() {
+        let mut seen = std::collections::HashSet::new();
+        for slot in 0..200 {
+            for bar in 0..4 {
+                let v = eq_target(slot, bar);
+                assert!((cl::EQ_MIN_LEVEL..=1.0).contains(&v), "{v}");
+                seen.insert((v * 1000.0) as i32);
+            }
+        }
+        assert!(seen.len() > 100, "targets should look random");
+        assert_eq!(eq_target(7, 2), eq_target(7, 2));
+    }
+
+    fn solid(b: u8, g: u8, r: u8) -> Vec<u8> {
+        (0..16).flat_map(|_| [b, g, r, 255]).collect()
+    }
+
+    #[test]
+    fn accent_boosts_saturation_and_clamps_brightness() {
+        // Dark muted red -> brighter, more saturated red.
+        let a = accent_from_4x4(&solid(20, 20, 90)).unwrap();
+        assert!(a.r >= cl::ACCENT_VAL_MIN - 1e-4 && a.r > a.g && a.r > a.b);
+        // Black art is lifted to the minimum brightness.
+        let k = accent_from_4x4(&solid(0, 0, 0)).unwrap();
+        assert!(k.r.max(k.g).max(k.b) >= cl::ACCENT_VAL_MIN - 1e-4);
+        // Fully transparent / short input has no accent.
+        assert!(accent_from_4x4(&vec![0u8; 64]).is_none());
+        assert!(accent_from_4x4(&[0u8; 10]).is_none());
+    }
+
+    #[test]
+    fn cross_dissolve_and_icon_pop_springs() {
+        let mut m = Motion::new();
+        let inp = |hud: bool| FxInput {
+            hud,
+            popup: false,
+            music: false,
+            minimal: false,
+            playing: false,
+            display: "",
+            t: 0.0,
+            art_accent: None,
+        };
+        let a = CompactFx::compute(&mut m, &inp(false));
+        assert_eq!((a.w_idle, a.w_hud), (1.0, 0.0));
+        assert!((a.hud_pop - cl::POP_FROM).abs() < 1e-4);
+        CompactFx::compute(&mut m, &inp(true));
+        assert!(m.is_animating());
+        let mut peak = 0.0f32;
+        let mut last = a;
+        for _ in 0..240 {
+            m.step(1.0 / 120.0);
+            last = CompactFx::compute(&mut m, &inp(true));
+            peak = peak.max(last.hud_pop);
+        }
+        assert!(peak > 1.01, "icon pop overshoots, peak={peak}");
+        assert!(last.w_hud > 0.99 && last.w_idle < 0.01);
+        assert!((last.hud_pop - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn equalizer_chases_targets_when_playing_and_settles_to_floor_when_paused() {
+        let mut m = Motion::new();
+        let inp = |playing: bool, t: f32| FxInput {
+            hud: false,
+            popup: false,
+            music: true,
+            minimal: false,
+            playing,
+            display: "x",
+            t,
+            art_accent: None,
+        };
+        CompactFx::compute(&mut m, &inp(true, 0.0));
+        for s in 1..60 {
+            m.step(1.0 / 60.0);
+            CompactFx::compute(&mut m, &inp(true, s as f32 / 60.0));
+        }
+        let live = CompactFx::compute(&mut m, &inp(true, 1.0));
+        assert!(live.eq.iter().any(|v| *v > 0.1));
+        for s in 0..180 {
+            m.step(1.0 / 60.0);
+            CompactFx::compute(&mut m, &inp(false, 1.0 + s as f32 / 60.0));
+        }
+        let paused = CompactFx::compute(&mut m, &inp(false, 5.0));
+        let h = crate::render::icons::equalizer_heights(paused.eq, cl::EQ_MAX_H);
+        assert!(h.iter().all(|v| (*v - 3.0).abs() < 1e-3), "{h:?}");
+    }
+
+    #[test]
+    fn lyric_change_restarts_slide() {
+        let mut m = Motion::new();
+        let inp = |d: &'static str| FxInput {
+            hud: false,
+            popup: false,
+            music: true,
+            minimal: false,
+            playing: true,
+            display: d,
+            t: 0.0,
+            art_accent: None,
+        };
+        CompactFx::compute(&mut m, &inp("one"));
+        let f = CompactFx::compute(&mut m, &inp("two"));
+        assert_eq!(f.lyric_prev, "one");
+        assert!(f.lyric_t < 0.01);
     }
 }

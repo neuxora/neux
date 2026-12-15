@@ -1074,21 +1074,55 @@ mod win_app {
             self.pages.peek_hits.clear();
             if compact_opacity > 0.02 && self.mode == 4 && self.ocr_toast.is_some() {
                 if let Some(t) = self.ocr_toast.as_mut() {
-                    let hits = unsafe {
-                        ocr_toast::draw(&self.compositor, &pill, t, self.hover_logical, compact_opacity)
-                    };
-                    t.hits = hits;
+                    t.hits = ocr_toast::draw(
+                        &self.compositor,
+                        &mut self.motion,
+                        &pill,
+                        t,
+                        self.hover_logical,
+                        compact_opacity,
+                    );
                 }
             } else if compact_opacity > 0.02 && self.mode == 4 && !self.pages.peeks.is_empty() {
                 if let Some(p) = self.pages.peeks.front() {
-                    self.pages.peek_hits = unsafe {
-                        peek::draw(&self.compositor, &pill, p, self.hover_logical, compact_opacity)
-                    };
+                    self.pages.peek_hits = peek::draw(
+                        &self.compositor,
+                        &mut self.motion,
+                        &pill,
+                        p,
+                        self.hover_logical,
+                        compact_opacity,
+                    );
                 }
             } else if compact_opacity > 0.02 {
-                let lyric = self.current_lyric_line();
+                let lyric_owned = self.current_lyric_line().map(str::to_owned);
+                let lyric = lyric_owned.as_deref();
                 let focus_label = self.pages.focus_label();
+                // ---- D2 ---- compact animation values (dissolve, icon pop, equalizer, lyric slide).
+                let music = self.media.has_session && !self.media.title.is_empty();
+                let compact_fx = crate::render::ui_compact::CompactFx::compute(
+                    &mut self.motion,
+                    &crate::render::ui_compact::FxInput {
+                        hud: self.active_hud.is_some(),
+                        popup: self.active_popup.is_some(),
+                        music,
+                        minimal: self.settings.general.minimal,
+                        playing: self.media.playing,
+                        display: crate::render::ui_compact::display_line(
+                            self.settings.music.show_lyrics,
+                            lyric,
+                            &self.media.title,
+                        ),
+                        t: anim_secs,
+                        art_accent: crate::render::ui_compact::album_accent(
+                            &self.compositor,
+                            self.media.art_hash.as_deref(),
+                            art_bytes.as_deref(),
+                        ),
+                    },
+                );
                 let vm = CompactViewModel {
+                    fx: &compact_fx,
                     ring_progress: self.pages.ring_progress(&self.settings),
                     focus_label: focus_label.as_deref(),
                     settings: &self.settings,
