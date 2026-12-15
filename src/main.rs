@@ -202,10 +202,10 @@ mod win_app {
         ctl_motion: std::cell::RefCell<Motion>,
         /// Where the left button went down (press scale on round controls).
         press_logical: Option<(f32, f32)>,
-        /// Album-art dominant color cache: (art hash, color).
-        art_accent: Option<(String, Option<crate::render::tokens::Rgba>)>,
         /// Current synced lyric line (restarts the slide-up when it changes).
         lyric_key: String,
+        /// (track title, anim time it started) so the title marquee restarts per track.
+        marquee_key: (String, f32),
         // ---- D5 ----
         /// Pointer is currently resting over the page indicator row.
         indicator_hot: bool,
@@ -1335,19 +1335,13 @@ mod win_app {
             let album_bmp = self
                 .compositor
                 .resolve_album_art(self.media.art_hash.as_deref(), art_bytes.as_deref());
-            // ---- D3 ---- album accent: sampled once per art hash (fallback pink).
-            if let (Some(h), Some(b)) = (self.media.art_hash.as_deref(), art_bytes.as_deref()) {
-                if self.art_accent.as_ref().map(|(k, _)| k.as_str()) != Some(h) {
-                    self.art_accent = Some((h.to_string(), crate::render::ui_expanded::dominant_from_bytes(b)));
-                }
-            } else if self.media.art_hash.is_none() {
-                self.art_accent = None;
-            }
-            let music_accent = self
-                .art_accent
-                .as_ref()
-                .and_then(|(_, c)| *c)
-                .unwrap_or(crate::render::tokens::colors::PINK);
+            // Album accent: one sampler, cached per art hash (fallback pink).
+            let art_accent = crate::render::ui_compact::album_accent(
+                &self.compositor,
+                self.media.art_hash.as_deref(),
+                art_bytes.as_deref(),
+            );
+            let music_accent = art_accent.unwrap_or(crate::render::tokens::colors::PINK);
 
             let expand_t = self.springs.expand_t();
             let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0);
@@ -1462,11 +1456,7 @@ mod win_app {
                         playing: self.media.playing,
                         display: fx_display,
                         t: anim_secs,
-                        art_accent: crate::render::ui_compact::album_accent(
-                            &self.compositor,
-                            self.media.art_hash.as_deref(),
-                            art_bytes.as_deref(),
-                        ),
+                        art_accent,
                     },
                 );
                 let idle_progress = if self.pages.focus.timer.running {
@@ -1580,6 +1570,11 @@ mod win_app {
                 let playing = self.media.has_session && self.media.playing;
                 let play_morph =
                     self.motion.spring("play", playing as u8 as f32, MotionPreset::Press);
+                // Title marquee restarts (pause at start) whenever the track changes.
+                if self.media.title != self.marquee_key.0 {
+                    self.marquee_key = (self.media.title.clone(), anim_secs);
+                }
+                let marquee_secs = anim_secs - self.marquee_key.1;
                 // ---- D3 ---- lyric line change restarts the slide-up / crossfade.
                 let lyric_now = self.current_lyric_line().unwrap_or("").to_string();
                 let lyric_t = {
@@ -1605,6 +1600,7 @@ mod win_app {
                     accent: music_accent,
                     lyric_t,
                     time_secs: anim_secs,
+                    marquee_secs,
                     outgoing,
                     dot_stretch: &dot_stretch,
                     indicator_hover,
@@ -2290,8 +2286,8 @@ mod win_app {
                 // ---- D3 ----
                 ctl_motion: std::cell::RefCell::new(Motion::new()),
                 press_logical: None,
-                art_accent: None,
                 lyric_key: String::new(),
+                marquee_key: (String::new(), 0.0),
                 indicator_hot: false,
                 dock_open: false,
                 last_lyric_width: crate::render::tokens::LYRIC_W_MIN,

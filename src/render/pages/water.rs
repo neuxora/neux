@@ -3,35 +3,15 @@
 
 use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
-use crate::render::pages::common::draw_arc_ring;
+use crate::render::pages::common::{draw_arc_ring, round_button, Glyph, Ui};
 use crate::render::pages::PageAction;
-use crate::render::tokens::{colors, d4_layout as dl, header_layout as hl, icon_size, Rgba, TextStyle};
+use crate::render::tokens::{colors, d4_layout as dl, header_layout as hl, icon_size, TextStyle};
 use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::water::{bottle_ml, goal_ml};
 
 /// `1.25 L`
 pub fn fmt_litres(ml: u32) -> String {
     format!("{:.2} L", ml as f32 / 1000.0)
-}
-
-/// Round icon control (`d` px, FILL / FILL_HOVER; `accent` = filled primary). Returns its hit rect.
-pub(crate) fn round_button(
-    comp: &NativeCompositor,
-    c: (f32, f32),
-    d: f32,
-    icon: Icon,
-    hovered: bool,
-    accent: Option<Rgba>,
-    alpha: f32,
-) -> HitRect {
-    let r = d * 0.5;
-    let (fill, fg) = match accent {
-        Some(a) => (if hovered { a } else { a.fade(0.88) }, colors::ISLAND_BG),
-        None => (if hovered { colors::FILL_HOVER } else { colors::FILL }, colors::TEXT_PRIMARY),
-    };
-    comp.fill_squircle((c.0 - r, c.1 - r, c.0 + r, c.1 + r), r, fill.fade(alpha));
-    icons::draw(comp, icon, c, icon_size::BUTTON, fg, alpha);
-    HitRect::new(c.0 - r, c.1 - r, c.0 + r, c.1 + r)
 }
 
 /// Subtitle under the litres value.
@@ -61,7 +41,7 @@ pub unsafe fn draw(
     let frac = log.fraction(w);
     let goal = goal_ml(w);
     let top = content_top + 2.0;
-    let hov = |r: HitRect| vm.hover_logical.is_some_and(|(x, y)| r.contains(x, y));
+    let ui = Ui::from_vm(vm);
 
     // Row 1: ring with drop, litres / goal / activity window, big percentage.
     let (cx, cy, ring_r) = (left + 22.0, top + 22.0, 21.0);
@@ -125,9 +105,9 @@ pub unsafe fn draw(
         (c3 - step, Icon::Add, PageAction::WaterRefill, None),
         (c3, Icon::Bell, PageAction::WaterSnooze, None),
     ];
-    for (x, icon, action, accent) in spec {
-        let probe = HitRect::new(x - ctrl_d * 0.5, cy - ctrl_d * 0.5, x + ctrl_d * 0.5, cy + ctrl_d * 0.5);
-        let r = round_button(comp, (x, cy), ctrl_d, icon, hov(probe), accent, alpha);
+    for (i, (x, icon, action, accent)) in spec.into_iter().enumerate() {
+        let r = HitRect::new(x - ctrl_d * 0.5, cy - ctrl_d * 0.5, x + ctrl_d * 0.5, cy + ctrl_d * 0.5);
+        round_button(comp, &ui, &format!("water.btn{i}"), r, Glyph::Icon(icon), accent, alpha);
         hits.page_actions.push((action, r));
     }
 }

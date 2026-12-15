@@ -288,14 +288,6 @@ pub mod todo_layout {
     pub const WEEK_TEXT_MAX_CHARS: usize = 24;
 }
 
-/// Water page.
-pub mod water_layout {
-    pub const BAR_W: f32 = 54.0;
-    pub const BAR_H: f32 = 132.0;
-    pub const BTN_W: f32 = 92.0;
-    pub const BTN_H: f32 = 30.0;
-}
-
 /// Reminder peek buttons.
 pub mod peek_layout {
     pub const BTN_H: f32 = 24.0;
@@ -576,14 +568,6 @@ pub mod typography {
 
 /// Today page (notifications | This Week), logical px.
 pub mod today_layout {
-    pub const TOP_PAD: f32 = 2.0;
-    pub const COL_GAP: f32 = 12.0;
-    pub const HEADER_H: f32 = 20.0;
-    pub const CLEAR_W: f32 = 46.0;
-    pub const ROW_H: f32 = 30.0;
-    pub const ROW_GAP: f32 = 4.0;
-    pub const ROW_RADIUS: f32 = 10.0;
-    pub const TEXT_MAX_CHARS: usize = 30;
     pub const AGENDA_MAX_LINES: usize = 12;
 }
 
@@ -646,7 +630,6 @@ pub mod settings_layout {
     pub const FONT_TITLE: f32 = 22.0;
 
     pub const BG: Rgba = Rgba::hex(0x1C1C1E, 1.0);
-    pub const TITLEBAR_BG: Rgba = Rgba::hex(0x232326, 1.0);
     pub const SIDEBAR_BG: Rgba = Rgba::hex(0x18181A, 1.0);
     pub const SIDEBAR_SEL: Rgba = Rgba::hex(0xFFFFFF, 0.10);
     pub const HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.06);
@@ -658,7 +641,6 @@ pub mod settings_layout {
     pub const ACCENT_TEXT: Rgba = Rgba::hex(0xFFFFFF, 1.0);
     pub const CONTROL_BG: Rgba = Rgba::hex(0xFFFFFF, 0.09);
     pub const CONTROL_BG_HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.14);
-    pub const CONTROL_STROKE: Rgba = Rgba::hex(0xFFFFFF, 0.12);
     pub const TOGGLE_OFF: Rgba = Rgba::hex(0x48484A, 1.0);
     pub const KNOB: Rgba = Rgba::hex(0xFFFFFF, 1.0);
     pub const POPUP_BG: Rgba = Rgba::hex(0x2C2C2E, 1.0);

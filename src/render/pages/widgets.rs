@@ -439,7 +439,7 @@ pub fn draw(
     comp: &crate::render::compositor::NativeCompositor,
     pill: &crate::render::compositor::PillRect,
     view: &WidgetsView,
-    hover: Option<(f32, f32)>,
+    ui: &crate::render::pages::common::Ui<'_>,
     alpha: f32,
     content_top: f32,
     content_bottom: f32,
@@ -460,12 +460,12 @@ pub fn draw(
         let x = left + i as f32 * (w + gap);
         let r = HitRect::new(x, top, x + w, bottom);
         hits.slots[i] = r;
-        let hot = hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
+        let h = ui.hover_t(&format!("widgets.slot{i}"), r).clamp(0.0, 1.0);
 
         // 1px-bordered dark card (r=16, fill ~4% white / ~7% hover, border ~10% white / ~18% hover).
         let sq = (r.left, r.top, r.right, r.bottom);
-        let fill = if hot { Rgba::hex(0xFFFFFF, 0.07) } else { Rgba::hex(0xFFFFFF, 0.04) };
-        let border = if hot { Rgba::hex(0xFFFFFF, 0.18) } else { Rgba::hex(0xFFFFFF, 0.10) };
+        let fill = Rgba::hex(0xFFFFFF, 0.04 + 0.03 * h);
+        let border = Rgba::hex(0xFFFFFF, 0.10 + 0.08 * h);
         comp.fill_squircle(sq, wl::CARD_RADIUS, fill.fade(alpha));
         if let Some(g) = content.glow {
             comp.fill_squircle(sq, wl::CARD_RADIUS, g.fade(alpha));
@@ -522,13 +522,13 @@ pub fn draw(
                 );
                 y += 14.0;
             }
-            if hot {
-                icons::draw(comp, icons::Icon::ChevronRight, (inner_r - 5.0, r.bottom - 12.0), icon_size::INLINE - 1.0, colors::TEXT_TERTIARY, alpha);
+            if h > 0.01 {
+                icons::draw(comp, icons::Icon::ChevronRight, (inner_r - 5.0, r.bottom - 12.0), icon_size::INLINE - 1.0, colors::TEXT_TERTIARY, alpha * h);
                 comp.text(
                     "Tap to change",
                     TextStyle::Caption,
                     rect(inner_l, r.bottom - 19.0, inner_r - 14.0, r.bottom - 5.0),
-                    colors::TEXT_TERTIARY.fade(alpha),
+                    colors::TEXT_TERTIARY.fade(alpha * h),
                     Align::Leading,
                 );
             }

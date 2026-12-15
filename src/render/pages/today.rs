@@ -58,18 +58,20 @@ pub fn notif_lines(item: &NotificationItem) -> (String, String) {
 pub(crate) fn list_row_bg(
     comp: &crate::render::compositor::NativeCompositor,
     r: HitRect,
-    hovered: bool,
+    hover_t: f32,
     separator: bool,
     alpha: f32,
 ) {
     use crate::render::tokens::{colors, d4_layout as dl};
-    if hovered {
-        comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ROW_RADIUS, colors::FILL.fade(alpha));
-    } else if separator {
+    let h = hover_t.clamp(0.0, 1.0);
+    if h > 0.01 {
+        comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ROW_RADIUS, colors::FILL.fade(alpha * h));
+    }
+    if separator && h < 0.99 {
         comp.fill_squircle(
             (r.left + dl::ROW_RADIUS, r.bottom - 1.0, r.right - dl::ROW_RADIUS, r.bottom),
             0.0,
-            colors::SEPARATOR.fade(alpha),
+            colors::SEPARATOR.fade(alpha * (1.0 - h)),
         );
     }
 }
@@ -149,7 +151,7 @@ pub fn draw(
     comp: &crate::render::compositor::NativeCompositor,
     pill: &crate::render::compositor::PillRect,
     view: &TodayView,
-    hover: Option<(f32, f32)>,
+    ui: &crate::render::pages::common::Ui<'_>,
     alpha: f32,
     content_top: f32,
     content_bottom: f32,
@@ -169,7 +171,6 @@ pub fn draw(
     let div_x = left + total_w * 0.48;
     let l_right = div_x - 10.0;
     let r_left = div_x + 12.0;
-    let hot = |r: HitRect| hover.is_some_and(|(x, y)| r.contains(x, y));
 
     // Faint 1px vertical hairline divider.
     comp.fill_squircle(
@@ -222,7 +223,7 @@ pub fn draw(
         );
         let c = HitRect::new(l_right - 52.0, y0 - 2.0, l_right, y0 + 18.0);
         hits.clear = c;
-        let fill = if hot(c) { colors::FILL_HOVER } else { colors::FILL };
+        let fill = crate::render::pages::common::mix(colors::FILL, colors::FILL_HOVER, ui.hover_t("today.clear", c));
         comp.fill_squircle((c.left, c.top, c.right, c.bottom), 9.0, fill.fade(alpha));
         comp.text(
             "Clear",
@@ -239,7 +240,7 @@ pub fn draw(
         for (i, n) in view.notifications.iter().take(shown).enumerate() {
             let y = body_top + i as f32 * row_h;
             let r = HitRect::new(left, y, l_right, y + row_h);
-            list_row_bg(comp, r, hot(r), i + 1 < shown, alpha);
+            list_row_bg(comp, r, ui.hover_t(&format!("today.row{i}"), r), i + 1 < shown, alpha);
             let cy = (r.top + r.bottom) * 0.5;
             let tile = (r.left + 6.0, cy - 9.0, r.left + 24.0, cy + 9.0);
             comp.fill_squircle(tile, 6.0, app_accent(&n.app_name).fade(0.9 * alpha));

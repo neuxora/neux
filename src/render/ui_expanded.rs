@@ -118,6 +118,8 @@ pub struct ExpandedViewModel<'a> {
     pub lyric_t: f32,
     /// Seconds since start (marquee / equalizer phase).
     pub time_secs: f32,
+    /// Seconds since the current track's title appeared (marquee phase restarts per track).
+    pub marquee_secs: f32,
     // ---- D6 ----
     /// Live battery status for the top status bar ring.
     pub battery: &'a crate::platform::system_hud::BatteryStatus,
@@ -656,11 +658,11 @@ fn draw_page_body(
             pages::water::draw(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if let (true, Some(v)) = (active_id == "today", views.0.as_ref()) {
             hits.today = crate::render::pages::today::draw(
-                comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
+                comp, pill, v, &pages::common::Ui::from_vm(vm), alpha, content_top, content_bottom,
             );
         } else if let (true, Some(v)) = (active_id == "widgets", views.1.as_ref()) {
             hits.widgets = crate::render::pages::widgets::draw(
-                comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
+                comp, pill, v, &pages::common::Ui::from_vm(vm), alpha, content_top, content_bottom,
             );
         } else if let (true, Some(v)) = (active_id == "prayer", views.2.as_ref()) {
             crate::render::pages::prayer::draw(comp, pill, v, alpha, content_top, content_bottom);
@@ -770,7 +772,7 @@ unsafe fn draw_music_page(
     let tw = comp.measure_text(title, TextStyle::Title, false);
     if tw > col_r - text_l + 0.5 && !reduced {
         hits.keep_animating = true;
-        let off = marquee_offset(vm.time_secs, tw, col_r - text_l);
+        let off = marquee_offset(vm.marquee_secs, tw, col_r - text_l);
         comp.d2d_ctx.PushAxisAlignedClip(
             &rect(title_r.left, title_r.top, title_r.right, title_r.bottom),
             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -1320,81 +1322,6 @@ unsafe fn draw_shelf_page(
     }
 }
 
-/// Album accent from the average RGB (0..1) of a 4x4 downsample (design-spec §3): saturation is
-/// boosted, brightness clamped to 0.70..1.0 so it stays readable on black. Near-gray art stays gray.
-pub fn accent_from_avg(r: f32, g: f32, b: f32) -> crate::render::tokens::Rgba {
-    let max = r.max(g).max(b);
-    let d = max - r.min(g).min(b);
-    let h = if d < 1e-4 {
-        0.0
-    } else if max == r {
-        ((g - b) / d).rem_euclid(6.0)
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    let s0 = if max > 1e-4 { d / max } else { 0.0 };
-    let s = if s0 < 0.12 { s0 } else { (s0 * 1.4).clamp(0.55, 1.0) };
-    let v = max.clamp(0.70, 1.0);
-    let c = v * s;
-    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
-    let m = v - c;
-    let (r1, g1, b1) = match h.floor() as i32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    crate::render::tokens::Rgba::new(r1 + m, g1 + m, b1 + m, 1.0)
-}
-
-/// Dominant color of encoded album art (PNG/JPEG bytes): WIC downsample to 4x4, average, boost.
-#[cfg(windows)]
-pub fn dominant_from_bytes(bytes: &[u8]) -> Option<crate::render::tokens::Rgba> {
-    use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
-        WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-        WICDecodeMetadataCacheOnDemand,
-    };
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-
-    unsafe {
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = wic.CreateStream().ok()?;
-        stream.InitializeFromMemory(bytes).ok()?;
-        let decoder = wic
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let scaler = wic.CreateBitmapScaler().ok()?;
-        scaler.Initialize(&frame, 4, 4, WICBitmapInterpolationModeFant).ok()?;
-        let conv = wic.CreateFormatConverter().ok()?;
-        conv.Initialize(
-            &scaler,
-            &GUID_WICPixelFormat32bppBGRA,
-            WICBitmapDitherTypeNone,
-            None,
-            0.0,
-            WICBitmapPaletteTypeCustom,
-        )
-        .ok()?;
-        let mut px = [0u8; 64];
-        conv.CopyPixels(std::ptr::null(), 16, &mut px).ok()?;
-        let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
-        for p in px.chunks_exact(4) {
-            b += p[0] as f32;
-            g += p[1] as f32;
-            r += p[2] as f32;
-        }
-        let n = 16.0 * 255.0;
-        Some(accent_from_avg(r / n, g / n, b / n))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1425,19 +1352,6 @@ mod tests {
     fn time_labels() {
         assert_eq!(fmt_time(65_000), "1:05");
         assert_eq!(fmt_time(3_725_000), "1:02:05");
-    }
-
-    #[test]
-    fn album_accent_boosts_and_clamps() {
-        // Muted red keeps its hue, gains saturation and brightness.
-        let c = accent_from_avg(0.5, 0.2, 0.2);
-        assert!(c.r >= 0.7 && c.g < c.r && (c.g - c.b).abs() < 1e-4);
-        // Very dark blue is lifted to the minimum brightness.
-        let d = accent_from_avg(0.0, 0.0, 0.1);
-        assert!(d.b >= 0.7 && d.r < 0.01);
-        // Near-gray art stays neutral instead of picking a random hue.
-        let g = accent_from_avg(0.50, 0.51, 0.50);
-        assert!((g.r - g.g).abs() < 0.12 && (g.r - g.b).abs() < 0.12);
     }
 
     #[test]
