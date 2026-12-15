@@ -6,7 +6,8 @@ use crate::services::store::SettingsState;
 
 pub const BASE_LOGICAL_WIDTH: f64 = 740.0;
 pub const BASE_LOGICAL_HEIGHT: f64 = 320.0;
-pub const FLOATING_TOP_OFFSET_LOGICAL: f64 = 10.0;
+/// The window sits at the screen top; the floating pill is inset by `tokens::FLOATING_TOP_OFFSET` inside the canvas.
+pub const FLOATING_TOP_OFFSET_LOGICAL: f64 = 0.0;
 pub const FOLLOW_CURSOR_HYSTERESIS_MS: u64 = 250;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -62,7 +63,7 @@ pub fn resolve_notch_scale(size_setting: &str, logical_width: f64) -> f64 {
     compute_auto_scale(logical_width)
 }
 
-/// Classic = 0.0 logical px; Floating = 10.0 logical px below top of `rcMonitor`.
+/// Classic = 0.0 logical px; Floating = also 0.0 (the pill is inset inside the canvas).
 pub fn top_offset_logical(notch_style: &str) -> f64 {
     if notch_style.eq_ignore_ascii_case("floating") {
         FLOATING_TOP_OFFSET_LOGICAL
@@ -514,7 +515,7 @@ mod tests {
     #[test]
     fn classic_vs_floating_top_offset() {
         assert_eq!(top_offset_logical("classic"), 0.0);
-        assert_eq!(top_offset_logical("floating"), 10.0);
+        assert_eq!(top_offset_logical("floating"), 0.0);
 
         let mon = sample_monitor(2560, 144); // 1.5x DPI -> logical width 1706.67 -> auto 1.0
         let mut settings = SettingsState::default();

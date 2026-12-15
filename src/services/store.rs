@@ -132,7 +132,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             notch_style: "classic".to_string(),
-            glass: true,
+            glass: false,
             glass_tint: 85,
             open_click: false,
             page_icons: true,

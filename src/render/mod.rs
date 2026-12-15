@@ -1,4 +1,6 @@
 pub mod compositor;
+pub mod icons;
+pub mod motion;
 pub mod pages;
 pub mod quick;
 pub mod spring;
