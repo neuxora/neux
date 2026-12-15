@@ -764,10 +764,12 @@ mod win_impl {
         /// Notification app-logo GPU bitmaps keyed by `app_name` (capped at 32).
         notif_bitmaps: RefCell<std::collections::HashMap<String, Option<ID2D1Bitmap>>>,
         last_rgn: Option<(i32, i32, i32, i32)>,
-        /// Shared scratch brush for `text` (color set per call).
+        /// Shared scratch solid-color brush (color set per draw call).
         text_brush: ID2D1SolidColorBrush,
         /// Round caps/joins stroke style (icons, indicators).
         pub round_stroke: ID2D1StrokeStyle,
+        /// Round-capped dashed stroke style (Shelf dropzone).
+        dashed_stroke: ID2D1StrokeStyle,
         /// True when "Segoe Fluent Icons" is installed (else "Segoe MDL2 Assets").
         pub icon_fluent: bool,
         icon_formats: RefCell<std::collections::HashMap<u32, IDWriteTextFormat>>,
@@ -969,6 +971,19 @@ mod win_impl {
                         None,
                     )
                     .map_err(|e| format!("CreateStrokeStyle failed: {e}"))?;
+                let dashed_stroke = d2d_factory
+                    .CreateStrokeStyle(
+                        &D2D1_STROKE_STYLE_PROPERTIES1 {
+                            startCap: D2D1_CAP_STYLE_ROUND,
+                            endCap: D2D1_CAP_STYLE_ROUND,
+                            dashCap: D2D1_CAP_STYLE_ROUND,
+                            lineJoin: D2D1_LINE_JOIN_ROUND,
+                            dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                            ..Default::default()
+                        },
+                        Some(&[4.5f32, 3.5f32]),
+                    )
+                    .map_err(|e| format!("CreateStrokeStyle(dashed) failed: {e}"))?;
                 let icon_fluent = system_family_exists(&dwrite_factory, crate::render::icons::FONT_FLUENT);
 
                 Ok(Self {
@@ -996,6 +1011,7 @@ mod win_impl {
                     last_rgn: None,
                     text_brush,
                     round_stroke: round_stroke.cast::<ID2D1StrokeStyle>().map_err(|e| format!("cast stroke: {e}"))?,
+                    dashed_stroke: dashed_stroke.cast::<ID2D1StrokeStyle>().map_err(|e| format!("cast dashed stroke: {e}"))?,
                     icon_fluent,
                     icon_formats: RefCell::new(std::collections::HashMap::new()),
                     reduced_motion: Cell::new(false),
@@ -1233,12 +1249,31 @@ mod win_impl {
             }
         }
 
+        /// Borrow the shared scratch solid-color brush without changing its current color.
+        /// Callers that draw multiple ops with different colors (e.g. vector icons) can call
+        /// `SetColor` on the returned brush per op. Do not hold alongside another call that
+        /// mutates the shared brush.
+        pub fn solid_brush_ref(&self) -> &ID2D1SolidColorBrush {
+            &self.text_brush
+        }
+
+        /// Set `color` on the shared scratch solid-color brush and return a borrow of it.
+        /// Avoids per-frame `CreateSolidColorBrush` GPU allocations; callers must finish
+        /// using the brush before any subsequent draw call that mutates the shared brush.
+        pub fn solid_brush(&self, color: D2D1_COLOR_F) -> &ID2D1SolidColorBrush {
+            unsafe {
+                self.text_brush.SetColor(&color);
+            }
+            &self.text_brush
+        }
+
+        /// Reuse the shared scratch solid-color brush with `color` set (zero GPU allocation).
+        /// Callers must not hold two simultaneous brushes of different colors from this helper.
         pub fn create_brush(&self, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush, String> {
             unsafe {
-                self.d2d_ctx
-                    .CreateSolidColorBrush(&color, None)
-                    .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))
+                self.text_brush.SetColor(&color);
             }
+            Ok(self.text_brush.clone())
         }
 
         /// Closed Direct2D geometry from plain-data path segments.
@@ -1779,7 +1814,11 @@ mod win_impl {
                 crate::render::icons::FONT_MDL2
             };
             let f = make_system_format(&self._dwrite_factory, family, size, 400, DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
-            self.icon_formats.borrow_mut().insert(key, f.clone());
+            let mut map = self.icon_formats.borrow_mut();
+            if map.len() >= 32 {
+                map.clear();
+            }
+            map.insert(key, f.clone());
             Some(f)
         }
 
@@ -1891,23 +1930,13 @@ mod win_impl {
             let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) else {
                 return;
             };
-            let props = D2D1_STROKE_STYLE_PROPERTIES1 {
-                startCap: D2D1_CAP_STYLE_ROUND,
-                endCap: D2D1_CAP_STYLE_ROUND,
-                dashCap: D2D1_CAP_STYLE_ROUND,
-                lineJoin: D2D1_LINE_JOIN_ROUND,
-                dashStyle: D2D1_DASH_STYLE_CUSTOM,
-                ..Default::default()
-            };
-            let dashes = [4.5f32, 3.5f32];
             unsafe {
-                let style = self.d2d_factory.CreateStrokeStyle(&props, Some(&dashes)).ok();
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.DrawGeometry(
                     &g,
                     &self.text_brush,
                     width,
-                    style.as_ref().map(|s| s as &ID2D1StrokeStyle).unwrap_or(&self.round_stroke),
+                    &self.dashed_stroke,
                 );
             }
         }
