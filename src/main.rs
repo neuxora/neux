@@ -217,6 +217,8 @@ mod win_app {
         agenda: Arc<AgendaStore>,
         weather: Arc<WeatherStore>,
         prayer_rt: PrayerRuntime,
+        /// F5: current day-tint (alpha = mix fraction), refreshed on the 1 s tick.
+        day_tint_col: crate::render::tokens::Rgba,
         /// Quick tools: Ask Xarr panel, Smart OCR toast, OCR capture in flight.
         ask: Option<AskUi>,
         ocr_toast: Option<OcrToast>,
@@ -694,6 +696,18 @@ mod win_app {
             let now = Local::now().naive_local();
             for r in self.prayer_rt.tick(&self.settings.prayer, now) {
                 self.fire_prayer_reminder(r);
+            }
+            {
+                use chrono::Timelike;
+                let m = |t: chrono::NaiveDateTime| (t.hour() * 60 + t.minute()) as i32;
+                let d = &self.prayer_rt.day;
+                let anchors = if self.settings.prayer.enabled {
+                    [m(d.times[0]), m(d.sunrise), m(d.times[1]), m(d.times[3]), m(d.times[4])]
+                } else {
+                    crate::services::day_tint::FALLBACK
+                };
+                let mins = (now.hour() * 60 + now.minute()) as f32 + now.second() as f32 / 60.0;
+                self.day_tint_col = crate::services::day_tint::day_tint(mins, anchors);
             }
             self.agenda
                 .refresh_if_due(&self.tokio_rt, &self.bus, &self.settings.todo.calendar_ics_url);
@@ -1553,8 +1567,13 @@ mod win_app {
             let anim_secs = self.start_time.elapsed().as_secs_f32();
 
             self.compositor.begin_frame();
+            let day_tint = if self.settings.appearance.day_tint {
+                self.day_tint_col
+            } else {
+                crate::render::tokens::Rgba::new(0.0, 0.0, 0.0, 0.0)
+            };
             self.compositor
-                .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint);
+                .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint, day_tint);
 
             // D6/D9 ambient album-art bottom gradient glow (unified lyrics toggle in expanded & compact).
             let lyrics_active = self.music_lyrics_active();
@@ -1608,7 +1627,8 @@ mod win_app {
                 } else {
                     colors::TEXT_PRIMARY.with_alpha(0.14)
                 };
-                self.compositor.draw_pill_rim_glow(&pill, rim_col);
+                self.compositor
+                    .draw_pill_rim_glow(&pill, crate::services::day_tint::apply(rim_col, day_tint));
             }
 
             self.pages.peek_hits.clear();
@@ -2571,6 +2591,7 @@ mod win_app {
                 agenda: Arc::new(AgendaStore::new()),
                 weather: Arc::new(WeatherStore::new()),
                 prayer_rt: PrayerRuntime::new(&settings.prayer, Local::now().naive_local()),
+                day_tint_col: crate::render::tokens::Rgba::new(0.0, 0.0, 0.0, 0.0),
                 ask: None,
                 ocr_toast: None,
                 activities: Default::default(),

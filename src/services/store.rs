@@ -141,6 +141,8 @@ pub struct AppearanceSettings {
     pub context_rim_glow: bool,
     /// Mascot reacts with moods (sleepy, focus, happy, thirsty, music).
     pub mascot_moods: bool,
+    /// F5: faint prayer-day colour wash on the rim and glass tint.
+    pub day_tint: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -160,6 +162,7 @@ impl Default for AppearanceSettings {
             idle_progress_strip: true,
             context_rim_glow: true,
             mascot_moods: true,
+            day_tint: true,
         }
     }
 }
