@@ -1,3 +1,4 @@
+pub mod activities;
 pub mod agenda;
 pub mod ask;
 pub mod currency;

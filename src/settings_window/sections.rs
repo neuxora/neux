@@ -245,6 +245,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Minimal idle strip", "/general/minimal"),
             toggle("Compact System Pulse", "/general/compactSysPulse"),
             toggle("Xarr mascot", "/general/mascot"),
+            toggle("Live Activities", "/general/liveActivities"),
             toggle("Date & time", "/general/showClock"),
             row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
             toggle("Reminder sounds", "/general/sound"),
