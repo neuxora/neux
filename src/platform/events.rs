@@ -84,6 +84,20 @@ pub enum TrayCommand {
     Exit,
 }
 
+/// Live preview triggers emitted from Settings to demonstrate Neux features on the overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewKind {
+    VolumeHud,
+    BluetoothCard,
+    ChargingCard,
+    DownloadActivity,
+    Notification,
+    FocusSummary,
+    ColorPicker,
+    QuickMirror,
+    CaffeineToggle,
+}
+
 /// Typed application events pushed from background threads to the Win32 render/message loop.
 #[derive(Debug, Clone)]
 pub enum AppEvent {
@@ -123,6 +137,8 @@ pub enum AppEvent {
     ForegroundChanged(crate::platform::foreground::AppCategory),
     /// G3: download activity from the Downloads folder watcher.
     Activity(crate::services::activities::ActivityMsg),
+    /// Settings window preview button pressed: show a live preview on the overlay.
+    Preview(PreviewKind),
     RequestExit,
 }
 

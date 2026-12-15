@@ -6,6 +6,7 @@
 use serde_json::{Map, Value};
 
 use super::controls::{popup_option_at, popup_rect, seg_index_at, Rect};
+use crate::platform::events::PreviewKind;
 use crate::render::icons::Icon;
 use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::Rgba;
@@ -113,9 +114,66 @@ impl Section {
 
 pub type Opts = &'static [(&'static str, &'static str)];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     CheckUpdates,
+    Preview(PreviewKind),
+}
+
+/// Interactive compact-state preview modes inside the Appearance Live Liquid Glass Preview Card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PreviewMode {
+    #[default]
+    Idle,
+    Music,
+    Hud,
+    Popup,
+    Activity,
+}
+
+pub const PREVIEW_MODES: [PreviewMode; 5] = [
+    PreviewMode::Idle,
+    PreviewMode::Music,
+    PreviewMode::Hud,
+    PreviewMode::Popup,
+    PreviewMode::Activity,
+];
+
+impl PreviewMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            PreviewMode::Idle => "Idle",
+            PreviewMode::Music => "Music",
+            PreviewMode::Hud => "HUD",
+            PreviewMode::Popup => "Popup",
+            PreviewMode::Activity => "Activity",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            PreviewMode::Idle => 0,
+            PreviewMode::Music => 1,
+            PreviewMode::Hud => 2,
+            PreviewMode::Popup => 3,
+            PreviewMode::Activity => 4,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Option<Self> {
+        PREVIEW_MODES.get(idx).copied()
+    }
+
+    /// Target `(width, height)` in logical px for the live preview island shell.
+    pub fn shell_size(self) -> (f32, f32) {
+        match self {
+            PreviewMode::Idle => (168.0, 28.0),
+            PreviewMode::Music => (216.0, 30.0),
+            PreviewMode::Hud => (208.0, 30.0),
+            PreviewMode::Popup => (232.0, 38.0),
+            PreviewMode::Activity => (224.0, 30.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,6 +242,14 @@ const fn group_slider(
     suffix: &'static str,
 ) -> Row {
     group_row(group, label, Ctl::Slider { path, min, max, step, suffix })
+}
+
+const fn preview_row(label: &'static str, kind: PreviewKind) -> Row {
+    row(label, Ctl::Button("Preview", Action::Preview(kind)))
+}
+
+const fn group_preview_row(group: &'static str, label: &'static str, kind: PreviewKind) -> Row {
+    group_row(group, label, Ctl::Button("Preview", Action::Preview(kind)))
 }
 
 pub const SIZE_OPTS: Opts = &[
@@ -299,6 +365,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Island gestures", "/general/gestures"),
             toggle("Context awareness", "/general/contextAware"),
             toggle("Hide in full screen", "/general/hideFullscreen"),
+            group_preview_row("LIVE PREVIEW", "Preview Download Activity", PreviewKind::DownloadActivity),
         ],
         Section::Pages => vec![
             row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
@@ -336,6 +403,9 @@ pub fn rows(section: Section) -> Vec<Row> {
             group_toggle("STATUS POPUPS", "Battery popup", "/hud/popupBattery"),
             toggle("Wi-Fi popup", "/hud/popupWifi"),
             toggle("Bluetooth popup", "/hud/popupBluetooth"),
+            group_preview_row("LIVE PREVIEW", "Preview Volume HUD", PreviewKind::VolumeHud),
+            preview_row("Preview Bluetooth Card", PreviewKind::BluetoothCard),
+            preview_row("Preview Charging Card", PreviewKind::ChargingCard),
         ],
         Section::Music => vec![
             group_toggle("PLAYBACK & LYRICS", "Show lyrics", "/music/showLyrics"),
@@ -358,6 +428,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             group_toggle("FLOW MODE", "Smart Flow Mode", "/pomodoro/flowMode"),
             toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
             toggle("Focus summary", "/pomodoro/focusSummary"),
+            group_preview_row("LIVE PREVIEW", "Preview Focus Summary", PreviewKind::FocusSummary),
         ],
         Section::Todo => vec![
             group_toggle("TASKS & REMINDERS", "Remind at start", "/todo/remindStart"),
@@ -379,6 +450,7 @@ pub fn rows(section: Section) -> Vec<Row> {
         Section::Today => vec![
             group_toggle("NOTIFICATIONS", "Show notifications", "/today/notifications"),
             toggle("Show message preview", "/today/notificationPreview"),
+            group_preview_row("LIVE PREVIEW", "Preview Notification", PreviewKind::Notification),
         ],
         Section::Widgets => vec![
             group_row("WIDGET SLOTS", "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
@@ -528,7 +600,21 @@ const GROUP_HEADER_GAP: f32 = 32.0;
 /// Vertical gap before a new card without a header (e.g. live preview card).
 const CARD_GAP: f32 = 14.0;
 /// Height of the enhanced Liquid Glass live preview card.
-pub const PREVIEW_CARD_H: f32 = 96.0;
+pub const PREVIEW_CARD_H: f32 = 112.0;
+/// Width and height of the compact 5-mode pill switcher inside the Appearance live preview card.
+pub const PREVIEW_SWITCHER_W: f32 = 265.0;
+pub const PREVIEW_SWITCHER_H: f32 = 22.0;
+
+/// Compact 5-mode pill switcher anchored at the bottom-right of the Appearance live preview card.
+pub fn preview_mode_switcher_rect(area: Rect) -> Rect {
+    let w = PREVIEW_SWITCHER_W.min((area.w - 24.0).max(100.0));
+    Rect::new(
+        area.right() - 12.0 - w,
+        area.bottom() - 10.0 - PREVIEW_SWITCHER_H,
+        w,
+        PREVIEW_SWITCHER_H,
+    )
+}
 
 /// Filter all settings rows across every section by case-insensitive substring `query`.
 /// Matching rows are grouped by their owning section name (first match in each section gets
@@ -753,6 +839,7 @@ pub enum Hit {
     KeySave,
     KeyRemove,
     Button(usize),
+    PreviewMode(usize),
 }
 
 /// Hit-test content-space point (`cx`, `cy`). `open` = row index of the open dropdown,
@@ -814,6 +901,12 @@ pub fn hit_test_with_drop_w(
             Ctl::Drop(..) | Ctl::Monitor if rect.contains(cx, cy) => return Some(Hit::Drop(i)),
             Ctl::Text(..) if rect.contains(cx, cy) => return Some(Hit::Text(i)),
             Ctl::Button(..) if rect.contains(cx, cy) => return Some(Hit::Button(i)),
+            Ctl::ShapePreview => {
+                let sw = preview_mode_switcher_rect(rect);
+                if let Some(m) = seg_index_at(sw, PREVIEW_MODES.len(), cx, cy) {
+                    return Some(Hit::PreviewMode(m));
+                }
+            }
             Ctl::Pages => {
                 if let Some(p) = super::controls::row_index_at(cy, rect.y, L::PAGE_ROW_H, PAGE_COUNT, false) {
                     if rect.contains(cx, cy) {
@@ -1093,6 +1186,62 @@ mod tests {
         assert_eq!(
             hit_test_with_drop_w(&rs, &lay, &nd, &dw, Some(1), pop.x + 10.0, pop.y + 6.0, 1000.0),
             Some(Hit::DropOpt(1, 0))
+        );
+    }
+
+    #[test]
+    fn preview_buttons_present_in_target_sections_and_hit_test() {
+        let cases: &[(Section, PreviewKind)] = &[
+            (Section::Hud, PreviewKind::VolumeHud),
+            (Section::Hud, PreviewKind::BluetoothCard),
+            (Section::Hud, PreviewKind::ChargingCard),
+            (Section::Today, PreviewKind::Notification),
+            (Section::General, PreviewKind::DownloadActivity),
+            (Section::Pomodoro, PreviewKind::FocusSummary),
+        ];
+        for &(sec, kind) in cases {
+            let rs = rows(sec);
+            let idx = rs
+                .iter()
+                .position(|r| matches!(r.ctl, Ctl::Button("Preview", Action::Preview(k)) if k == kind))
+                .unwrap_or_else(|| panic!("missing Preview({kind:?}) in {sec:?}"));
+            let (lay, _) = layout_rows(&rs);
+            let n = |_i: usize| 0usize;
+            let btn = control_rect(&rs[idx].ctl, 0, lay[idx]);
+            assert_eq!(
+                hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 1200.0),
+                Some(Hit::Button(idx))
+            );
+        }
+    }
+
+    #[test]
+    fn appearance_preview_mode_switcher_hit_testing() {
+        let rs = rows(Section::Appearance);
+        let (lay, _) = layout_rows(&rs);
+        let preview_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ShapePreview)).unwrap();
+        let area = control_rect(&rs[preview_idx].ctl, 0, lay[preview_idx]);
+        let sw = preview_mode_switcher_rect(area);
+        assert!(sw.x > area.x + 180.0, "switcher leaves room for bottom-left caption badge");
+        assert!(sw.right() <= area.right());
+        assert!(sw.bottom() <= area.bottom());
+
+        let n = |_i: usize| 0usize;
+        let seg_w = sw.w / PREVIEW_MODES.len() as f32;
+        for (m_idx, mode) in PREVIEW_MODES.iter().enumerate() {
+            assert_eq!(PreviewMode::from_index(m_idx), Some(*mode));
+            assert_eq!(mode.index(), m_idx);
+            let cx = sw.x + seg_w * (m_idx as f32 + 0.5);
+            let cy = sw.y + sw.h * 0.5;
+            assert_eq!(
+                hit_test(&rs, &lay, &n, None, cx, cy, 1000.0),
+                Some(Hit::PreviewMode(m_idx))
+            );
+        }
+        // Clicking the wallpaper above the switcher does not trigger a mode switch.
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, area.x + 20.0, area.y + 10.0, 1000.0),
+            None
         );
     }
 }

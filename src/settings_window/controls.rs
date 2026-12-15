@@ -211,6 +211,7 @@ pub struct Fmts {
     pub label_center: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
     pub small_right: IDWriteTextFormat,
+    pub small_center: IDWriteTextFormat,
     pub group_header: IDWriteTextFormat,
     pub title: IDWriteTextFormat,
 }
@@ -482,6 +483,52 @@ impl Painter<'_> {
             let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
             let col = if sel == Some(i) { Rgba::hex(0xFFFFFF, 1.0) } else { L::TEXT_DIM };
             self.text(&labels[i], inset, &self.f.label_center, col);
+        }
+    }
+
+    /// Compact frosted capsule pill switcher anchored inside the Appearance live preview card.
+    pub fn preview_mode_switcher(
+        &self,
+        area: Rect,
+        labels: &[&str],
+        sel: usize,
+        pos: f32,
+        hover: Option<usize>,
+    ) {
+        let track_r = area.h * 0.5;
+        self.fill_rr(area, track_r, Rgba::hex(0x000000, 0.44));
+        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.16), 1.0);
+        let segs = seg_rects(area, labels.len());
+        let pad = 2.0;
+        let pill_r = ((area.h - pad * 2.0) * 0.5).max(4.0);
+        for (i, r) in segs.iter().enumerate() {
+            if hover == Some(i) && sel != i {
+                self.fill_rr(
+                    Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad * 2.0),
+                    pill_r,
+                    Rgba::hex(0xFFFFFF, 0.10),
+                );
+            }
+        }
+        if let Some(first) = segs.first() {
+            let clamped = pos.clamp(0.0, (labels.len().saturating_sub(1)) as f32);
+            let cap = Rect::new(
+                first.x + pad + first.w * clamped,
+                first.y + pad,
+                first.w - pad * 2.0,
+                first.h - pad * 2.0,
+            );
+            self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.24));
+            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.28), 0.75);
+        }
+        for (i, r) in segs.iter().enumerate() {
+            let inset = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad * 2.0);
+            let col = if sel == i {
+                Rgba::hex(0xFFFFFF, 0.98)
+            } else {
+                Rgba::hex(0xFFFFFF, 0.72)
+            };
+            self.text(labels[i], inset, &self.f.small_center, col);
         }
     }
 

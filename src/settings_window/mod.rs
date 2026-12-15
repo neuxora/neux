@@ -78,7 +78,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::platform::autostart;
-use crate::platform::events::{AppEvent, EventBus};
+use crate::platform::events::{AppEvent, EventBus, PreviewKind};
 use crate::platform::monitors::{enumerate_monitors, MonitorInfo};
 use crate::render::fonts::{self, ResolvedFonts};
 use crate::render::icon_anim::SymbolEffect;
@@ -93,7 +93,7 @@ use controls::{
     clamp_scroll, edit_text, mask, popup_rect, preview_shell, reorder, row_index_at,
     slider_value_to_x, slider_x_to_value, Fmts, Painter, Rect,
 };
-use sections::{Action, Ctl, Hit, Row, RowLayout, Section, SECTIONS};
+use sections::{Action, Ctl, Hit, PreviewMode, Row, RowLayout, Section, PREVIEW_MODES, SECTIONS};
 
 /// Posted to the overlay HWND to request the Settings window (handled via the `Deferred` pattern).
 pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
@@ -131,6 +131,15 @@ pub fn check_for_updates() -> String {
         "Neux v{} - update checks arrive after v1.",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+/// Brief header status shown after firing an inline Settings feature preview.
+pub const PREVIEW_SENT_STATUS: &str = "Preview sent to Neux";
+
+/// Emit a typed feature preview event to the overlay and return the header status text.
+pub fn dispatch_preview(bus: &EventBus, kind: PreviewKind) -> String {
+    bus.emit(AppEvent::Preview(kind));
+    PREVIEW_SENT_STATUS.to_string()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -256,6 +265,7 @@ impl Gfx {
                 label_center: fonts.create_text_format(&dw, L::FONT_BODY, 500, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 small: fonts.create_text_format(&dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 small_right: fonts.create_text_format(&dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                small_center: fonts.create_text_format(&dw, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 group_header: fonts.create_text_format(&dw, 11.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 title: fonts.create_text_format(&dw, L::FONT_TITLE, 700, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             };
@@ -400,6 +410,13 @@ struct Win {
     side_pos: f32,
     /// Shape preview morph: 0 = Notch, 1 = Pill.
     preview_t: f32,
+    /// Active compact state shown inside the Appearance Live Liquid Glass Preview Card.
+    preview_mode: PreviewMode,
+    /// Spring-interpolated fractional index for the preview mode switcher pill.
+    preview_mode_pos: f32,
+    /// Spring-interpolated shell width & height for the live preview island.
+    preview_w: f32,
+    preview_h: f32,
     /// Per-section sidebar icon animation start timestamp (cleared after `ICON_ANIM_DUR_SECS`).
     side_anim_at: [Option<Instant>; SECTIONS.len()],
     /// Cached normalized progress `0.0..=1.0` for each active sidebar icon animation.
@@ -1054,9 +1071,19 @@ impl Win {
             }
             Some(Hit::KeySave) => self.save_key(),
             Some(Hit::KeyRemove) => self.remove_key(),
-            Some(Hit::Button(i)) => {
-                if let Ctl::Button(_, Action::CheckUpdates) = self.rows[i].ctl {
+            Some(Hit::Button(i)) => match self.rows[i].ctl {
+                Ctl::Button(_, Action::CheckUpdates) => {
                     self.status = check_for_updates();
+                }
+                Ctl::Button(_, Action::Preview(kind)) => {
+                    self.status = dispatch_preview(&self.bus, kind);
+                }
+                _ => {}
+            },
+            Some(Hit::PreviewMode(idx)) => {
+                if let Some(mode) = PreviewMode::from_index(idx) {
+                    self.preview_mode = mode;
+                    self.start_anim_timer();
                 }
             }
             Some(Hit::PageRow(p)) => {
@@ -1202,6 +1229,10 @@ impl Win {
         self.side_pos = self.motion.spring("side", idx as f32, MotionPreset::Page);
         let pill = self.cur("/appearance/notchStyle").and_then(|v| v.as_str()) == Some("floating");
         self.preview_t = self.motion.spring("shape", pill as u8 as f32, MotionPreset::Content);
+        let (pw, ph) = self.preview_mode.shell_size();
+        self.preview_mode_pos = self.motion.spring("preview_mode", self.preview_mode.index() as f32, MotionPreset::Content);
+        self.preview_w = self.motion.spring("preview_w", pw, MotionPreset::Content);
+        self.preview_h = self.motion.spring("preview_h", ph, MotionPreset::Content);
 
         for i in 0..SECTIONS.len() {
             self.side_anim_t[i] = match self.side_anim_at[i] {
@@ -1828,7 +1859,14 @@ impl Win {
         let tint_pct = self.cur("/appearance/glassTint").and_then(|v| v.as_f64()).unwrap_or(85.0) as f32;
         let tint_u8 = tint_pct.round().clamp(0.0, 100.0) as u8;
         let cx = area.x + area.w * 0.5;
-        let (rect, radii, ears) = preview_shell(self.preview_t, cx, area.y, 168.0, 28.0, 12.0);
+        let (rect, radii, ears) = preview_shell(
+            self.preview_t,
+            cx,
+            area.y,
+            self.preview_w,
+            self.preview_h,
+            12.0,
+        );
 
         // Soft drop shadow when Pill floats above the wallpaper.
         if self.preview_t > 0.1 {
@@ -1851,13 +1889,128 @@ impl Win {
             p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, 0.10), 0.75);
         }
 
-        // Mini island contents: clock + active status dot + tiny waveform bars.
+        // Live compact island contents matching the selected PreviewMode.
         let cy = (rect.1 + rect.3) * 0.5;
-        p.text("9:41", Rect::new(rect.0 + 13.0, rect.1, 48.0, rect.3 - rect.1), &p.f.small, L::TEXT);
-        p.fill_circle(rect.2 - 30.0, cy, 3.0, D4::TOGGLE_ON);
-        for (idx, h) in [6.0f32, 10.0, 7.0].iter().enumerate() {
-            let bx = rect.2 - 20.0 + idx as f32 * 4.0;
-            p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.0, *h), 1.0, Rgba::hex(0xFFFFFF, 0.78));
+        let sh = rect.3 - rect.1;
+        match self.preview_mode {
+            PreviewMode::Idle => {
+                p.text("9:41", Rect::new(rect.0 + 13.0, rect.1, 48.0, sh), &p.f.small, L::TEXT);
+                p.fill_circle(rect.2 - 30.0, cy, 3.0, D4::TOGGLE_ON);
+                for (idx, h) in [6.0f32, 10.0, 7.0].iter().enumerate() {
+                    let bx = rect.2 - 20.0 + idx as f32 * 4.0;
+                    p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.0, *h), 1.0, Rgba::hex(0xFFFFFF, 0.78));
+                }
+            }
+            PreviewMode::Music => {
+                // Mini album art squircle on left + track title + pink equalizer bars on right.
+                let art = Rect::new(rect.0 + 10.0, cy - 9.0, 18.0, 18.0);
+                p.fill_rr(art, 5.0, Rgba::hex(0xFF375F, 0.92));
+                p.stroke_rr(art, 5.0, Rgba::hex(0xFFFFFF, 0.25), 0.75);
+                icons::draw_icon_on_ctx(
+                    p.ctx,
+                    p.factory,
+                    Icon::MusicNote,
+                    (art.x + art.w * 0.5, art.y + art.h * 0.5),
+                    9.5,
+                    Rgba::hex(0xFFFFFF, 1.0),
+                    1.0,
+                );
+                p.text(
+                    "Midnight City",
+                    Rect::new(art.right() + 7.0, rect.1, (rect.2 - art.right() - 40.0).max(20.0), sh),
+                    &p.f.small,
+                    L::TEXT,
+                );
+                for (idx, h) in [6.0f32, 12.0, 9.0, 5.0].iter().enumerate() {
+                    let bx = rect.2 - 26.0 + idx as f32 * 4.0;
+                    p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.2, *h), 1.1, Rgba::hex(0xFF375F, 0.95));
+                }
+            }
+            PreviewMode::Hud => {
+                // Volume icon + capsule progress track + percentage label.
+                icons::draw_icon_on_ctx(
+                    p.ctx,
+                    p.factory,
+                    Icon::Volume,
+                    (rect.0 + 18.0, cy),
+                    12.0,
+                    Rgba::hex(0xFFFFFF, 0.96),
+                    1.0,
+                );
+                let bar_l = rect.0 + 32.0;
+                let bar_r = rect.2 - 42.0;
+                let bar_w = (bar_r - bar_l).max(24.0);
+                p.fill_rr(Rect::new(bar_l, cy - 2.0, bar_w, 4.0), 2.0, Rgba::hex(0xFFFFFF, 0.22));
+                p.fill_rr(Rect::new(bar_l, cy - 2.0, bar_w * 0.68, 4.0), 2.0, Rgba::hex(0xFFFFFF, 0.95));
+                p.text(
+                    "68%",
+                    Rect::new(bar_r + 4.0, rect.1, 30.0, sh),
+                    &p.f.small_right,
+                    Rgba::hex(0xFFFFFF, 0.88),
+                );
+            }
+            PreviewMode::Popup => {
+                // Bluetooth device card: circular blue badge + two-line title/subtitle + battery.
+                let badge_cx = rect.0 + 21.0;
+                p.fill_circle(badge_cx, cy, 11.0, Rgba::hex(0x0A84FF, 0.92));
+                icons::draw_icon_on_ctx(
+                    p.ctx,
+                    p.factory,
+                    Icon::Bluetooth,
+                    (badge_cx, cy),
+                    11.0,
+                    Rgba::hex(0xFFFFFF, 1.0),
+                    1.0,
+                );
+                let tx = rect.0 + 38.0;
+                let tw = (rect.2 - tx - 38.0).max(40.0);
+                p.text("AirPods Pro", Rect::new(tx, rect.1 + 4.0, tw, 15.0), &p.f.small, L::TEXT);
+                p.text(
+                    "Connected \u{00B7} 92%",
+                    Rect::new(tx, rect.1 + 18.0, tw, 14.0),
+                    &p.f.small,
+                    Rgba::hex(0xFFFFFF, 0.62),
+                );
+                icons::draw_icon_on_ctx(
+                    p.ctx,
+                    p.factory,
+                    Icon::Battery(92),
+                    (rect.2 - 19.0, cy),
+                    13.0,
+                    D4::TOGGLE_ON,
+                    1.0,
+                );
+            }
+            PreviewMode::Activity => {
+                // Live download activity: cyan badge + filename + compact progress bar + percent.
+                let badge_cx = rect.0 + 18.0;
+                p.fill_circle(badge_cx, cy, 8.5, Rgba::hex(0x0A84FF, 0.28));
+                icons::draw_icon_on_ctx(
+                    p.ctx,
+                    p.factory,
+                    Icon::Folder,
+                    (badge_cx, cy),
+                    10.0,
+                    Rgba::hex(0x64D2FF, 1.0),
+                    1.0,
+                );
+                let tx = rect.0 + 32.0;
+                let bar_w = (rect.2 - tx - 44.0).max(40.0);
+                p.text(
+                    "neux-setup.exe",
+                    Rect::new(tx, rect.1 + 3.0, bar_w, 13.0),
+                    &p.f.small,
+                    L::TEXT,
+                );
+                p.fill_rr(Rect::new(tx, rect.3 - 8.0, bar_w, 3.0), 1.5, Rgba::hex(0xFFFFFF, 0.18));
+                p.fill_rr(Rect::new(tx, rect.3 - 8.0, bar_w * 0.74, 3.0), 1.5, Rgba::hex(0x64D2FF, 0.95));
+                p.text(
+                    "74%",
+                    Rect::new(rect.2 - 38.0, rect.1, 28.0, sh),
+                    &p.f.small_right,
+                    Rgba::hex(0x64D2FF, 0.96),
+                );
+            }
         }
 
         // Bottom-left caption badge over subtle dark scrim for WCAG contrast over wallpaper.
@@ -1871,13 +2024,29 @@ impl Win {
         } else {
             format!("{shape_name} \u{00B7} Solid Obsidian")
         };
-        let pill_badge = Rect::new(area.x + 12.0, area.bottom() - 26.0, 172.0, 18.0);
-        p.fill_rr(pill_badge, 9.0, Rgba::hex(0x000000, 0.42));
+        let sw_rect = sections::preview_mode_switcher_rect(area);
+        let pill_w = (sw_rect.x - area.x - 22.0).clamp(130.0, 184.0);
+        let pill_badge = Rect::new(area.x + 12.0, sw_rect.y, pill_w, sw_rect.h);
+        p.fill_rr(pill_badge, pill_badge.h * 0.5, Rgba::hex(0x000000, 0.44));
         p.text(
             &caption,
-            Rect::new(pill_badge.x + 8.0, pill_badge.y, pill_badge.w - 16.0, pill_badge.h),
+            Rect::new(pill_badge.x + 9.0, pill_badge.y, pill_badge.w - 18.0, pill_badge.h),
             &p.f.small,
             Rgba::hex(0xFFFFFF, 0.92),
+        );
+
+        // Bottom-right compact 5-mode switcher pill (Idle, Music, HUD, Popup, Activity).
+        let mode_labels: [&str; 5] = PREVIEW_MODES.map(PreviewMode::label);
+        let hover_mode = match self.hover {
+            Some(Hit::PreviewMode(m)) => Some(m),
+            _ => None,
+        };
+        p.preview_mode_switcher(
+            sw_rect,
+            &mode_labels,
+            self.preview_mode.index(),
+            self.preview_mode_pos,
+            hover_mode,
         );
 
         if clipped {
@@ -2251,6 +2420,10 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             page_anim: Vec::new(),
             side_pos: 0.0,
             preview_t: 0.0,
+            preview_mode: PreviewMode::Idle,
+            preview_mode_pos: 0.0,
+            preview_w: PreviewMode::Idle.shell_size().0,
+            preview_h: PreviewMode::Idle.shell_size().1,
             side_anim_at: [None; SECTIONS.len()],
             side_anim_t: [None; SECTIONS.len()],
             search_anim_at: None,
@@ -2492,5 +2665,41 @@ mod tests {
         assert_eq!(anim_progress(1.0, 0.55), None);
         assert_eq!(anim_progress(f32::NAN, 0.55), None);
         assert_eq!(anim_progress(0.1, 0.0), None);
+    }
+
+    #[test]
+    fn dispatch_preview_emits_event_and_returns_status() {
+        let bus = EventBus::new();
+        let all = [
+            PreviewKind::VolumeHud,
+            PreviewKind::BluetoothCard,
+            PreviewKind::ChargingCard,
+            PreviewKind::DownloadActivity,
+            PreviewKind::Notification,
+            PreviewKind::FocusSummary,
+            PreviewKind::ColorPicker,
+            PreviewKind::QuickMirror,
+            PreviewKind::CaffeineToggle,
+        ];
+        for kind in all {
+            let status = dispatch_preview(&bus, kind);
+            assert_eq!(status, PREVIEW_SENT_STATUS);
+        }
+        let drained = bus.drain();
+        assert_eq!(drained.len(), all.len());
+        for (ev, expected) in drained.into_iter().zip(all.into_iter()) {
+            assert!(matches!(ev, AppEvent::Preview(k) if k == expected));
+        }
+    }
+
+    #[test]
+    fn preview_modes_have_distinct_labels_and_valid_shells() {
+        let labels: Vec<&str> = PREVIEW_MODES.iter().map(|m| m.label()).collect();
+        assert_eq!(labels, ["Idle", "Music", "HUD", "Popup", "Activity"]);
+        for mode in PREVIEW_MODES {
+            let (w, h) = mode.shell_size();
+            assert!(w >= 150.0 && w <= 260.0, "shell width out of range for {mode:?}: {w}");
+            assert!(h >= 24.0 && h <= 44.0, "shell height out of range for {mode:?}: {h}");
+        }
     }
 }
