@@ -748,46 +748,48 @@ pub mod prayer_layout {
 pub mod settings_layout {
     use super::Rgba;
 
-    pub const WIN_W: f32 = 654.0;
-    pub const WIN_H: f32 = 584.0;
-    pub const WIN_RADIUS: f32 = 12.0;
-    pub const TITLEBAR_H: f32 = 48.0;
-    pub const SIDEBAR_W: f32 = 172.0;
-    pub const SIDEBAR_ITEM_H: f32 = 32.0;
+    pub const WIN_W: f32 = 780.0;
+    pub const WIN_H: f32 = 600.0;
+    pub const WIN_RADIUS: f32 = 16.0;
+    pub const TITLEBAR_H: f32 = 60.0;
+    pub const SIDEBAR_W: f32 = 224.0;
+    pub const SIDEBAR_INSET: f32 = 10.0;
+    pub const SIDEBAR_RADIUS: f32 = 16.0;
+    pub const SIDEBAR_ITEM_H: f32 = 34.0;
     pub const SIDEBAR_PAD: f32 = 10.0;
-    pub const PAD: f32 = 24.0;
+    pub const PAD: f32 = 28.0;
     pub const SCROLLBAR_W: f32 = 4.0;
-    pub const HEADER_H: f32 = 56.0;
-    pub const ROW_H: f32 = 46.0;
-    pub const PAGE_ROW_H: f32 = 38.0;
-    pub const KEY_ROW_H: f32 = 92.0;
+    pub const HEADER_H: f32 = 60.0;
+    pub const ROW_H: f32 = 48.0;
+    pub const PAGE_ROW_H: f32 = 40.0;
+    pub const KEY_ROW_H: f32 = 94.0;
     pub const INFO_ROW_H: f32 = 26.0;
-    pub const TOGGLE_W: f32 = 44.0;
-    pub const TOGGLE_H: f32 = 26.0;
-    pub const SLIDER_W: f32 = 168.0;
-    pub const SLIDER_LABEL_W: f32 = 52.0;
-    pub const SLIDER_H: f32 = 26.0;
+    pub const TOGGLE_W: f32 = 48.0;
+    pub const TOGGLE_H: f32 = 28.0;
+    pub const SLIDER_W: f32 = 180.0;
+    pub const SLIDER_LABEL_W: f32 = 54.0;
+    pub const SLIDER_H: f32 = 28.0;
     pub const SLIDER_TRACK_H: f32 = 4.0;
-    pub const SLIDER_KNOB_R: f32 = 8.0;
-    pub const SEG_MAX_W: f32 = 264.0;
+    pub const SLIDER_KNOB_R: f32 = 10.0;
+    pub const SEG_MAX_W: f32 = 276.0;
     pub const SEG_H: f32 = 30.0;
     pub const DROP_W: f32 = 210.0;
     pub const DROP_H: f32 = 30.0;
     pub const DROP_OPT_H: f32 = 30.0;
-    pub const TEXT_W: f32 = 240.0;
+    pub const TEXT_W: f32 = 248.0;
     pub const TEXT_H: f32 = 30.0;
     pub const BUTTON_W: f32 = 76.0;
     pub const BUTTON_H: f32 = 30.0;
-    pub const CTL_RADIUS: f32 = 8.0;
-    pub const CLOSE_BTN: f32 = 32.0;
+    pub const CTL_RADIUS: f32 = 9.0;
+    pub const CLOSE_BTN: f32 = 12.0;
 
-    pub const FONT_BODY: f32 = 13.0;
+    pub const FONT_BODY: f32 = 13.5;
     pub const FONT_SMALL: f32 = 11.5;
-    pub const FONT_TITLE: f32 = 22.0;
+    pub const FONT_TITLE: f32 = 26.0;
 
     pub const BG: Rgba = Rgba::hex(0x1C1C1E, 1.0);
     pub const SIDEBAR_BG: Rgba = Rgba::hex(0x18181A, 1.0);
-    pub const SIDEBAR_SEL: Rgba = Rgba::hex(0xFFFFFF, 0.10);
+    pub const SIDEBAR_SEL: Rgba = Rgba::hex(0xFFFFFF, 0.14);
     pub const HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.06);
     pub const SEPARATOR: Rgba = Rgba::hex(0xFFFFFF, 0.08);
     pub const TEXT: Rgba = Rgba::hex(0xF5F5F7, 1.0);
@@ -797,12 +799,12 @@ pub mod settings_layout {
     pub const ACCENT_TEXT: Rgba = Rgba::hex(0xFFFFFF, 1.0);
     pub const CONTROL_BG: Rgba = Rgba::hex(0xFFFFFF, 0.09);
     pub const CONTROL_BG_HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.14);
-    pub const TOGGLE_OFF: Rgba = Rgba::hex(0x48484A, 1.0);
+    pub const TOGGLE_OFF: Rgba = Rgba::hex(0x39393F, 1.0);
     pub const KNOB: Rgba = Rgba::hex(0xFFFFFF, 1.0);
-    pub const POPUP_BG: Rgba = Rgba::hex(0x2C2C2E, 1.0);
+    pub const POPUP_BG: Rgba = Rgba::hex(0x222228, 0.96);
     pub const DANGER: Rgba = Rgba::hex(0xFF453A, 1.0);
     pub const OK: Rgba = Rgba::hex(0x32D74B, 1.0);
-    pub const CLOSE_HOVER: Rgba = Rgba::hex(0xFF453A, 0.85);
+    pub const CLOSE_HOVER: Rgba = Rgba::hex(0xFF5F57, 1.0);
 }
 
 /// Ask Xarr panel + Smart OCR toast (logical px).
@@ -935,19 +937,25 @@ pub mod d4_layout {
     pub const ASK_ROW_ICON: f32 = 20.0;
 }
 
-/// Settings window (design-spec §8): #1C1C1E sidebar on a #000 content area, green toggles,
-/// sliding segmented capsule.
+/// Settings window (iPadOS 26 / macOS Tahoe Dark Liquid Glass tokens).
 pub mod settings_d4 {
     use super::Rgba;
 
     pub const CONTENT_BG: Rgba = Rgba::hex(0x000000, 1.0);
-    pub const SIDEBAR_BG: Rgba = Rgba::hex(0x1C1C1E, 1.0);
+    pub const SIDEBAR_BG: Rgba = Rgba::hex(0x1C1C22, 1.0);
     pub const TOGGLE_ON: Rgba = Rgba::hex(0x30D158, 1.0);
     pub const SEG_CAPSULE: Rgba = Rgba::hex(0xFFFFFF, 0.20);
-    pub const SIDEBAR_ICON: f32 = 16.0;
-    pub const PREVIEW_H: f32 = 72.0;
+    pub const SIDEBAR_ICON: f32 = 13.5;
+    pub const PREVIEW_H: f32 = 96.0;
     /// Backdrop behind the live shape preview (the real island is black on the user's wallpaper).
     pub const PREVIEW_BACKDROP: Rgba = Rgba::hex(0x3A3A3C, 1.0);
+    /// Floating sidebar glass surface fill over DWM Acrylic.
+    pub const SIDEBAR_GLASS_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.055);
+    /// Inset Grouped List card fill (`#1C1C22` at 82% alpha over DWM Acrylic).
+    pub const CARD_FILL: Rgba = Rgba::hex(0x1C1C22, 0.82);
+    /// macOS / iPadOS traffic light colors.
+    pub const TRAFFIC_CLOSE: Rgba = Rgba::hex(0xFF5F57, 1.0);
+    pub const TRAFFIC_MIN: Rgba = Rgba::hex(0xFEBC2E, 1.0);
 }
 
 /// Page indicator (design-spec §6 + D5 icon dock).

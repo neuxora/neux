@@ -520,15 +520,52 @@ pub fn page_label(id: &str) -> &'static str {
 
 pub const PAGE_COUNT: usize = 9;
 /// Horizontal inner padding inside an iOS Inset Grouped List card.
-pub const CARD_PAD_X: f32 = 14.0;
+pub const CARD_PAD_X: f32 = 16.0;
 /// Corner radius of iOS Inset Grouped List cards.
-pub const CARD_RADIUS: f32 = 14.0;
+pub const CARD_RADIUS: f32 = 16.0;
 /// Vertical gap before a new card with an uppercase group header.
-const GROUP_HEADER_GAP: f32 = 30.0;
+const GROUP_HEADER_GAP: f32 = 32.0;
 /// Vertical gap before a new card without a header (e.g. live preview card).
-const CARD_GAP: f32 = 12.0;
+const CARD_GAP: f32 = 14.0;
 /// Height of the enhanced Liquid Glass live preview card.
 pub const PREVIEW_CARD_H: f32 = 96.0;
+
+/// Filter all settings rows across every section by case-insensitive substring `query`.
+/// Matching rows are grouped by their owning section name (first match in each section gets
+/// `group = Some(section.title())`), and the parallel `Vec<Section>` records each row's section.
+pub fn search_rows(query: &str) -> (Vec<Row>, Vec<Section>) {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut out_rows = Vec::new();
+    let mut out_secs = Vec::new();
+    for s in SECTIONS {
+        let sec_title = s.title();
+        let sec_matches = sec_title.to_ascii_lowercase().contains(&q);
+        let mut first_in_sec = true;
+        for r in rows(s) {
+            if matches!(r.ctl, Ctl::Info | Ctl::ShapePreview | Ctl::Version) {
+                continue;
+            }
+            let label_matches = r.label.to_ascii_lowercase().contains(&q);
+            let group_matches = r
+                .group
+                .map(|g| g.to_ascii_lowercase().contains(&q))
+                .unwrap_or(false);
+            if sec_matches || label_matches || group_matches {
+                out_rows.push(Row {
+                    label: r.label,
+                    ctl: r.ctl,
+                    group: if first_in_sec { Some(sec_title) } else { None },
+                });
+                out_secs.push(s);
+                first_in_sec = false;
+            }
+        }
+    }
+    (out_rows, out_secs)
+}
 
 pub fn inner_left() -> f32 {
     L::SIDEBAR_W + L::PAD
@@ -542,8 +579,12 @@ pub fn card_inner_left() -> f32 {
 pub fn card_inner_right() -> f32 {
     inner_right() - CARD_PAD_X
 }
+/// Top translation offset for right-pane scrolled content so row 0's group header rests cleanly
+/// below the sticky 60 px header at scroll = 0 while scrolled cards pass underneath the header.
+pub const CONTENT_TOP_OFFSET: f32 = 22.0;
+
 pub fn view_height() -> f32 {
-    L::WIN_H - L::TITLEBAR_H
+    L::WIN_H - CONTENT_TOP_OFFSET
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -969,11 +1010,32 @@ mod tests {
                 assert!(c.rect.bottom() <= total);
             }
         }
-        // Appearance preview card is standalone (excluded from #1C1C1E cards).
+        // Appearance preview card is standalone (excluded from #1C1C22 cards).
         let rs = rows(Section::Appearance);
         let (lay, _) = layout_rows(&rs);
         let cards = layout_cards(&rs, &lay);
         let preview_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ShapePreview)).unwrap();
         assert!(cards.iter().all(|c| !(c.start_row..c.end_row).contains(&preview_idx)));
+    }
+
+    #[test]
+    fn search_filters_rows_and_groups_by_section() {
+        let (empty_rows, empty_secs) = search_rows("   ");
+        assert!(empty_rows.is_empty() && empty_secs.is_empty());
+
+        let (glass_rows, glass_secs) = search_rows("glass");
+        assert_eq!(glass_rows.len(), glass_secs.len());
+        assert!(glass_rows.len() >= 3);
+        assert!(glass_secs.iter().all(|s| *s == Section::Appearance));
+        assert_eq!(glass_rows[0].group, Some("Appearance"));
+        assert_eq!(glass_rows[1].group, None);
+
+        // Cross-section query ("sound" matches General and Prayer).
+        let (sound_rows, sound_secs) = search_rows("sound");
+        assert!(sound_secs.contains(&Section::General));
+        assert!(sound_secs.contains(&Section::Prayer));
+        let (lay, _) = layout_rows(&sound_rows);
+        let cards = layout_cards(&sound_rows, &lay);
+        assert!(cards.len() >= 2);
     }
 }

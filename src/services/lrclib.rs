@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -92,89 +94,155 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
     Some(mins * 60_000 + secs * 1_000 + millis)
 }
 
-/// Query LRCLIB (`https://lrclib.net/api/search`) and pick the best synced/plain match.
-pub async fn search_lyrics(
-    track: &str,
-    artist: &str,
-    album: Option<&str>,
-    duration_secs: Option<f64>,
-) -> Result<Option<LyricsResult>, String> {
-    let track = track.trim();
-    let artist = artist.trim();
-    if track.is_empty() {
-        return Ok(None);
+/// Strip noisy suffixes commonly appended by YouTube, YouTube Music, and Spotify
+/// (e.g. `(Official Video)`, `[Lyrics]`, `(feat. ...)`, `- Remastered 2023`, `| ...`).
+pub fn clean_track_title(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    // Drop pipe-delimited channel/extra tags: "Song Title | Official MV"
+    if let Some((left, _)) = s.split_once(" | ") {
+        if !left.trim().is_empty() {
+            s = left.trim().to_string();
+        }
     }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent("XarrIsland/1.0 (+https://github.com/xarrisland/xarrisland)")
-        .build()
-        .map_err(|e| format!("http client build failed: {e}"))?;
-
-    let mut query: Vec<(&str, String)> = vec![("track_name", track.to_string())];
-    if !artist.is_empty() {
-        query.push(("artist_name", artist.to_string()));
+    // Strip trailing bracketed/parenthesized metadata segments.
+    loop {
+        let trimmed = s.trim_end();
+        let next = strip_trailing_meta_group(trimmed);
+        if next.len() == trimmed.len() {
+            s = trimmed.to_string();
+            break;
+        }
+        s = next.to_string();
     }
-    if let Some(alb) = album.map(str::trim).filter(|s| !s.is_empty()) {
-        query.push(("album_name", alb.to_string()));
-    }
-
-    let resp = client
-        .get("https://lrclib.net/api/search")
-        .query(&query)
-        .send()
-        .await
-        .map_err(|e| format!("lrclib request failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("lrclib returned HTTP {}", resp.status()));
-    }
-
-    let entries: Vec<LrclibEntry> = resp
-        .json()
-        .await
-        .map_err(|e| format!("lrclib json parse failed: {e}"))?;
-
-    if entries.is_empty() {
-        return Ok(None);
-    }
-
-    // Score entries: prefer synced lyrics, closest duration, and album match.
-    let best = entries.into_iter().max_by(|a, b| {
-        let score = |e: &LrclibEntry| -> i64 {
-            let mut s = 0i64;
-            if e.synced_lyrics
-                .as_deref()
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false)
-            {
-                s += 1000;
+    // Strip trailing " - Remastered...", " - Radio Edit", " - Live...", " - Single Version", " - Acoustic"
+    for sep in [" - ", " — ", " – "] {
+        if let Some(idx) = s.rfind(sep) {
+            let tail = s[idx + sep.len()..].trim().to_ascii_lowercase();
+            let is_noise = tail.contains("remaster")
+                || tail.contains("official")
+                || tail.contains("lyric")
+                || tail.contains("radio edit")
+                || tail.contains("single version")
+                || tail.contains("album version")
+                || tail.contains("audio")
+                || tail.contains("video")
+                || tail.contains("mv")
+                || tail.contains("hd")
+                || tail.contains("4k")
+                || tail.starts_with("feat")
+                || tail.starts_with("ft.")
+                || tail.starts_with("live");
+            if is_noise && !s[..idx].trim().is_empty() {
+                s = s[..idx].trim().to_string();
             }
-            if e.plain_lyrics
-                .as_deref()
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false)
-            {
-                s += 100;
+        }
+    }
+    // Strip inline "feat. ..." / "ft. ..." at end without parentheses
+    let lower = s.to_ascii_lowercase();
+    for marker in [" feat. ", " ft. ", " featuring "] {
+        if let Some(idx) = lower.find(marker) {
+            if idx > 0 {
+                s = s[..idx].trim().to_string();
+                break;
             }
-            if let (Some(target_dur), Some(entry_dur)) = (duration_secs, e.duration) {
-                let diff = (target_dur - entry_dur).abs();
-                s -= (diff * 10.0) as i64;
-            }
-            if let (Some(target_alb), Some(entry_alb)) = (album, e.album_name.as_deref()) {
-                if entry_alb.eq_ignore_ascii_case(target_alb) {
-                    s += 50;
-                }
-            }
-            s
-        };
-        score(a).cmp(&score(b))
-    });
+        }
+    }
+    s.trim().to_string()
+}
 
-    let Some(entry) = best else {
-        return Ok(None);
+fn strip_trailing_meta_group(s: &str) -> &str {
+    let (open, close) = if s.ends_with(')') {
+        ('(', ')')
+    } else if s.ends_with(']') {
+        ('[', ']')
+    } else if s.ends_with('】') {
+        ('【', '】')
+    } else {
+        return s;
     };
+    let Some(open_idx) = s.rfind(open) else {
+        return s;
+    };
+    if open_idx == 0 {
+        return s;
+    }
+    let inner = s[open_idx + open.len_utf8()..s.len() - close.len_utf8()]
+        .trim()
+        .to_ascii_lowercase();
+    let is_meta = inner.contains("official")
+        || inner.contains("video")
+        || inner.contains("audio")
+        || inner.contains("lyric")
+        || inner.contains("mv")
+        || inner.contains("m/v")
+        || inner.contains("remaster")
+        || inner.contains("feat")
+        || inner.contains("ft.")
+        || inner.contains("prod.")
+        || inner.contains("visualizer")
+        || inner.contains("hd")
+        || inner.contains("4k")
+        || inner.contains("live")
+        || inner.contains("version")
+        || inner.contains("edit")
+        || inner.contains("explicit")
+        || inner.contains("clean")
+        || inner.contains("bonus")
+        || inner.contains("ost");
+    if is_meta {
+        s[..open_idx].trim_end()
+    } else {
+        s
+    }
+}
 
+/// Clean noisy artist strings from YouTube/browser SMTC (`Artist - Topic`, `ArtistVEVO`, `A, B`).
+pub fn clean_artist_name(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for suffix in [" - Topic", " – Topic", " — Topic", " Official", " Music"] {
+        if s.len() > suffix.len()
+            && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            s.truncate(s.len() - suffix.len());
+            s = s.trim().to_string();
+        }
+    }
+    if s.len() > 4 && s[s.len() - 4..].eq_ignore_ascii_case("vevo") {
+        s.truncate(s.len() - 4);
+        s = s.trim().to_string();
+    }
+    // When multiple artists are comma/bullet-separated, keep primary artist for cleaner matching.
+    for sep in [", ", " & ", " x ", " X ", " • ", " · "] {
+        if let Some((first, _)) = s.split_once(sep) {
+            if first.trim().len() >= 2 {
+                s = first.trim().to_string();
+                break;
+            }
+        }
+    }
+    s
+}
+
+/// Split `"Artist - Title"` patterns common in YouTube / browser tabs.
+pub fn split_artist_title(raw_title: &str) -> Option<(String, String)> {
+    for sep in [" - ", " — ", " – "] {
+        if let Some((left, right)) = raw_title.split_once(sep) {
+            let a = clean_artist_name(left);
+            let t = clean_track_title(right);
+            if !a.is_empty() && !t.is_empty() {
+                return Some((a, t));
+            }
+        }
+    }
+    None
+}
+
+fn lyrics_cache() -> &'static Mutex<HashMap<String, Option<LyricsResult>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<LyricsResult>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn entry_to_result(entry: LrclibEntry) -> Option<LyricsResult> {
     let synced = entry
         .synced_lyrics
         .as_deref()
@@ -184,17 +252,238 @@ pub async fn search_lyrics(
         .plain_lyrics
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-
     if synced.is_empty() && plain.is_none() {
-        return Ok(None);
+        return None;
     }
-
-    Ok(Some(LyricsResult {
+    Some(LyricsResult {
         synced,
         plain,
         track_name: entry.track_name,
         artist_name: entry.artist_name,
-    }))
+    })
+}
+
+fn pick_best_entry(
+    entries: Vec<LrclibEntry>,
+    target_artist: &str,
+    album: Option<&str>,
+    duration_secs: Option<f64>,
+) -> Option<LyricsResult> {
+    let artist_lc = target_artist.trim().to_ascii_lowercase();
+    let best = entries.into_iter().max_by(|a, b| {
+        let score = |e: &LrclibEntry| -> i64 {
+            let mut s = 0i64;
+            if e.synced_lyrics.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                s += 1000;
+            }
+            if e.plain_lyrics.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                s += 100;
+            }
+            if !artist_lc.is_empty() {
+                if let Some(ea) = e.artist_name.as_deref() {
+                    let ea_lc = ea.to_ascii_lowercase();
+                    if ea_lc == artist_lc {
+                        s += 250;
+                    } else if ea_lc.contains(&artist_lc) || artist_lc.contains(&ea_lc) {
+                        s += 120;
+                    }
+                }
+            }
+            if let (Some(target_dur), Some(entry_dur)) = (duration_secs, e.duration) {
+                let diff = (target_dur - entry_dur).abs();
+                s -= (diff * 8.0) as i64;
+            }
+            if let (Some(target_alb), Some(entry_alb)) = (album, e.album_name.as_deref()) {
+                if entry_alb.eq_ignore_ascii_case(target_alb) {
+                    s += 40;
+                }
+            }
+            s
+        };
+        score(a).cmp(&score(b))
+    })?;
+    entry_to_result(best)
+}
+
+async fn get_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    query: &[(&str, String)],
+) -> Result<reqwest::Response, String> {
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        match client.get(url).query(query).send().await {
+            Ok(resp) => {
+                if resp.status().is_server_error() && attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(e) => {
+                last_err = format!("lrclib request failed: {e}");
+                if attempt == 0 {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn query_search(
+    client: &reqwest::Client,
+    query: &[(&str, String)],
+    target_artist: &str,
+    album: Option<&str>,
+    duration_secs: Option<f64>,
+) -> Result<Option<LyricsResult>, String> {
+    let resp = get_with_retry(client, "https://lrclib.net/api/search", query).await?;
+    if !resp.status().is_success() {
+        return Err(format!("lrclib returned HTTP {}", resp.status()));
+    }
+    let entries: Vec<LrclibEntry> = resp
+        .json()
+        .await
+        .map_err(|e| format!("lrclib json parse failed: {e}"))?;
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    Ok(pick_best_entry(entries, target_artist, album, duration_secs))
+}
+
+/// Multi-stage smart LRCLIB lookup with YouTube/Spotify title cleaning, `"Artist - Title"`
+/// splitting, free-text `?q=` fallback, in-memory caching, and automatic transient retry.
+pub async fn search_lyrics(
+    track: &str,
+    artist: &str,
+    album: Option<&str>,
+    duration_secs: Option<f64>,
+) -> Result<Option<LyricsResult>, String> {
+    let raw_track = track.trim();
+    let raw_artist = artist.trim();
+    if raw_track.is_empty() {
+        return Ok(None);
+    }
+
+    let cache_key = format!(
+        "{}::{}::{}",
+        raw_track.to_ascii_lowercase(),
+        raw_artist.to_ascii_lowercase(),
+        duration_secs.map(|d| d.round() as i64).unwrap_or(-1)
+    );
+    if let Ok(guard) = lyrics_cache().lock() {
+        if let Some(cached) = guard.get(&cache_key) {
+            return Ok(cached.clone());
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent("XarrIsland/1.0 (+https://github.com/xarrisland/xarrisland)")
+        .build()
+        .map_err(|e| format!("http client build failed: {e}"))?;
+
+    let clean_track = clean_track_title(raw_track);
+    let clean_artist = clean_artist_name(raw_artist);
+
+    // Stage 1: Exact /api/get when track + artist + duration are available (fastest & sharpest).
+    if !clean_track.is_empty() && !clean_artist.is_empty() {
+        if let Some(dur) = duration_secs.filter(|d| *d > 5.0) {
+            let mut q = vec![
+                ("track_name", clean_track.clone()),
+                ("artist_name", clean_artist.clone()),
+                ("duration", format!("{}", dur.round() as u64)),
+            ];
+            if let Some(alb) = album.map(str::trim).filter(|s| !s.is_empty()) {
+                q.push(("album_name", alb.to_string()));
+            }
+            if let Ok(resp) = get_with_retry(&client, "https://lrclib.net/api/get", &q).await {
+                if resp.status().is_success() {
+                    if let Ok(entry) = resp.json::<LrclibEntry>().await {
+                        if let Some(res) = entry_to_result(entry) {
+                            cache_store(&cache_key, Some(res.clone()));
+                            return Ok(Some(res));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Stage 2: /api/search with cleaned track + cleaned artist (intentionally omitting album_name).
+    let mut had_network_err = None;
+    if !clean_track.is_empty() {
+        let mut q = vec![("track_name", clean_track.clone())];
+        if !clean_artist.is_empty() {
+            q.push(("artist_name", clean_artist.clone()));
+        }
+        match query_search(&client, &q, &clean_artist, album, duration_secs).await {
+            Ok(Some(res)) => {
+                cache_store(&cache_key, Some(res.clone()));
+                return Ok(Some(res));
+            }
+            Ok(None) => {}
+            Err(e) => had_network_err = Some(e),
+        }
+    }
+
+    // Stage 3: YouTube / browser "Artist - Song" title split.
+    if let Some((split_artist, split_track)) = split_artist_title(raw_track) {
+        let q = vec![
+            ("track_name", split_track.clone()),
+            ("artist_name", split_artist.clone()),
+        ];
+        if let Ok(Some(res)) = query_search(&client, &q, &split_artist, None, duration_secs).await {
+            cache_store(&cache_key, Some(res.clone()));
+            return Ok(Some(res));
+        }
+        let q_free = vec![("q", format!("{split_artist} {split_track}"))];
+        if let Ok(Some(res)) = query_search(&client, &q_free, &split_artist, None, duration_secs).await {
+            cache_store(&cache_key, Some(res.clone()));
+            return Ok(Some(res));
+        }
+    }
+
+    // Stage 4: Free-text ?q= fallback (track + artist, then track only).
+    if !clean_track.is_empty() {
+        if !clean_artist.is_empty() {
+            let q = vec![("q", format!("{clean_track} {clean_artist}"))];
+            match query_search(&client, &q, &clean_artist, album, duration_secs).await {
+                Ok(Some(res)) => {
+                    cache_store(&cache_key, Some(res.clone()));
+                    return Ok(Some(res));
+                }
+                Ok(None) => {}
+                Err(e) => had_network_err = Some(e),
+            }
+        }
+        let q_track_only = vec![("q", clean_track.clone())];
+        match query_search(&client, &q_track_only, &clean_artist, album, duration_secs).await {
+            Ok(Some(res)) => {
+                cache_store(&cache_key, Some(res.clone()));
+                return Ok(Some(res));
+            }
+            Ok(None) => {}
+            Err(e) => had_network_err = Some(e),
+        }
+    }
+
+    // Only cache genuine misses (not transient network failures, so caller can retry).
+    if let Some(err) = had_network_err {
+        return Err(err);
+    }
+    cache_store(&cache_key, None);
+    Ok(None)
+}
+
+fn cache_store(key: &str, value: Option<LyricsResult>) {
+    if let Ok(mut guard) = lyrics_cache().lock() {
+        if guard.len() >= 128 {
+            guard.clear();
+        }
+        guard.insert(key.to_string(), value);
+    }
 }
 
 /// Convert the "lyrics lead" setting (seconds) to milliseconds; negative/NaN -> 0.
@@ -235,6 +524,29 @@ mod tests {
         assert_eq!(current_lyric_index(&l, 2500, 0), Some(0)); // blank gap keeps previous
         assert_eq!(current_lyric_index(&l, 2700, 300), Some(2));
         assert_eq!(current_lyric_index(&[], 5000, 0), None);
+    }
+
+    #[test]
+    fn cleans_youtube_and_spotify_titles_and_artists() {
+        assert_eq!(
+            clean_track_title("Blinding Lights (Official Music Video) [4K]"),
+            "Blinding Lights"
+        );
+        assert_eq!(
+            clean_track_title("Bohemian Rhapsody - Remastered 2011"),
+            "Bohemian Rhapsody"
+        );
+        assert_eq!(
+            clean_track_title("Stay (feat. Justin Bieber) | Official Audio"),
+            "Stay"
+        );
+        assert_eq!(clean_artist_name("The Weeknd - Topic"), "The Weeknd");
+        assert_eq!(clean_artist_name("TaylorSwiftVEVO"), "TaylorSwift");
+        assert_eq!(clean_artist_name("Coldplay, BTS"), "Coldplay");
+        assert_eq!(
+            split_artist_title("NIKI - Every Summertime (Official Music Video)"),
+            Some(("NIKI".to_string(), "Every Summertime".to_string()))
+        );
     }
 
     #[test]

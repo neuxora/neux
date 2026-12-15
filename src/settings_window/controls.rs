@@ -204,6 +204,7 @@ pub fn preview_shell(t: f32, cx: f32, top: f32, w: f32, h: f32, drop: f32) -> ((
 /// Cached DirectWrite text formats for the Settings window.
 pub struct Fmts {
     pub label: IDWriteTextFormat,
+    pub label_bold: IDWriteTextFormat,
     pub label_right: IDWriteTextFormat,
     pub label_center: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
@@ -273,18 +274,19 @@ impl Painter<'_> {
         };
     }
 
-    /// iOS Settings colored squircle badge (22x22 px, radius 6 px) with crisp SF-style Direct2D vector icon.
+    /// iOS Settings colored squircle badge (24x24 px, radius 6.5 px) with crisp SF-style Direct2D vector icon.
     pub fn ios_badge(&self, r: Rect, bg: Rgba, ic: Icon) {
-        let radii = [6.0; 4];
+        let rad = 6.5;
+        let radii = [rad; 4];
         let bounds = (r.x, r.y, r.right(), r.bottom());
         self.squircle(bounds, radii, 0.0, bg);
-        self.stroke_squircle(bounds, radii, 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
+        self.stroke_squircle(bounds, radii, 0.0, Rgba::hex(0xFFFFFF, 0.24), 0.75);
         crate::render::icons::draw_icon_on_ctx(
             self.ctx,
             self.factory,
             ic,
             (r.x + r.w * 0.5, r.y + r.h * 0.5),
-            13.0,
+            D4::SIDEBAR_ICON,
             Rgba::hex(0xFFFFFF, 1.0),
             1.0,
         );
@@ -362,30 +364,30 @@ impl Painter<'_> {
         };
     }
 
-    // ---- iOS Liquid Glass controls ----
+    // ---- iOS 26 Liquid Glass capsule controls ----
 
-    /// iOS Toggle Switch: 42x24 px capsule, `#30D158` on / `#39393D` off, white thumb with soft
-    /// drop shadow and horizontal press-stretch feel during spring transitions.
+    /// iOS 26 Toggle Switch: 48x28 px capsule, `#30D158` on / `#39393F` off, 24x24 white thumb
+    /// that elongates horizontally into a glossy glass pill during press/transition.
     pub fn toggle(&self, r: Rect, t: f32, hover: bool) {
         let pill = Rect::new(
-            r.x + (r.w - 42.0) * 0.5,
-            r.y + (r.h - 24.0) * 0.5,
-            42.0,
-            24.0,
+            r.x + (r.w - L::TOGGLE_W) * 0.5,
+            r.y + (r.h - L::TOGGLE_H) * 0.5,
+            L::TOGGLE_W,
+            L::TOGGLE_H,
         );
-        let off_bg = Rgba::hex(0x39393D, 1.0);
-        let track_col = mix(off_bg, D4::TOGGLE_ON, t);
-        self.fill_rr(pill, 12.0, track_col);
+        let pill_r = L::TOGGLE_H * 0.5;
+        let track_col = mix(L::TOGGLE_OFF, D4::TOGGLE_ON, t);
+        self.fill_rr(pill, pill_r, track_col);
         if hover {
-            self.fill_rr(pill, 12.0, Rgba::hex(0xFFFFFF, 0.08));
+            self.fill_rr(pill, pill_r, Rgba::hex(0xFFFFFF, 0.08));
         }
-        let rim_alpha = lerp(0.08, 0.16, t.clamp(0.0, 1.0));
-        self.stroke_rr(pill, 12.0, Rgba::hex(0xFFFFFF, rim_alpha), 1.0);
+        let rim_alpha = lerp(0.10, 0.20, t.clamp(0.0, 1.0));
+        self.stroke_rr(pill, pill_r, Rgba::hex(0xFFFFFF, rim_alpha), 1.0);
 
-        // White thumb (20 px tall) with horizontal stretch during motion / hover.
-        let thumb_d = 20.0;
+        // White thumb (24x24) that elongates horizontally into a glossy glass pill during motion.
+        let thumb_d = 24.0;
         let mid_motion = 1.0 - (2.0 * t.clamp(0.0, 1.0) - 1.0).abs();
-        let stretch = mid_motion * 4.5 + if hover { 1.5 } else { 0.0 };
+        let stretch = mid_motion * 6.5 + if hover { 2.0 } else { 0.0 };
         let thumb_w = thumb_d + stretch;
         let travel_l = pill.x + 2.0;
         let travel_r = pill.right() - 2.0 - thumb_w;
@@ -395,41 +397,47 @@ impl Painter<'_> {
 
         // Soft drop shadow beneath the thumb.
         self.fill_rr(
-            Rect::new(thumb.x - 0.5, thumb.y + 1.25, thumb.w + 1.0, thumb.h + 0.5),
+            Rect::new(thumb.x - 0.5, thumb.y + 1.5, thumb.w + 1.0, thumb.h + 0.5),
             thumb_d * 0.5,
-            Rgba::hex(0x000000, 0.30),
+            Rgba::hex(0x000000, 0.34),
         );
-        self.fill_rr(thumb, thumb_d * 0.5, L::KNOB);
+        // During active spring motion, shift toward a glossy translucent glass pill with bright rim.
+        let glass_alpha = lerp(1.0, 0.86, mid_motion);
+        self.fill_rr(thumb, thumb_d * 0.5, L::KNOB.with_alpha(glass_alpha));
+        if mid_motion > 0.05 || hover {
+            let rim_a = (0.35 + mid_motion * 0.55).min(0.95);
+            self.stroke_rr(thumb, thumb_d * 0.5, Rgba::hex(0xFFFFFF, rim_a), 1.0);
+        }
     }
 
-    /// iOS Slider: 4 px rounded track, iOS accent fill (`#0A84FF`), 18 px white circular thumb
+    /// iOS 26 Slider: 4 px rounded track, `#0A84FF` iOS Blue active fill, 20 px white circular knob
     /// with soft drop shadow.
     pub fn slider(&self, area: Rect, t: f32, label: &str, hover: bool) {
         let cy = area.y + area.h * 0.5;
         let track = Rect::new(area.x, cy - L::SLIDER_TRACK_H * 0.5, area.w, L::SLIDER_TRACK_H);
-        self.fill_rr(track, L::SLIDER_TRACK_H * 0.5, Rgba::hex(0x39393D, 1.0));
+        self.fill_rr(track, L::SLIDER_TRACK_H * 0.5, L::TOGGLE_OFF);
         let kx = area.x + t.clamp(0.0, 1.0) * area.w;
         let filled = Rect::new(area.x, track.y, (kx - area.x).max(0.0), track.h);
         self.fill_rr(filled, L::SLIDER_TRACK_H * 0.5, L::ACCENT);
 
-        let kr = if hover { 9.5 } else { 9.0 };
-        // Layered soft shadow under the 18 px white thumb.
-        self.fill_circle(kx, cy + 1.5, kr + 0.8, Rgba::hex(0x000000, 0.32));
-        self.fill_circle(kx, cy + 0.5, kr + 0.3, Rgba::hex(0x000000, 0.16));
+        let kr = if hover { L::SLIDER_KNOB_R + 0.6 } else { L::SLIDER_KNOB_R };
+        // Layered soft shadow under the 20 px white circular thumb.
+        self.fill_circle(kx, cy + 1.8, kr + 1.0, Rgba::hex(0x000000, 0.34));
+        self.fill_circle(kx, cy + 0.6, kr + 0.4, Rgba::hex(0x000000, 0.18));
         self.fill_circle(kx, cy, kr, L::KNOB);
 
         let lr = Rect::new(area.right() + 10.0, area.y, L::SLIDER_LABEL_W - 10.0, area.h);
         self.text(label, lr, &self.f.small_right, Rgba::hex(0x8E8E93, 1.0));
     }
 
-    /// iOS Segmented Control: dark capsule track (`#2C2C2E`) with elevated glass/light-tinted
-    /// sliding thumb pill and subtle specular border.
+    /// iOS 26 Segmented Control: dark capsule track (`#2C2C32`, radius 9) with elevated
+    /// glass-tinted spring-sliding thumb pill + specular rim.
     pub fn segmented(&self, area: Rect, labels: &[String], sel: Option<usize>, pos: f32, hover: Option<usize>) {
-        let track_r = area.h * 0.5;
-        self.fill_rr(area, track_r, Rgba::hex(0x2C2C2E, 1.0));
-        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.06), 1.0);
+        let track_r = L::CTL_RADIUS;
+        self.fill_rr(area, track_r, Rgba::hex(0x2C2C32, 1.0));
+        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.08), 1.0);
         let segs = seg_rects(area, labels.len());
-        let pill_r = (area.h - 4.0) * 0.5;
+        let pill_r = (track_r - 2.0).max(4.0);
         for (i, r) in segs.iter().enumerate() {
             if hover == Some(i) && sel != Some(i) {
                 self.fill_rr(
@@ -442,12 +450,12 @@ impl Painter<'_> {
         if let (Some(_), Some(first)) = (sel, segs.first()) {
             let cap = Rect::new(first.x + 2.0 + first.w * pos, first.y + 2.0, first.w - 4.0, first.h - 4.0);
             self.fill_rr(
-                Rect::new(cap.x, cap.y + 1.0, cap.w, cap.h),
+                Rect::new(cap.x, cap.y + 1.25, cap.w, cap.h),
                 pill_r,
-                Rgba::hex(0x000000, 0.28),
+                Rgba::hex(0x000000, 0.30),
             );
-            self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.20));
-            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.24), 1.0);
+            self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.19));
+            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.28), 1.0);
         }
         for (i, r) in segs.iter().enumerate() {
             let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
@@ -456,36 +464,57 @@ impl Painter<'_> {
         }
     }
 
+    /// iOS 26 Inline Picker Pill: clean translucent value pill + subtle SF `Icon::ChevronDown`.
     pub fn dropdown(&self, r: Rect, text: &str, open: bool, hover: bool, dim: bool) {
-        let bg = if hover || open {
-            Rgba::hex(0x3A3A3C, 1.0)
+        let rad = r.h * 0.5;
+        let bg = if open {
+            Rgba::hex(0x0A84FF, 0.20)
+        } else if hover {
+            Rgba::hex(0xFFFFFF, 0.11)
         } else {
-            Rgba::hex(0x2C2C2E, 1.0)
+            Rgba::hex(0xFFFFFF, 0.055)
         };
-        self.fill_rr(r, L::CTL_RADIUS, bg);
+        self.fill_rr(r, rad, bg);
         let border = if open {
-            L::ACCENT.with_alpha(0.75)
+            L::ACCENT.with_alpha(0.65)
+        } else if hover {
+            Rgba::hex(0xFFFFFF, 0.16)
         } else {
-            Rgba::hex(0xFFFFFF, 0.10)
+            Rgba::hex(0xFFFFFF, 0.08)
         };
-        self.stroke_rr(r, L::CTL_RADIUS, border, 1.0);
-        let col = if dim { L::TEXT_DIM } else { L::TEXT };
-        self.text(text, Rect::new(r.x + 12.0, r.y, r.w - 34.0, r.h), &self.f.label, col);
-        let cx = r.right() - 15.0;
-        let cy = r.y + r.h * 0.5;
-        self.line(cx - 4.0, cy - 2.0, cx, cy + 2.0, L::TEXT_DIM, 1.5);
-        self.line(cx, cy + 2.0, cx + 4.0, cy - 2.0, L::TEXT_DIM, 1.5);
+        self.stroke_rr(r, rad, border, 1.0);
+        let col = if dim {
+            L::TEXT_FAINT
+        } else if open {
+            Rgba::hex(0xFFFFFF, 1.0)
+        } else {
+            Rgba::hex(0xD1D1D6, 1.0)
+        };
+        self.text(text, Rect::new(r.x + 12.0, r.y, r.w - 34.0, r.h), &self.f.label_right, col);
+        let chevron_col = if open { L::ACCENT } else { L::TEXT_DIM };
+        crate::render::icons::draw_icon_on_ctx(
+            self.ctx,
+            self.factory,
+            Icon::ChevronDown,
+            (r.right() - 14.0, r.y + r.h * 0.5),
+            11.0,
+            chevron_col,
+            1.0,
+        );
     }
 
+    /// Rounded frosted glass popover menu for dropdown pickers.
     pub fn popup(&self, popup: Rect, labels: &[String], sel: Option<usize>, hover: Option<usize>) {
+        let rad = 14.0;
         // Soft popover drop shadow.
         self.fill_rr(
-            Rect::new(popup.x - 1.0, popup.y + 3.0, popup.w + 2.0, popup.h + 2.0),
-            13.0,
-            Rgba::hex(0x000000, 0.48),
+            Rect::new(popup.x - 2.0, popup.y + 4.0, popup.w + 4.0, popup.h + 4.0),
+            rad + 2.0,
+            Rgba::hex(0x000000, 0.52),
         );
-        self.fill_rr(popup, 12.0, Rgba::hex(0x242426, 0.98));
-        self.stroke_rr(popup, 12.0, Rgba::hex(0xFFFFFF, 0.14), 1.0);
+        self.fill_rr(popup, rad, L::POPUP_BG);
+        self.fill_rr(popup, rad, Rgba::hex(0xFFFFFF, 0.04));
+        self.stroke_rr(popup, rad, Rgba::hex(0xFFFFFF, 0.20), 1.0);
         for (i, label) in labels.iter().enumerate() {
             let r = Rect::new(
                 popup.x + 4.0,
@@ -494,15 +523,20 @@ impl Painter<'_> {
                 L::DROP_OPT_H,
             );
             if hover == Some(i) {
-                self.fill_rr(r, 8.0, Rgba::hex(0xFFFFFF, 0.14));
+                self.fill_rr(r, 9.0, Rgba::hex(0xFFFFFF, 0.14));
             }
-            let col = L::TEXT;
-            self.text(label, Rect::new(r.x + 24.0, r.y, r.w - 28.0, r.h), &self.f.label, col);
+            let col = if sel == Some(i) { Rgba::hex(0xFFFFFF, 1.0) } else { L::TEXT };
+            self.text(label, Rect::new(r.x + 26.0, r.y, r.w - 30.0, r.h), &self.f.label, col);
             if sel == Some(i) {
-                let cx = r.x + 11.0;
-                let cy = r.y + r.h * 0.5;
-                self.line(cx - 4.0, cy, cx - 1.0, cy + 3.0, L::ACCENT, 1.8);
-                self.line(cx - 1.0, cy + 3.0, cx + 4.0, cy - 3.0, L::ACCENT, 1.8);
+                crate::render::icons::draw_icon_on_ctx(
+                    self.ctx,
+                    self.factory,
+                    Icon::Check,
+                    (r.x + 12.0, r.y + r.h * 0.5),
+                    11.5,
+                    L::ACCENT,
+                    1.0,
+                );
             }
         }
     }

@@ -2212,11 +2212,21 @@ mod win_app {
             };
             let bus = self.bus.clone();
             self.tokio_rt.spawn(async move {
-                if let Ok(Some(res)) = search_lyrics(&title, &artist, album.as_deref(), dur).await {
-                    bus.emit(AppEvent::LyricsUpdated {
-                        track_key: key,
-                        lyrics: res,
-                    });
+                for attempt in 0..2 {
+                    match search_lyrics(&title, &artist, album.as_deref(), dur).await {
+                        Ok(Some(res)) => {
+                            bus.emit(AppEvent::LyricsUpdated {
+                                track_key: key,
+                                lyrics: res,
+                            });
+                            break;
+                        }
+                        Ok(None) => break,
+                        Err(_) if attempt == 0 => {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        }
+                        Err(_) => break,
+                    }
                 }
             });
         }
