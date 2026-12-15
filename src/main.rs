@@ -105,6 +105,7 @@ mod win_app {
     use crate::render::pages::PageAction;
     use crate::render::pages::runtime::{PageEffect, PagesRuntime};
     use crate::render::quick::ask::{self as askui, AskEffect, AskUi};
+    use crate::render::quick::clip_pill::{self, ClipAction, ClipPill};
     use crate::render::quick::ocr_toast::{self, OcrToast, ToastAction, ToastKind};
     use crate::render::text_input::{classify_key, KeyAction};
     use crate::services::ask as ask_svc;
@@ -219,6 +220,10 @@ mod win_app {
         /// Quick tools: Ask Xarr panel, Smart OCR toast, OCR capture in flight.
         ask: Option<AskUi>,
         ocr_toast: Option<OcrToast>,
+        /// Smart clipboard suggestion pill (4 s), its id counter, and a URL to open after the borrow.
+        clip_pill: Option<ClipPill>,
+        clip_seq: u64,
+        pending_url: Option<String>,
         ocr_running: bool,
         /// Keyed springs for D1 motion (page slide, indicator, play morph, hover bump).
         motion: Motion,
@@ -313,6 +318,7 @@ mod win_app {
         Open(Arc<ShelfStore>, String),
         Drag(Arc<ShelfStore>, String),
         Settings(Arc<SettingsStore>, EventBus),
+        OpenUrl(String),
     }
 
     /// Run `f` on the app state if it is not currently borrowed.
@@ -822,6 +828,8 @@ mod win_app {
                 (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
             } else if !self.pages.peeks.is_empty() {
                 (4, PILL_REMINDER)
+            } else if self.clip_pill.is_some() {
+                (4, PILL_REMINDER)
             } else if self.settings.general.live_activities && self.activities.primary().is_some() {
                 (3, crate::render::tokens::PILL_ACTIVITY)
             } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
@@ -873,6 +881,9 @@ mod win_app {
                 return;
             }
             self.overlay_state.set_expanded(expanded);
+            if expanded {
+                self.clip_pill = None;
+            }
             if !expanded {
                 self.ask = None;
                 self.audio_picker_open = false;
@@ -920,7 +931,61 @@ mod win_app {
 
         /// Hover must not auto-expand the island over a reminder peek or the OCR toast.
         fn hover_open_allowed(&self) -> bool {
-            self.pages.peeks.is_empty() && self.ocr_toast.is_none()
+            self.pages.peeks.is_empty() && self.ocr_toast.is_none() && self.clip_pill.is_none()
+        }
+
+        /// New clipboard text -> suggestion pill (never while expanded, muted by Flow mode, or on replay).
+        fn on_clipboard_items(&mut self, items: Vec<ClipboardItem>) {
+            let prev_max = self.clip_items.iter().map(|i| i.timestamp).max().unwrap_or(0);
+            let newest = items.iter().max_by_key(|i| i.timestamp).cloned();
+            self.clip_items = items;
+            let Some(n) = newest else { return };
+            let fresh = n.timestamp > prev_max
+                && chrono::Utc::now().timestamp_millis() - n.timestamp < 3000;
+            if !fresh
+                || !self.settings.shelf.smart_clipboard
+                || self.overlay_state.is_expanded()
+                || self.in_flow_mute()
+            {
+                return;
+            }
+            let Some(sugg) = crate::services::smart_clip::classify_clip(&n.text) else {
+                return;
+            };
+            self.clip_seq += 1;
+            let id = self.clip_seq;
+            if let crate::services::smart_clip::ClipSuggestion::Currency { amount, from, to } = sugg.clone() {
+                let bus = self.bus.clone();
+                self.tokio_rt.spawn(async move {
+                    let result = crate::services::currency::convert_currency(amount, &from, &to)
+                        .await
+                        .map(|r| {
+                            use crate::services::ask::fmt_number;
+                            format!("{} {} = {} {}", fmt_number(r.amount), r.from, fmt_number(r.result), r.to)
+                        });
+                    bus.emit(AppEvent::ClipConverted { id, result });
+                });
+            }
+            self.clip_pill = Some(ClipPill::new(id, sugg));
+            self.sync_target_springs();
+        }
+
+        fn run_clip_action(&mut self, act: ClipAction) {
+            match act {
+                ClipAction::Copy(text) => {
+                    self.tokio_rt.spawn_blocking(move || {
+                        let _ = crate::platform::clipboard::set_clipboard_unicode_text(&text);
+                    });
+                }
+                // ShellExecute may pump messages: wnd_proc opens it after the APP borrow ends.
+                ClipAction::Open(url) => self.pending_url = Some(clip_pill::open_target(&url)),
+                ClipAction::AddTodo(text) => {
+                    let _ = self.pages.todo.add(&text, crate::services::todo::now_naive());
+                }
+            }
+            self.clip_pill = None;
+            self.sync_target_springs();
+            self.render_frame();
         }
 
         /// Ctrl+Alt+Space (toggle) or OCR handoff (`context`): open the Ask Xarr panel in input mode.
@@ -1025,6 +1090,16 @@ mod win_app {
         fn tick_quick(&mut self) {
             if self.ocr_toast.as_ref().is_some_and(|t| t.expired(Instant::now())) {
                 self.ocr_toast = None;
+                self.sync_target_springs();
+            }
+            // Smart clipboard pill: hover keeps it open, otherwise it leaves after SHOW_SECS.
+            let now = Instant::now();
+            if self.pointer_inside {
+                if let Some(p) = self.clip_pill.as_mut() {
+                    p.since = now;
+                }
+            } else if self.clip_pill.as_ref().is_some_and(|p| p.expired(now)) {
+                self.clip_pill = None;
                 self.sync_target_springs();
             }
         }
@@ -1559,6 +1634,10 @@ mod win_app {
                         compact_opacity,
                     );
                 }
+            } else if compact_opacity > 0.02 && self.mode == 4 && self.clip_pill.is_some() {
+                if let Some(p) = self.clip_pill.as_mut() {
+                    clip_pill::draw(&self.compositor, &mut self.motion, &pill, p, self.hover_logical, compact_opacity);
+                }
             } else if compact_opacity > 0.02 && self.mode == 3 && self.activities.primary().is_some() {
                 if let Some((a, extra)) = self.activities.primary() {
                     use crate::services::activities::ActState;
@@ -1971,8 +2050,25 @@ mod win_app {
                         need_render = true;
                     }
                     AppEvent::ClipboardUpdated(items) => {
-                        self.clip_items = items;
+                        self.on_clipboard_items(items);
                         need_render = true;
+                    }
+                    AppEvent::ClipConverted { id, result } => {
+                        if self.clip_pill.as_ref().is_some_and(|p| p.id == id) {
+                            match result {
+                                Ok(text) => {
+                                    if let Some(p) = self.clip_pill.as_mut() {
+                                        p.answer = Some(text);
+                                        p.since = Instant::now();
+                                    }
+                                }
+                                Err(_) => {
+                                    self.clip_pill = None;
+                                    self.sync_target_springs();
+                                }
+                            }
+                            need_render = true;
+                        }
                     }
                     AppEvent::NotificationsUpdated(items) => {
                         self.notifications = items;
@@ -2179,6 +2275,12 @@ mod win_app {
                     if let Some(a) = hit {
                         self.handle_peek_action(a);
                         return;
+                    }
+                    if self.pages.peeks.is_empty() {
+                        if let Some(act) = self.clip_pill.as_ref().and_then(|p| p.click(lx, ly)) {
+                            self.run_clip_action(act);
+                            return;
+                        }
                     }
                 }
                 if self.current_pill_rect().contains_logical(lx, ly) {
@@ -2472,6 +2574,9 @@ mod win_app {
                 ask: None,
                 ocr_toast: None,
                 activities: Default::default(),
+                clip_pill: None,
+                clip_seq: 0,
+                pending_url: None,
                 ocr_running: false,
                 motion: Motion::new(),
                 page_out: None,
@@ -2823,6 +2928,9 @@ mod win_app {
                         let _ = SetCapture(hwnd);
                     } else {
                         app.handle_left_click(lx, ly);
+                        if let Some(url) = app.pending_url.take() {
+                            deferred = Some(Deferred::OpenUrl(url));
+                        }
                     }
                     handled = true;
                 }
@@ -2998,6 +3106,17 @@ mod win_app {
             }
             Some(Deferred::Settings(store, bus)) => {
                 let _ = crate::settings_window::open(store, bus);
+            }
+            Some(Deferred::OpenUrl(url)) => {
+                let target = windows::core::HSTRING::from(url);
+                windows::Win32::UI::Shell::ShellExecuteW(
+                    None,
+                    windows::core::w!("open"),
+                    &target,
+                    None,
+                    None,
+                    windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+                );
             }
             None => {}
         }

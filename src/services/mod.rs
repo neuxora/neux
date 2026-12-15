@@ -10,6 +10,7 @@ pub mod lrclib;
 pub mod math;
 pub mod mood;
 pub mod notes;
+pub mod smart_clip;
 pub mod prayer_calc;
 pub mod prayer_runtime;
 pub mod store;

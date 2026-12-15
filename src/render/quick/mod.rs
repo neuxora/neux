@@ -2,4 +2,5 @@
 //! Smart OCR result toast. Win32 plumbing (input focus mode, hotkeys) stays in `main.rs`.
 
 pub mod ask;
+pub mod clip_pill;
 pub mod ocr_toast;
