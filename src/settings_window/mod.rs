@@ -472,7 +472,7 @@ fn search_clear_rect() -> Rect {
     Rect::new(r.right() - 25.0, r.y + 4.0, 22.0, 22.0)
 }
 
-/// Apple-ID-style XarrIsland Identity Header Card directly below the search bar.
+/// Apple-ID-style Neux Identity Header Card directly below the search bar.
 fn identity_card_rect() -> Rect {
     let sb = floating_sidebar_rect();
     Rect::new(sb.x + 10.0, 76.0, sb.w - 20.0, 48.0)
@@ -597,7 +597,7 @@ impl Win {
         }
         match s {
             Section::Display => self.monitors = enumerate_monitors(),
-            Section::AskXarr => self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path()),
+            Section::AskNeux => self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path()),
             _ => {}
         }
         self.invalidate();
@@ -1346,7 +1346,7 @@ impl Win {
 
     /// Floating Inset Liquid Glass Sidebar (macOS Tahoe / iPadOS 26 style):
     /// rounded glass panel inset 10 px from left/top/bottom, traffic lights, search bar,
-    /// Apple-ID-style XarrIsland identity card, and scrollable category list.
+    /// Apple-ID-style Neux identity card, and scrollable category list.
     fn draw_floating_sidebar(&self, p: &Painter) {
         let sb = floating_sidebar_rect();
         let rad = L::SIDEBAR_RADIUS;

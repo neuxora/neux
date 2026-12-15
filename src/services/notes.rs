@@ -1,4 +1,4 @@
-//! Quick scratchpad notes persisted atomically to `%APPDATA%\XarrIsland\data\notes.json`.
+//! Quick scratchpad notes persisted atomically to `%APPDATA%\Neux\data\notes.json`.
 //!
 //! Keeps at most `MAX_NOTES` (12) notes ordered newest-first.
 
@@ -36,7 +36,7 @@ impl Default for NotesStore {
 }
 
 impl NotesStore {
-    /// Load notes from `%APPDATA%\XarrIsland\data\notes.json`.
+    /// Load notes from `%APPDATA%\Neux\data\notes.json`.
     pub fn load() -> Self {
         Self::load_at(app_data_dir().join("data").join("notes.json"))
     }
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn json_roundtrip_persists_atomically() {
         let tmp = std::env::temp_dir().join(format!(
-            "xarrisland_notes_test_{}.json",
+            "neux_notes_test_{}.json",
             std::process::id()
         ));
         let _ = std::fs::remove_file(&tmp);

@@ -1,6 +1,6 @@
 //! Quick Notes page — compact 452 x 176 2-column layout with faint vertical hairline:
 //! Left column: quick input field (`NoteField`) + `+` add button (`NoteAdd`) + 2 action pills
-//! (`Copy` -> `NoteCopy(idx)`, `Ask Xarr` -> `NoteAsk(idx)`).
+//! (`Copy` -> `NoteCopy(idx)`, `Ask Neux` -> `NoteAsk(idx)`).
 //! Right column: 1px-bordered dark card (`r=14`) listing up to 4 saved notes (`NoteSelect(i)` /
 //! `NoteDelete(i)`), or centered muted "No notes yet.".
 
@@ -82,7 +82,7 @@ pub unsafe fn draw(
         HAIRLINE.fade(alpha),
     );
 
-    // ---- Left column: micro-header, quick input + add button, preview, Copy + Ask Xarr pills
+    // ---- Left column: micro-header, quick input + add button, preview, Copy + Ask Neux pills
     put_text(
         comp,
         "QUICK NOTE",
@@ -137,7 +137,7 @@ pub unsafe fn draw(
         alpha,
     );
 
-    // 2 compact action pills: [Copy] [Ask Xarr]
+    // 2 compact action pills: [Copy] [Ask Neux]
     let btn_y = y0 + 68.0;
     let btn_h = 26.0;
     let gap = 6.0;
@@ -169,7 +169,7 @@ pub unsafe fn draw(
         hits.page_actions.push((PageAction::NoteCopy(sel_idx), copy_r));
     }
 
-    // Pill 2: Ask Xarr
+    // Pill 2: Ask Neux
     let kh = ui.hover_t("notes.ask", ask_r);
     let kp = ui.spring("notes.ask.p", is_hot(ui.press, ask_r) as u8 as f32, MotionPreset::Press);
     let k_scale = 1.0 - (1.0 - el::PRESS_SCALE) * kp.clamp(0.0, 1.2);

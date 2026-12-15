@@ -1,5 +1,5 @@
 //! Smart OCR toast: compact pill with the recognized text preview and an
-//! "Ask about this text" button that hands the text into Ask Xarr.
+//! "Ask about this text" button that hands the text into Ask Neux.
 
 use std::time::{Duration, Instant};
 

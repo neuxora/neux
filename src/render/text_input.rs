@@ -1,4 +1,4 @@
-//! Reusable single-line text buffer for the overlay's "input focus mode" (To-do now, Ask Xarr later).
+//! Reusable single-line text buffer for the overlay's "input focus mode" (To-do now, Ask Neux later).
 //!
 //! Pure editing logic only; the Win32 side (clearing `WS_EX_NOACTIVATE`, foreground, `WM_CHAR` /
 //! `WM_KEYDOWN` routing) lives in `main.rs`.

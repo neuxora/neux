@@ -1,5 +1,5 @@
 //! Smart clipboard: classify freshly copied text into one actionable suggestion (currency amount,
-//! math expression, URL, text with a time). Reuses the Ask Xarr parsers; no UI code here.
+//! math expression, URL, text with a time). Reuses the Ask Neux parsers; no UI code here.
 
 use crate::services::ask::{self, fmt_number, Intent};
 

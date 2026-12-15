@@ -1,4 +1,4 @@
-//! Translate mode helpers for Ask Xarr: language table and prompt (translation runs through Gemini).
+//! Translate mode helpers for Ask Neux: language table and prompt (translation runs through Gemini).
 
 /// The 25 supported languages (`code`, display name). Source may additionally be `auto`.
 pub const LANGS: [(&str, &str); 25] = [
