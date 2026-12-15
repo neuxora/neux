@@ -207,15 +207,15 @@ pub fn draw(
     let sky_blue = Rgba::hex(0x5AC8FA, 1.0);
     let hairline = Rgba::hex(0xFFFFFF, 0.10);
     let total_w = (right - left).max(200.0);
-    let y0 = content_top + ((h - 104.0) * 0.5).max(2.0);
+    let y0 = content_top + ((h - 94.0) * 0.5).max(1.0);
 
-    let div_x = left + total_w * 0.43;
-    let l_right = div_x - 16.0;
-    let r_left = div_x + 16.0;
+    let div_x = left + total_w * 0.41;
+    let l_right = div_x - 12.0;
+    let r_left = div_x + 12.0;
 
     // Faint vertical hairline divider.
     comp.fill_squircle(
-        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 98.0).min(content_bottom - 6.0)),
+        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 92.0).min(content_bottom - 4.0)),
         0.0,
         hairline.fade(alpha),
     );
@@ -250,14 +250,14 @@ pub fn draw(
     comp.text(
         next_label,
         TextStyle::Caption,
-        rect(left, y0, (left + next_w + 4.0).min(l_right), y0 + 16.0),
+        rect(left, y0, (left + next_w + 4.0).min(l_right), y0 + 15.0),
         colors::TEXT_SECONDARY.fade(alpha),
         Align::Leading,
     );
     comp.text(
         city,
         TextStyle::Caption,
-        rect((left + next_w + 6.0).min(l_right - 20.0), y0, l_right, y0 + 16.0),
+        rect((left + next_w + 5.0).min(l_right - 20.0), y0, l_right, y0 + 15.0),
         sky_blue.fade(alpha),
         Align::Leading,
     );
@@ -265,17 +265,17 @@ pub fn draw(
     comp.text(
         &view.next_name,
         TextStyle::Display,
-        rect(left, y0 + 16.0, l_right, y0 + 54.0),
+        rect(left, y0 + 15.0, l_right, y0 + 51.0),
         colors::TEXT_PRIMARY.fade(alpha),
         Align::Leading,
     );
 
-    let time_y = y0 + 60.0;
+    let time_y = y0 + 55.0;
     let time_w = comp.measure_text(next_time, TextStyle::Title, true);
     comp.text_tnum(
         next_time,
         TextStyle::Title,
-        rect(left, time_y, (left + time_w + 4.0).min(l_right), time_y + 18.0),
+        rect(left, time_y, (left + time_w + 4.0).min(l_right), time_y + 17.0),
         colors::TEXT_PRIMARY.fade(alpha),
         Align::Leading,
     );
@@ -283,18 +283,18 @@ pub fn draw(
     comp.text_tnum(
         &in_text,
         TextStyle::Compact,
-        rect((left + time_w + 8.0).min(l_right - 24.0), time_y + 1.0, l_right, time_y + 18.0),
+        rect((left + time_w + 6.0).min(l_right - 24.0), time_y + 1.0, l_right, time_y + 17.0),
         sky_blue.fade(alpha),
         Align::Leading,
     );
 
-    progress_bar(comp, left, l_right, y0 + 89.0, interval_prog, sky_blue, alpha);
+    progress_bar(comp, left, l_right, y0 + 82.0, interval_prog, sky_blue, alpha);
 
     // ---- Right column: glowing cyan-to-purple sky-arc + 5 prayers horizontally below baseline
-    let arc_l = r_left + 8.0;
-    let arc_r = right - 8.0;
-    let base_y = y0 + 64.0;
-    let arc_h = 46.0;
+    let arc_l = r_left + 6.0;
+    let arc_r = right - 6.0;
+    let base_y = y0 + 58.0;
+    let arc_h = 41.0;
     let day_span = (mins[4] - mins[0]).max(60.0);
     let prayer_us: [f32; 5] = std::array::from_fn(|i| {
         ((mins[i] - mins[0]) / day_span).clamp(0.02, 0.94)
@@ -304,11 +304,13 @@ pub fn draw(
     }
 
     // 5 prayers horizontally below baseline.
-    let col_w = (right - r_left) / 5.0;
-    let name_y = base_y + 7.0;
-    let tm_y = name_y + 14.0;
+    let strip_l = r_left - 2.0;
+    let strip_r = right + 2.0;
+    let col_w = (strip_r - strip_l) / 5.0;
+    let name_y = base_y + 6.0;
+    let tm_y = name_y + 13.0;
     for (i, (name, time)) in view.rows.iter().enumerate() {
-        let cx0 = r_left + i as f32 * col_w;
+        let cx0 = strip_l + i as f32 * col_w;
         let cx1 = cx0 + col_w;
         let hot = view.highlight == Some(i);
         let name_col = if hot {

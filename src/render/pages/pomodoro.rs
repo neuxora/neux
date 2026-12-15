@@ -113,19 +113,19 @@ pub unsafe fn draw(
     let left = pill.left + hl::SIDE_PAD;
     let right = pill.right() - hl::SIDE_PAD;
     let total_w = (right - left).max(200.0);
-    let h = (content_bottom - content_top).max(96.0);
-    let y0 = content_top + ((h - 104.0) * 0.5).max(2.0);
+    let h = (content_bottom - content_top).max(88.0);
+    let y0 = content_top + ((h - 94.0) * 0.5).max(1.0);
 
-    let div_x = left + total_w * 0.43;
-    let l_right = div_x - 16.0;
-    let r_left = div_x + 18.0;
+    let div_x = left + total_w * 0.42;
+    let l_right = div_x - 12.0;
+    let r_left = div_x + 14.0;
 
     let accent = if t.phase == Phase::Focus { FOCUS_PURPLE } else { colors::GREEN };
     let status_accent = if t.phase == Phase::Focus { FOCUS_PURPLE_TEXT } else { colors::GREEN };
 
     // Faint 1px vertical hairline divider.
     comp.fill_squircle(
-        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 98.0).min(content_bottom - 6.0)),
+        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 92.0).min(content_bottom - 4.0)),
         0.0,
         HAIRLINE.fade(alpha),
     );
@@ -135,7 +135,7 @@ pub unsafe fn draw(
         comp,
         &phase_header(t.phase, t.done_in_round),
         TextStyle::Caption,
-        HitRect::new(left, y0, l_right, y0 + 16.0),
+        HitRect::new(left, y0, l_right, y0 + 15.0),
         colors::TEXT_SECONDARY,
         Align::Leading,
         alpha,
@@ -145,7 +145,7 @@ pub unsafe fn draw(
         comp,
         &fmt_mmss(t.remaining_ms),
         TextStyle::Display,
-        HitRect::new(left, y0 + 16.0, l_right, y0 + 54.0),
+        HitRect::new(left, y0 + 14.0, l_right, y0 + 50.0),
         colors::TEXT_PRIMARY,
         Align::Leading,
         alpha,
@@ -162,42 +162,42 @@ pub unsafe fn draw(
     };
     let dur_label = format!("{} min", total_phase_ms / 60_000);
     let dur_w = comp.measure_text(&dur_label, TextStyle::Title, true);
-    let status_y = y0 + 62.0;
+    let status_y = y0 + 56.0;
     put_text_tnum(
         comp,
         &dur_label,
         TextStyle::Title,
-        HitRect::new(left, status_y, (left + dur_w + 4.0).min(l_right), status_y + 18.0),
+        HitRect::new(left, status_y, (left + dur_w + 4.0).min(l_right), status_y + 17.0),
         colors::TEXT_PRIMARY,
         Align::Leading,
         alpha,
     );
-    let st_l = (left + dur_w + 8.0).min(l_right - 20.0);
+    let st_l = (left + dur_w + 6.0).min(l_right - 20.0);
     put_text(
         comp,
         state_label,
         TextStyle::Compact,
-        HitRect::new(st_l, status_y + 1.0, l_right, status_y + 18.0),
+        HitRect::new(st_l, status_y + 1.0, l_right, status_y + 17.0),
         status_accent,
         Align::Leading,
         alpha,
     );
 
-    let bar_y = y0 + 90.0;
+    let bar_y = y0 + 82.0;
     progress_bar(comp, left, l_right, bar_y, t.progress(s), accent, alpha);
 
     // ---- Right column: header + Start/Pause pill + circular reset button
-    let btn_h = 26.0;
-    let reset_sz = 26.0;
-    let reset_r = HitRect::new(right - reset_sz, y0 + 1.0, right, y0 + 1.0 + reset_sz);
-    let start_w = 78.0;
-    let start_r = HitRect::new(reset_r.left - 8.0 - start_w, y0 + 1.0, reset_r.left - 8.0, y0 + 1.0 + btn_h);
+    let btn_h = 24.0;
+    let reset_sz = 24.0;
+    let reset_r = HitRect::new(right - reset_sz, y0, right, y0 + reset_sz);
+    let start_w = 70.0;
+    let start_r = HitRect::new(reset_r.left - 6.0 - start_w, y0, reset_r.left - 6.0, y0 + btn_h);
 
     put_text(
         comp,
         "This round",
         TextStyle::Body,
-        HitRect::new(r_left, y0 + 3.0, start_r.left - 6.0, y0 + 24.0),
+        HitRect::new(r_left, y0 + 2.0, start_r.left - 4.0, y0 + 22.0),
         colors::TEXT_SECONDARY,
         Align::Leading,
         alpha,
@@ -258,12 +258,12 @@ pub unsafe fn draw(
     hits.page_actions.push((PageAction::FocusReset, reset_r));
 
     // ---- Segmented round bar: 1 · 2 · 3 · 4 · Long
-    let seg_y = y0 + 46.0;
-    let seg_h = 5.5;
+    let seg_y = y0 + 42.0;
+    let seg_h = 5.0;
     let rw = (right - r_left).max(120.0);
-    let dot_gap = 10.0;
-    let long_w = (rw * 0.14).clamp(20.0, 34.0);
-    let seg_w = ((rw - long_w - dot_gap * 4.0) / 4.0).max(18.0);
+    let dot_gap = 8.0;
+    let long_w = (rw * 0.13).clamp(22.0, 30.0);
+    let seg_w = ((rw - long_w - dot_gap * 4.0) / 4.0).max(16.0);
     let filled = t.dots_filled() as usize;
     let active_idx = match t.phase {
         Phase::Focus => (t.done_in_round as usize).min(SESSIONS_PER_ROUND as usize - 1),
@@ -333,7 +333,7 @@ pub unsafe fn draw(
     hits.page_actions.push((PageAction::FocusSkip, long_r));
 
     // ---- Footer summary
-    let footer_y = y0 + 82.0;
+    let footer_y = y0 + 76.0;
     let footer_text = if f.stats.sessions > 0 {
         format!(
             "{} \u{00B7} Today {}m",
@@ -347,7 +347,7 @@ pub unsafe fn draw(
         comp,
         &footer_text,
         TextStyle::Caption,
-        HitRect::new(r_left, footer_y, right, footer_y + 18.0),
+        HitRect::new(r_left, footer_y, right, (footer_y + 16.0).min(content_bottom - 2.0)),
         colors::TEXT_TERTIARY,
         Align::Leading,
         alpha,

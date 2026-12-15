@@ -204,10 +204,10 @@ pub fn page_icon(page_id: &str) -> crate::render::icons::Icon {
     }
 }
 
-/// Top inset of page content inside the expanded island (below the D6 top status bar).
-pub const CONTENT_TOP_INSET: f32 = 34.0;
+/// Top inset of page content inside the expanded island (below the D6/D8 top status bar).
+pub const CONTENT_TOP_INSET: f32 = 32.0;
 /// Bottom space reserved for the page indicator / hover-hold icon dock.
-pub const CONTENT_BOTTOM_INSET: f32 = 28.0;
+pub const CONTENT_BOTTOM_INSET: f32 = 24.0;
 
 /// Short title shown in the top-left of the D6 status bar.
 pub fn page_header_title(page_id: &str) -> &'static str {
@@ -742,17 +742,17 @@ unsafe fn draw_music_page(
     let col_r = if split { split_x - 14.0 } else { right };
 
     // ---- Row 1: top-left rounded square album art + title / artist
-    let art_size = if split { 56.0 } else { 62.0 };
-    let art_y = pill.top + if split { 18.0 } else { 14.0 };
+    let art_size = if split { 50.0 } else { 54.0 };
+    let art_y = pill.top + if split { 16.0 } else { 14.0 };
     let art = HitRect::new(left, art_y, left + art_size, art_y + art_size);
     match album_art {
-        Some(bmp) => fill_bitmap_squircle(comp, bmp, art, 12.0),
-        None => icon_tile(comp, art, 12.0, Icon::MusicNote, icon_size::LEADING, vm.accent, alpha),
+        Some(bmp) => fill_bitmap_squircle(comp, bmp, art, 10.0),
+        None => icon_tile(comp, art, 10.0, Icon::MusicNote, icon_size::LEADING, vm.accent, alpha),
     }
 
-    let text_l = art.right + 14.0;
-    let title_top = pill.top + 38.0;
-    let title_r = HitRect::new(text_l, title_top, col_r, title_top + 20.0);
+    let text_l = art.right + 12.0;
+    let title_top = pill.top + 32.0;
+    let title_r = HitRect::new(text_l, title_top, col_r, title_top + 19.0);
     let title = vm.media.title.as_str();
     let tw = comp.measure_text(title, TextStyle::Title, false);
     if tw > col_r - text_l + 0.5 && !reduced {
@@ -803,7 +803,7 @@ unsafe fn draw_music_page(
     }
 
     // ---- Row 2: single-line inline seek row (`03:53 [thick white bar] -00:09`)
-    let seek_cy = pill.top + 92.0;
+    let seek_cy = pill.top + 82.0;
     let has_dur = vm.media.duration_ms > 0;
     let elapsed_w = if has_dur { 42.0 } else { 0.0 };
     let rem_w = if has_dur { 48.0 } else { 0.0 };
@@ -849,7 +849,7 @@ unsafe fn draw_music_page(
     );
 
     // ---- Row 3: borderless crisp white glyphs (lyrics left | << || >> center | mute right when not split)
-    let ctrl_cy = pill.top + 126.0;
+    let ctrl_cy = pill.top + 116.0;
     let hit_box = |cx: f32| HitRect::new(cx - 16.0, ctrl_cy - 14.0, cx + 16.0, ctrl_cy + 14.0);
 
     // Far left: lyrics quote-bubble toggle
@@ -879,7 +879,7 @@ unsafe fn draw_music_page(
 
     // Center: solid-filled borderless prev / play-pause / next
     let mid = if split { (lyr_cx + 22.0 + col_r) * 0.5 } else { (left + col_r) * 0.5 };
-    let step = if split { 40.0 } else { 46.0 };
+    let step = if split { 36.0 } else { 42.0 };
     let prev_cx = mid - step;
     let play_cx = mid;
     let next_cx = mid + step;
@@ -924,14 +924,14 @@ unsafe fn draw_music_page(
     // ---- Right column (when 2-column lyrics split is open)
     if split {
         comp.fill_squircle(
-            (split_x - 0.5, pill.top + 38.0, split_x + 0.5, content_bottom - 10.0),
+            (split_x - 0.5, pill.top + 34.0, split_x + 0.5, content_bottom - 8.0),
             0.0,
             colors::SEPARATOR.fade(alpha),
         );
-        let rl = split_x + 14.0;
+        let rl = split_x + 12.0;
         let rr = right;
         if vm.lyric_lines.iter().any(|l| l.is_some()) {
-            let cy = (content_top + content_bottom - 6.0) * 0.5;
+            let cy = (content_top + content_bottom - 4.0) * 0.5;
             let (lt, slide) = if reduced { (1.0, 0.0) } else { (vm.lyric_t.clamp(0.0, 1.0), 8.0) };
             let dy = slide * (1.0 - lt);
             if let Some(prev_line) = vm.lyric_lines[0] {
@@ -939,7 +939,7 @@ unsafe fn draw_music_page(
                     comp,
                     prev_line,
                     TextStyle::Body,
-                    HitRect::new(rl, cy - 46.0 + dy * 0.5, rr, cy - 26.0 + dy * 0.5),
+                    HitRect::new(rl, cy - 42.0 + dy * 0.5, rr, cy - 24.0 + dy * 0.5),
                     colors::TEXT_TERTIARY,
                     Align::Leading,
                     alpha * (0.5 + 0.5 * lt),
@@ -949,7 +949,7 @@ unsafe fn draw_music_page(
                 comp.text_wrapped(
                     cur,
                     TextStyle::Title,
-                    rect(rl, cy - 22.0 + dy, rr, cy + 22.0 + dy),
+                    rect(rl, cy - 20.0 + dy, rr, cy + 20.0 + dy),
                     colors::TEXT_PRIMARY.fade(alpha * lt),
                     Align::Leading,
                 );
@@ -959,7 +959,7 @@ unsafe fn draw_music_page(
                     comp,
                     next_line,
                     TextStyle::Body,
-                    HitRect::new(rl, cy + 24.0 + dy * 0.5, rr, cy + 44.0 + dy * 0.5),
+                    HitRect::new(rl, cy + 22.0 + dy * 0.5, rr, cy + 40.0 + dy * 0.5),
                     colors::TEXT_SECONDARY,
                     Align::Leading,
                     alpha * (0.5 + 0.5 * lt),
@@ -968,7 +968,7 @@ unsafe fn draw_music_page(
         } else {
             empty_state(
                 comp,
-                HitRect::new(rl, content_top, rr, content_bottom - 6.0),
+                HitRect::new(rl, content_top, rr, content_bottom - 4.0),
                 Icon::Lyrics,
                 "No synced lyrics",
                 "Lyrics appear here when available",
@@ -1068,12 +1068,12 @@ unsafe fn draw_shelf_page(
             let cx = (tile.left + tile.right) * 0.5;
             let cy = (tile.top + tile.bottom) * 0.5;
             let ic_col = mix(colors::TEXT_SECONDARY, colors::BLUE, d);
-            icons::draw(comp, Icon::Folder, (cx, cy - 18.0), 22.0, ic_col, alpha);
+            icons::draw(comp, Icon::Folder, (cx, cy - 16.0), 20.0, ic_col, alpha);
             put_text(
                 comp,
                 "Drop files here",
                 TextStyle::Title,
-                HitRect::new(tile.left + 12.0, cy - 2.0, tile.right - 12.0, cy + 16.0),
+                HitRect::new(tile.left + 12.0, cy - 2.0, tile.right - 12.0, cy + 14.0),
                 colors::TEXT_PRIMARY,
                 Align::Center,
                 alpha,
@@ -1082,7 +1082,7 @@ unsafe fn draw_shelf_page(
                 comp,
                 "Drag out anytime \u{00B7} click to open or copy",
                 TextStyle::Caption,
-                HitRect::new(tile.left + 12.0, cy + 16.0, tile.right - 12.0, cy + 30.0),
+                HitRect::new(tile.left + 12.0, cy + 14.0, tile.right - 12.0, cy + 26.0),
                 colors::TEXT_TERTIARY,
                 Align::Center,
                 alpha,
