@@ -5,7 +5,7 @@
 
 use crate::render::compositor::{squircle_path, Align, LayerFx, NativeCompositor, PillRect};
 use crate::render::motion::MotionPreset;
-use crate::render::pages::common::{fill_circle, is_hot, mix, progress_bar, put_text, put_text_tnum, Ui};
+use crate::render::pages::common::{fill_circle, is_hot, mix, progress_bar, put_text, put_text_tnum, rolling_text, Ui};
 use crate::render::pages::PageAction;
 use crate::render::tokens::{colors, expanded_layout as el, header_layout as hl, Rgba, TextStyle};
 use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
@@ -141,8 +141,10 @@ pub unsafe fn draw(
         alpha,
     );
 
-    put_text_tnum(
+    rolling_text(
         comp,
+        &ui,
+        "focus.timer.roll",
         &fmt_mmss(t.remaining_ms),
         TextStyle::Display,
         HitRect::new(left, y0 + 14.0, l_right, y0 + 50.0),

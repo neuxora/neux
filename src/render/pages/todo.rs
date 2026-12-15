@@ -11,7 +11,7 @@ use crate::render::icons::{self, Icon};
 use crate::render::motion::MotionPreset;
 use crate::render::pages::common::{
     checkbox, draw_text_field, fill_circle, icon_button, is_hot, mix, put_text, put_text_tnum,
-    row_hover, scroll_window, separator, Ui,
+    rolling_text, row_hover, scroll_window, separator, Ui,
 };
 use crate::render::pages::{CalView, PageAction};
 use crate::render::tokens::{colors, expanded_layout as el, header_layout as hl, page_layout as pl, todo_layout as tl, Rgba, TextStyle};
@@ -86,8 +86,10 @@ pub unsafe fn draw(
     let y0 = content_top + ((h - 90.0) * 0.5).max(2.0);
     let counter = format!("{done}/{total}");
     let counter_w = comp.measure_text(&counter, TextStyle::Display, true);
-    put_text_tnum(
+    rolling_text(
         comp,
+        &ui,
+        "todo.counter.roll",
         &counter,
         TextStyle::Display,
         HitRect::new(left, y0 - 2.0, (left + counter_w + 8.0).min(l_right - 30.0), y0 + 34.0),

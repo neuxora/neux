@@ -399,12 +399,16 @@ fn draw_top_status_bar(
         Align::Leading,
     );
     x += date_w + 6.0;
-    comp.text_tnum(
+    crate::render::pages::common::rolling_text(
+        comp,
+        &crate::render::pages::common::Ui::from_vm(vm),
+        "header.clock.roll",
         vm.clock_text,
         TextStyle::Compact,
-        rect(x, top, x + time_w + 4.0, top + hl::HEIGHT),
+        HitRect::new(x, top, x + time_w + 4.0, top + hl::HEIGHT),
         colors::TEXT_PRIMARY,
         Align::Leading,
+        1.0,
     );
 
     // Right: 5-bar white mini waveform when audio is playing.

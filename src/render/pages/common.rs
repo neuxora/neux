@@ -76,6 +76,79 @@ pub fn put_text_tnum(
     comp.text_tnum(s, style, rect_f(r), col.fade(alpha), align);
 }
 
+thread_local! {
+    /// key -> (previous text, current text) of each [`rolling_text`] call site.
+    static ROLL: RefCell<std::collections::HashMap<String, (String, String)>> = RefCell::new(Default::default());
+}
+
+/// Per-character (old, new) pairs of a roll, or `None` when the lengths differ (whole string rolls).
+pub fn roll_pairs(prev: &str, cur: &str) -> Option<Vec<(char, char)>> {
+    (prev.chars().count() == cur.chars().count()).then(|| prev.chars().zip(cur.chars()).collect())
+}
+
+/// Tabular text whose changed characters roll (digit-roll): the old glyph slides up and fades out
+/// while the new one rises in from below, on a spring keyed `key`. Unchanged characters stay still.
+#[allow(clippy::too_many_arguments)]
+pub fn rolling_text(
+    comp: &NativeCompositor,
+    ui: &Ui<'_>,
+    key: &str,
+    s: &str,
+    style: TextStyle,
+    r: HitRect,
+    col: Rgba,
+    align: Align,
+    alpha: f32,
+) {
+    let prev = ROLL.with(|m| {
+        let mut m = m.borrow_mut();
+        let e = m.entry(key.to_string()).or_insert_with(|| (s.to_string(), s.to_string()));
+        if e.1 != s {
+            e.0 = std::mem::replace(&mut e.1, s.to_string());
+            ui.fx.borrow_mut().snap(key, 0.0);
+        }
+        e.0.clone()
+    });
+    let t = ui.spring(key, 1.0, MotionPreset::Content).clamp(0.0, 1.0);
+    if t >= 0.999 || prev == s {
+        put_text_tnum(comp, s, style, r, col, align, alpha);
+        return;
+    }
+    let lift = (r.bottom - r.top) * 0.55;
+    let at = |cell: HitRect, dy: f32| HitRect::new(cell.left, cell.top + dy, cell.right, cell.bottom + dy);
+    unsafe { comp.d2d_ctx.PushAxisAlignedClip(&rect_f(r), D2D1_ANTIALIAS_MODE_ALIASED) };
+    match roll_pairs(&prev, s) {
+        None => {
+            put_text_tnum(comp, &prev, style, at(r, -t * lift), col, align, alpha * (1.0 - t));
+            put_text_tnum(comp, s, style, at(r, (1.0 - t) * lift), col, align, alpha * t);
+        }
+        Some(pairs) => {
+            let w = comp.measure_text(s, style, true);
+            let x0 = match align {
+                Align::Leading => r.left,
+                Align::Trailing => r.right - w,
+                Align::Center => (r.left + r.right - w) * 0.5,
+            };
+            let mut prefix = String::new();
+            let mut x = x0;
+            for (old, new) in pairs {
+                prefix.push(new);
+                let x_next = x0 + comp.measure_text(&prefix, style, true);
+                let cell = HitRect::new(x, r.top, x_next + 4.0, r.bottom);
+                let (o, n) = (old.to_string(), new.to_string());
+                if old == new {
+                    put_text_tnum(comp, &n, style, cell, col, Align::Leading, alpha);
+                } else {
+                    put_text_tnum(comp, &o, style, at(cell, -t * lift), col, Align::Leading, alpha * (1.0 - t));
+                    put_text_tnum(comp, &n, style, at(cell, (1.0 - t) * lift), col, Align::Leading, alpha * t);
+                }
+                x = x_next;
+            }
+        }
+    }
+    unsafe { comp.d2d_ctx.PopAxisAlignedClip() };
+}
+
 /// Horizontal offset (px, content moves left by this much) of a ping-pong marquee at time `t`:
 /// pause, scroll at 30 px/s, pause, scroll back. 0 when the text fits.
 pub fn marquee_offset(t: f32, text_w: f32, avail: f32) -> f32 {
@@ -407,6 +480,14 @@ pub fn d2d_rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roll_pairs_per_char_or_whole() {
+        let p = roll_pairs("24:59", "25:00").unwrap();
+        let changed: Vec<usize> = p.iter().enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+        assert_eq!(changed, vec![1, 3, 4]);
+        assert!(roll_pairs("9%", "10%").is_none());
+    }
 
     #[test]
     fn list_scroll_window_clamps() {

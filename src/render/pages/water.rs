@@ -3,7 +3,7 @@
 
 use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
-use crate::render::pages::common::{draw_arc_ring, round_button, Glyph, Ui};
+use crate::render::pages::common::{draw_arc_ring, rolling_text, round_button, Glyph, Ui};
 use crate::render::pages::PageAction;
 use crate::render::tokens::{colors, d4_layout as dl, header_layout as hl, icon_size, TextStyle};
 use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
@@ -48,12 +48,16 @@ pub unsafe fn draw(
     draw_arc_ring(comp, cx, cy, ring_r - 2.5, dl::RING_W, frac, colors::CYAN, alpha);
     icons::draw(comp, Icon::WaterDrop, (cx, cy), icon_size::BUTTON - 2.0, colors::CYAN, alpha);
     let tx = cx + ring_r + 12.0;
-    comp.text_tnum(
+    rolling_text(
+        comp,
+        &ui,
+        "water.litres.roll",
         &fmt_litres(log.intake_ml),
         TextStyle::Large,
-        rect(tx, top - 1.0, right - 96.0, top + 21.0),
-        colors::TEXT_PRIMARY.fade(alpha),
+        HitRect::new(tx, top - 1.0, right - 96.0, top + 21.0),
+        colors::TEXT_PRIMARY,
         Align::Leading,
+        alpha,
     );
     comp.text(
         &sub_line(w.enabled, log.intake_ml, goal),
@@ -69,12 +73,16 @@ pub unsafe fn draw(
         colors::TEXT_TERTIARY.fade(alpha),
         Align::Leading,
     );
-    comp.text_tnum(
+    rolling_text(
+        comp,
+        &ui,
+        "water.pct.roll",
         &format!("{}%", (frac * 100.0).round() as u32),
         TextStyle::Display,
-        rect(right - 96.0, top + 2.0, right, top + 40.0),
-        colors::CYAN.fade(alpha),
+        HitRect::new(right - 96.0, top + 2.0, right, top + 40.0),
+        colors::CYAN,
         Align::Trailing,
+        alpha,
     );
 
     // Row 2: 4 px track + caption times.
