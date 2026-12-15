@@ -240,6 +240,10 @@ mod win_app {
         /// Live system telemetry sampler & latest snapshot.
         sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler,
         sys_pulse: crate::services::sys_pulse::SystemPulse,
+        /// F8: mascot is happy until this instant (Pomodoro phase done / water goal first reached).
+        happy_until: Option<Instant>,
+        /// F8: whether today's water goal was already met at the last tick (None = not sampled yet).
+        water_goal_met: Option<bool>,
         /// Inline Audio Output switcher state on Music page.
         audio_picker_open: bool,
         audio_devices: Vec<crate::platform::audio_devices::AudioOutputDevice>,
@@ -1047,9 +1051,20 @@ mod win_app {
 
         /// 1 Hz service tick: focus timer, reminders, peek expiry, iCal refresh.
         fn tick_pages(&mut self) {
+            let phase_before = (self.pages.focus.timer.phase, self.pages.focus.timer.running);
             let (chime, peeks_changed) = self
                 .pages
                 .tick(&self.settings, self.overlay_state.is_expanded());
+            // F8: a Pomodoro phase ending, or the water goal first reached today, cheers the mascot up.
+            let goal_met = self.pages.water.log.intake_ml
+                >= crate::services::water::goal_ml(&self.settings.water);
+            let finished = (self.pages.focus.timer.phase, self.pages.focus.timer.running) != phase_before
+                && phase_before.1;
+            if finished || (goal_met && self.water_goal_met == Some(false)) {
+                self.happy_until =
+                    Some(Instant::now() + std::time::Duration::from_secs_f32(crate::services::mood::HAPPY_SECS));
+            }
+            self.water_goal_met = Some(goal_met);
             if chime {
                 self.chime();
             }
@@ -1214,6 +1229,43 @@ mod win_app {
         fn step_page(&mut self, dir: i32) {
             let count = self.visible_pages().len();
             self.go_to_page(page_step(self.active_page_idx, dir, count), dir);
+        }
+
+        /// F8: seconds since the last keyboard / mouse input system-wide.
+        fn user_idle_secs() -> u64 {
+            use windows::Win32::System::SystemInformation::GetTickCount;
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+            let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+            // SAFETY: `li` is a valid, correctly sized out-parameter.
+            if unsafe { GetLastInputInfo(&mut li) }.as_bool() {
+                (unsafe { GetTickCount() }.wrapping_sub(li.dwTime) / 1000) as u64
+            } else {
+                0
+            }
+        }
+
+        /// F8: current mascot mood (None when the setting is off).
+        fn current_mood(&self) -> Option<crate::services::mood::Mood> {
+            use chrono::Timelike;
+            if !self.settings.appearance.mascot_moods {
+                return None;
+            }
+            let now = Local::now();
+            let w = &self.settings.water;
+            Some(crate::services::mood::pick_mood(&crate::services::mood::MoodInputs {
+                happy: self.happy_until.is_some_and(|t| Instant::now() < t),
+                idle_secs: Self::user_idle_secs(),
+                focus_running: self.pages.focus.timer.running,
+                thirsty: w.enabled
+                    && crate::services::mood::water_behind_pace(
+                        self.pages.water.log.intake_ml,
+                        crate::services::water::goal_ml(w),
+                        now.hour() as f32 + now.minute() as f32 / 60.0,
+                        w.start_hour,
+                        w.end_hour,
+                    ),
+                music: self.media.has_session && self.media.playing,
+            }))
         }
 
         fn needs_continuous_animation(&self) -> bool {
@@ -1544,7 +1596,20 @@ mod win_app {
                         crate::services::sys_pulse::format_rate(self.sys_pulse.net_down_kbps),
                     )
                 });
+                // F8: crossfade weights per mood (one spring per mood key).
+                let mood_w = self.current_mood().map(|m| {
+                    let mut w = [0.0_f32; 6];
+                    for (i, mm) in crate::services::mood::Mood::ALL.iter().enumerate() {
+                        w[i] = self.motion.spring(
+                            ["mood_idle", "mood_sleepy", "mood_focus", "mood_happy", "mood_thirsty", "mood_music"][i],
+                            if *mm == m { 1.0 } else { 0.0 },
+                            MotionPreset::Content,
+                        );
+                    }
+                    w.map(|x| x.clamp(0.0, 1.0))
+                });
                 let vm = CompactViewModel {
+                    mood_w,
                     fx: &compact_fx,
                     ring_progress: self.pages.ring_progress(&self.settings),
                     focus_label: focus_label.as_deref(),
@@ -2361,6 +2426,8 @@ mod win_app {
                 notes_focused: false,
                 sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler::new(),
                 sys_pulse: crate::services::sys_pulse::SystemPulse::default(),
+                happy_until: None,
+                water_goal_met: None,
                 audio_picker_open: false,
                 audio_devices: Vec::new(),
             };
