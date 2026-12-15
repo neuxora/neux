@@ -1,50 +1,301 @@
+<div align="center">
+
+<img src="assets/branding/neux-icon.png" alt="Neux Icon" width="96" />
+
 # Neux
 
-Pure native Rust Liquid Glass Dynamic Island overlay for Windows, by neuxie. See `AGENTS.md` for build instructions.
+**Pure Native Rust Liquid Glass Dynamic Island for Windows — by neuxie**
 
-## Live Activities
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
+[![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
+[![Latest Release](https://img.shields.io/badge/Release-v1.0.0-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Portable Size](https://img.shields.io/badge/Portable-4.67%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
+[![Installer Size](https://img.shields.io/badge/Installer-3.80%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.0.exe)
+[![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
+[![Tests](https://img.shields.io/badge/Tests-276%20passing-30D158?style=flat-square)](#building-from-source)
 
-Push progress to the running island from any script (Settings > General > Live Activities, on by default):
+<br />
 
-```
+**[Download Windows Installer (v1.0.0 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.0.exe)**
+&nbsp;&nbsp;•&nbsp;&nbsp;
+**[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
+
+<br />
+
+![Neux Hero Banner](docs/screenshots/hero-banner.png)
+
+</div>
+
+---
+
+## Why Neux?
+
+Most desktop overlay utilities ship an embedded Chromium browser, consuming hundreds of megabytes of RAM before you even click them. **Neux** is built from the ground up in **pure native Rust** directly on top of Windows graphics and compositor APIs — **zero Electron, zero WebView2, zero Tauri**.
+
+- **Direct GPU Rendering Pipeline:** Built on Win32, Direct3D 11, DXGI premultiplied composition swapchains, Direct2D 1, DirectWrite, WIC, DirectComposition, and WinRT `HostBackdropBrush`. Dynamic `SetWindowRgn` hardware click-through keeps every pixel outside the island transparent to mouse input.
+- **Six-Preset Spring Physics with 0% Idle CPU:** Every expansion, collapse, peek, and HUD bounce runs on a sub-stepped damped harmonic oscillator (`mass = 1.0`) with six tuned presets (`Open`, `Close`, `PeekIn`, `PeekOut`, `IdleMini`, `HUD`). Once springs settle (`|v| < 0.05` and `|Δ| < 0.1`), the render timer stops completely, background threads park on `Condvar`s, the Tokio runtime stays capped at 2 workers, and `IDXGIDevice3::Trim()` releases transient GPU buffers.
+- **iOS 26 Liquid Glass Material Engine:** Real GPU `CompositionEffectBrush` (`CLSID_D2D1GaussianBlur` + `CLSID_D2D1Saturation`) in **Regular** (22 px blur, 1.45× saturation) and **Clear** (11 px blur, 1.65× saturation) styles over `HostBackdropBrush`, layered with a 3.5 px inner curved lens bevel, a diagonal 135° outer specular rim, and a cursor-reactive radial sheen. Switch freely between **Classic Top-Edge Notch** and **Floating Pill** shapes, with automatic fallback when Windows Transparency is off or Battery Saver is active.
+- **Crisp Native Typography & Vector Iconography:** Auto-detects SF Pro if installed, falls back to bundled Inter v4.1 static fonts loaded in-memory via `IDWriteFactory5` (zero disk writes), and renders 59 custom SF Symbols-style Direct2D vector paths with live symbol animations (`Bounce`, `Rotate`, `Wiggle`, `VariableWave`) that respect Windows Reduced Motion.
+
+---
+
+## Complete Feature Guide
+
+### Compact Island & Smart Modes
+
+![Compact Modes](docs/screenshots/compact-modes.png)
+
+The compact island sits cleanly at the top center of your display and adapts automatically to what you are doing:
+
+- **Classic Notch & Floating Pill:** Choose between a top-edge notch with concave ears (`classic`) or a detached floating pill (`floating`), with four themes (`Obsidian`, `Frost`, `Midnight`, `Custom`), custom `#RRGGBB` accent color, adjustable glass tint (`0–100%`), and corner radius scaling (`0.5×–2.0×`).
+- **Minimal Idle Strip & Adaptive 2 px Micro-Progress Strip:** Shrinks down to a sleek minimal bar when idle, with an optional 2 px bottom micro-progress strip that surfaces live progress from Pomodoro, Music playback, or daily Water intake.
+- **Context Rim Glow & Day Tint:** Subtle 1 px context-colored rim stroke around the island squircle, plus optional Day Tint that gently washes the rim and glass tint across the day (synced to prayer anchors when enabled, or fixed daylight phases).
+- **Music Pulse:** WASAPI loopback audio-level thread (active only while compact, playing, and not in reduced motion) drives a subtle shell breathe, rim glow modulation, and real-time equalizer amplitude.
+- **Mascot Moods:** Original vector Neux mascot displayed in the idle layout with 6 reactive moods prioritized as **Happy → Sleepy → Focus → Thirsty → Music → Idle**.
+- **Compact Synced Lyrics:** Displays live time-synced lyrics right inside the compact pill with smooth slide-up crossfades and instrumental `♪` gaps, synchronized with the expanded Music page toggle.
+- **Live Activities Pill:** Shows deterministic progress rings (`0–100%`), indeterminate spinners, countdown timers (`m:ss`), `+N` overflow counts, and 4-second Done/Failed states from scripts, downloads, or quick timers.
+- **Downloads Activity:** Watches your Downloads folder via `ReadDirectoryChangesW` and turns active downloads into clickable Live Activities that open the file on click.
+- **Mic & Camera Privacy Dots:** Monitors Windows ConsentStore for active microphone (orange dot) and webcam (green dot) usage with a brief 2.5 s popup alert.
+- **Screenshot Pill:** Detects copied screenshots (`ClipboardImage`) and offers instant **Shelf** (save PNG directly to File Shelf) and **Text** (run WinRT offline OCR) chips.
+- **Smart Clipboard Pill:** Automatically classifies copied text — math expressions, currency amounts (with live conversion), URLs, and `@HH:MM` timed to-dos — and surfaces one-click action chips.
+- **System HUDs & Status Cards:** Volume, Brightness, Caps Lock, and Input Language HUDs with rubber-band bounce at 0% / 100%, plus an **iOS MagSafe Charging Card**, **Bluetooth Device Battery Card** (friendly name + battery via `CM_Get_DevNode_PropertyW`), and **Wi-Fi Status Popup**.
+- **Celestial Liquid Glass Prayer Time Card:** A 6-second prayer alert card featuring 5 time-of-day sky themes (Subuh dawn, Dzuhur sky, Ashar amber, Maghrib sunset, Isya starry indigo), dual expanding aura ripple rings, animated crescent/sun and starlight, chime sound, and optional SMTC media auto-pause.
+
+---
+
+### All 10 Expanded Island Pages
+
+Hover (or click, if configured) the compact island to expand into a 10-page workspace. Every page can be reordered or hidden in **Settings → Pages**.
+
+![Expanded Pages 1](docs/screenshots/expanded-pages-1.png)
+
+1. **Music & LRCLIB Synced Lyrics + Audio Output Switcher**
+   - Full Windows SMTC integration with WIC-decoded album art, adaptive ambient glow, interactive seek bar (`elapsed / -remaining`), and borderless transport controls.
+   - Multi-stage **LRCLIB** lyrics engine with YouTube/Spotify title cleaning, configurable lead-time offset (`Off`, `0.3 s`, `0.6 s`, `1 s`), and a 2-column split lyrics view.
+   - Inline **WASAPI Audio Output Switcher** to switch default Windows playback devices directly from the island without opening Windows Sound settings.
+2. **Shortcuts Control Center**
+   - A 2×4 Liquid Glass tile grid with stateful active glows (Caffeine, Mute, Focus, Mirror).
+   - Pick any 8 slots from **12 built-in actions**: *Ask Neux*, *Smart OCR*, *Color Picker*, *Quick Mirror*, *Caffeine*, *5m Timer*, *Mute Audio*, *Settings*, *Focus*, *+Water*, *Quick Note*, and *QR Share*.
+3. **File Shelf & Clipboard History**
+   - **File Shelf:** Native OLE `IDropTarget` and outbound `DoDragDrop` (`CF_HDROP` / `CF_UNICODETEXT`) — drag files onto the island to auto-expand the shelf, and drag them back out into any app.
+   - **Local QR AirDrop File Share:** Pure-Rust ISO/IEC 18004 QR encoder + ephemeral LAN HTTP server (`GET /<token>/<filename>`) with automatic 5-minute expiration — scan from your phone on the same Wi-Fi to download any shelf file instantly.
+   - **Clipboard History:** Tracks copied text (`5–50` items, optional persistence across restarts), supports pin/copy, and automatically excludes password managers.
+4. **Pomodoro Focus Timer**
+   - Configurable Focus (`5–90 min`), Short Break (`1–30 min`), and Long Break (`1–60 min`) durations with a 4-round tracker.
+   - **Smart Flow Mode** mutes non-critical HUD popups while focusing, **Context Awareness** gently nudges you to start a session after coding continuously, and **Focus Summary** delivers a recap peek when a session wraps up.
+5. **To-do & iCal Calendar**
+   - Persistent task list with ordered-task mode and inline `@HH:MM` or `@HH:MM-HH:MM` timed reminders featuring a compact **5 / 10 / 15 min snooze peek**.
+   - Month and Week calendar views with **RFC 5545 `.ics` subscription + `RRULE` recurrence** support and **Meeting Countdown** peeks with one-click **Join** links.
+
+![Expanded Pages 2](docs/screenshots/expanded-pages-2.png)
+
+6. **Water Reminder**
+   - Track daily hydration with customizable daily goals (`1000–4000 ml`), bottle sizes (`100–1000 ml`), active hours schedule, and optional Status Ring integration next to the compact clock.
+7. **Today Hub**
+   - Unified view of Windows notifications (via `UserNotificationListener`) rendered with **real Windows app logos** (`AppInfo.DisplayInfo.GetLogo` decoded into rounded GPU squircles), alongside a 7-day **This Week** agenda strip.
+8. **Widgets Hub**
+   - Two customizable side-by-side widget slots selectable from 10 live cards: **Live System Pulse** (native Win32 CPU%, RAM%, and Network ↓/↑), **Weather** (MET Norway with 6 h cache), **World Clock** (dual configurable cities), **Next Prayer**, **This Week**, **Water**, **Focus Today**, **Battery**, **Moon Phase**, and **Countdown** (New Year, Ramadan, Eid al-Fitr, Eid al-Adha, Independence Day, Christmas).
+9. **Prayer Times**
+   - Astronomical prayer calculation supporting **15 calculation methods** (Kemenag Indonesia, JAKIM Malaysia, MUIS Singapore, Umm al-Qura, Gulf, Dubai, Egyptian, Diyanet Turkey, Karachi Hanafi/Shafi'i, ISNA, MWL, UOIF, Russia, Tehran) with a glowing cyan-purple sky-arc visualization, per-prayer minute adjustments (`-30` to `+30 min`), 10-minute early reminders, sound chime, and SMTC auto-pause.
+10. **Quick Notes / Scratchpad**
+    - Persistent scratchpad (up to 12 notes stored locally) with one-click **Copy** and **Ask Neux** handoff.
+
+---
+
+### iOS 26 Liquid Glass Floating Dock
+
+At rest, the bottom page indicator stays completely unobtrusive as pure minimalist dots. Hovering over the dots smoothly morphs them into a **floating Liquid Glass icon dock** featuring a spring-sliding accent-tinted active lens, macOS Dock-style hover magnification, and unclipped tooltip pills for instant page jumping.
+
+---
+
+### Quick Tools & AI
+
+![Quick Tools](docs/screenshots/quick-tools.png)
+
+- **Ask Neux (`Ctrl + Alt + Space`):**
+  - **Offline Math:** Instant expression evaluation (`+ - * / % ^ × ÷ ()`).
+  - **Live Currency Converter:** Type queries like `100 usd to idr =` (auto-sends on `=`) or `$49 to eur` via Frankfurter with offline fallback.
+  - **Quick Countdown Timers:** Start or stop named countdown timers directly from the prompt; they appear in the compact island (`m:ss`) even if external Live Activities are turned off.
+  - **25-Language Translate (`Tab`):** Side-by-side translation across 25 languages with auto-detect and persisted source/target pair.
+  - **BYOK Gemini Chat:** Supports `Gemini 2.5 Flash`, `Gemini 2.5 Pro`, and `Gemini 2.0 Flash`. Your API key is encrypted with Windows DPAPI (`CryptProtectData`) into `ai.key.bin` and is never written to `settings.json`.
+- **Smart OCR (`Ctrl + Alt + T`):** Launches Windows screen snipping (`ms-screenclip:`), runs **WinRT offline OCR** locally, copies the extracted text, and presents an OCR toast with a one-click **"Ask about this text"** handoff into Ask Neux.
+- **Live Interactive Eyedropper:** Enters live cursor-tracking color pick mode — **Left-Click** locks and copies `#RRGGBB` to the clipboard with a chime; **Right-Click** or **Esc** cancels.
+- **Media Foundation Quick Mirror:** Native Windows 11 webcam preview powered by Windows Media Foundation (`MFEnumDeviceSources` + `IMFSourceReader` RGB32) right inside the island.
+- **Caffeine Keep-Awake:** Prevents display sleep via `SetThreadExecutionState` with a subtle compact amber indicator dot and guaranteed RAII `Drop` state restore on toggle-off or exit.
+
+---
+
+### Native Settings Window & Live Preview Studio
+
+![Settings & Preview Studio](docs/screenshots/settings-studio.png)
+
+Open Settings from the system tray or the Shortcuts page to access a native Direct2D iPadOS 26 / macOS Tahoe-inspired interface across **17 organized sections**:
+
+- **Dedicated Preview Tab:** Includes a 5-mode **Live Island Studio** (`Idle`, `Music`, `HUD`, `Popup`, `Activity`) plus **10 live feature preview triggers** grouped into *HUD & System* (Volume HUD, Bluetooth Card, MagSafe Charging Card, Download Activity), *Alerts & Prayer* (Prayer Time Card, Notification Banner, Focus Summary Peek), and *Quick Tools* (Color Picker, Quick Mirror, Caffeine).
+- **Multi-Monitor & Auto-Scale:** Pin the island to your **Main display**, **Follow cursor** (250 ms hysteresis), or a **Specific monitor**, with automatic scale adaptation (`Auto`, `100%`, `115%`, `130%`, `150%`) and automatic hide in fullscreen apps/games (`QUNS_RUNNING_D3D_FULL_SCREEN` + foreground occlusion check).
+
+---
+
+## Keyboard Shortcuts & Gestures
+
+| Shortcut / Gesture | Context | Action |
+| :--- | :--- | :--- |
+| `Ctrl + Alt + Space` | Global | Open **Ask Neux** (Math, Currency, Timers, Translate, Gemini) |
+| `Ctrl + Alt + T` | Global | Launch **Smart OCR** screen snip |
+| `Tab` | Inside Ask Neux | Toggle between **Ask** and **Translate** tabs |
+| `Esc` | Quick Tools / Eyedropper | Close Ask Neux or cancel Live Eyedropper |
+| `Left` / `Right` Arrow | Expanded Island (not typing) | Switch to previous / next page |
+| **Hover** (or **Click**) | Compact Island | Expand the island (configurable in *Appearance → Open the notch*) |
+| **Middle Click** | Compact or Expanded | Play / Pause current media |
+| **Swipe Left / Right** (`≥ 28 px`) | Compact Island | Next / Previous media track |
+| **Press & Hold** (`550 ms`) | Compact Island | Open **Ask Neux** |
+| **Scroll Wheel** | Expanded Island | Scroll overflowing lists, or switch pages outside lists |
+| **Horizontal Wheel (`WM_MOUSEHWHEEL`)** | Compact / Expanded | Seek media `±5 s` (compact) or switch pages (expanded) |
+| **Drag & Drop Files** | Compact or Expanded | Auto-expands to **File Shelf** and stages dropped files/text |
+
+---
+
+## Developer Integrations
+
+### Live Activities CLI
+
+Push live progress from any build script, CI job, backup, or automation directly into the running island (*Settings → General → Live Activities*, enabled by default):
+
+```text
 neux.exe activity --id <id> --label <text> [--value 0-100] [--done] [--fail] [--clear]
 ```
 
-Without `--value` the ring spins. `--done` shows a green check, `--fail` a red cross; both disappear after 4 s.
-Running entries with no update for 10 minutes are dropped. Exit code is 1 when Neux is not running.
+- Omit `--value` to show an indeterminate spinner; pass `0–100` for a deterministic progress ring.
+- `--done` shows a green checkmark and `--fail` shows a red cross; both auto-dismiss after **4 seconds**.
+- `--clear` removes the activity immediately. Stale running entries with no update for **10 minutes** are pruned automatically.
+- Exits with code `0` on success, or `1` if Neux is not currently running.
+
+**PowerShell Example:**
 
 ```powershell
-$x = "D:\XarrIsland\target\release\neux.exe"
-& $x activity --id build --label "cargo build"
-cargo build
-if ($LASTEXITCODE -eq 0) { & $x activity --id build --label "Build done" --done }
-else { & $x activity --id build --label "Build failed" --fail }
+$neux = "$env:LOCALAPPDATA\Programs\Neux\neux.exe"
+
+& $neux activity --id build --label "cargo build"
+cargo build --release
+if ($LASTEXITCODE -eq 0) {
+    & $neux activity --id build --label "Build done" --done
+} else {
+    & $neux activity --id build --label "Build failed" --fail
+}
 ```
 
-## Local API
+---
 
-Off by default; enable Settings > General > Local API and restart. Neux then serves the named pipe
-`\\.\pipe\neux` (current user only, no remote clients). Send one JSON object per line (max 4 KiB);
-each line is answered with `ok` or `error: <reason>`.
+### Local Named Pipe API
 
-```
+Disabled by default for security. Enable **Settings → General → Local API** and restart Neux to serve the local named pipe `\\.\pipe\neux`.
+
+- **Security:** Enforces an owner-only Windows DACL (`D:P(A;;GA;;;OW)`) and `PIPE_REJECT_REMOTE_CLIENTS` — only processes running under your Windows user account on the local machine can connect.
+- **Protocol:** Send one newline-terminated JSON object per line (max **4 KiB**). Neux responds with `ok` or `error: <reason>`.
+
+**Supported Payloads:**
+
+```json
 {"type":"activity","id":"build","label":"cargo build","value":40,"done":false,"fail":false,"clear":false}
-{"type":"notify","title":"Hello","body":"From a script"}
+{"type":"notify","title":"Deploy Complete","body":"Production v1.0.0 is live"}
 ```
 
+**PowerShell Client:**
+
 ```powershell
-$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'neux', 'InOut')
-$p.Connect(2000)
-$w = New-Object System.IO.StreamWriter($p); $w.AutoFlush = $true
-$r = New-Object System.IO.StreamReader($p)
-$w.WriteLine('{"type":"notify","title":"Hello","body":"From PowerShell"}')
-$r.ReadLine()   # ok
-$p.Dispose()
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'neux', 'InOut')
+$pipe.Connect(2000)
+$writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
+$reader = New-Object System.IO.StreamReader($pipe)
+
+$writer.WriteLine('{"type":"notify","title":"Hello","body":"From PowerShell"}')
+$reader.ReadLine()  # ok
+
+$pipe.Dispose()
 ```
+
+**Python Client:**
 
 ```python
 import json
-with open(r'\\.\pipe\neux', 'r+b', buffering=0) as f:
-    f.write((json.dumps({"type": "notify", "title": "Hello", "body": "From Python"}) + "\n").encode())
-    print(f.readline().decode().strip())  # ok
+
+with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
+    payload = {"type": "notify", "title": "Hello", "body": "From Python"}
+    pipe.write((json.dumps(payload) + "\n").encode("utf-8"))
+    print(pipe.readline().decode("utf-8").strip())  # ok
 ```
+
+---
+
+## Installation & Building from Source
+
+### Option 1 — Windows Installer (Recommended)
+
+Download and run **[Neux-Setup-1.0.0.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.0.exe)** (`3.80 MB`).
+
+- Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
+- Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
+
+### Option 2 — Portable Executable
+
+Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/neux.exe)** (`4.67 MB`) and run it from any folder. No installation required.
+
+> **Automatic Migration from Legacy XarrIsland:** On first launch, if `%APPDATA%\Neux\settings.json` does not exist yet and a legacy `%APPDATA%\XarrIsland` directory is found, Neux automatically copies `settings.json`, `ai.key.bin`, and `data/` into `%APPDATA%\Neux` without deleting your legacy backup.
+
+### Building from Source
+
+**Prerequisites:**
+- Windows 10 (1903+) or Windows 11 (x64)
+- [Rust toolchain](https://rustup.rs/) (`stable-x86_64-pc-windows-msvc`) with Visual Studio Build Tools
+- *(Optional, for packaging the installer)* [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install -e --id JRSoftware.InnoSetup`)
+
+```powershell
+git clone https://github.com/neuxora/neux.git
+cd neux
+
+# Run the full unit test suite (276 tests)
+cargo test
+
+# Build the optimized release binary (target\release\neux.exe)
+cargo build --release
+
+# (Optional) Build both dist\Neux-Setup-1.0.0.exe and dist\neux.exe with SHA-256 hashes
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+---
+
+## Architecture, Performance & Security
+
+### Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| **Language & Runtime** | Rust 2021 (`windows = "0.58"`, `opt-level = "z"`, fat LTO, stripped symbols) |
+| **Graphics & Glass** | Direct3D 11, DXGI Premultiplied Swapchain, Direct2D 1, DirectWrite (`IDWriteFactory5`), WIC, DirectComposition, WinRT `HostBackdropBrush` + `CompositionEffectBrush` |
+| **Windowing & Input** | Win32 (`WS_EX_TOPMOST \| WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_NOREDIRECTIONBITMAP`), dynamic `SetWindowRgn`, `RegisterHotKey`, `WH_KEYBOARD_LL`, OLE `IDropTarget` / `DoDragDrop` |
+| **Platform Services** | WinRT SMTC, WASAPI Audio & Loopback, Windows Media Foundation, WinRT Offline OCR, `UserNotificationListener`, `ReadDirectoryChangesW`, `CM_Get_DevNode_PropertyW` |
+| **Async & Networking** | Tokio (2-worker cap), `reqwest` (`rustls-tls`) for LRCLIB, MET Norway Weather, Frankfurter Currency, iCal `.ics`, and optional Gemini API |
+| **IPC & Single Instance** | `Local\Neux.SingleInstance` mutex, `WM_COPYDATA` CLI bridge, owner-only `\\.\pipe\neux` named pipe |
+
+### Local Storage & Privacy
+
+All user data stays locally on your machine under `%APPDATA%\Neux`:
+
+| Path | Purpose |
+| :--- | :--- |
+| `%APPDATA%\Neux\settings.json` | Atomic JSON configuration (`schemaVersion: 1`) |
+| `%APPDATA%\Neux\ai.key.bin` | Windows DPAPI-encrypted Gemini API key (`CryptProtectData`, current-user scope) |
+| `%APPDATA%\Neux\data\` | Local JSON stores for Notes, To-dos, Focus, Water, Clipboard history, and File Shelf |
+
+- **Zero Telemetry:** Neux collects no analytics, crash dumps, or usage metrics.
+- **Minimal Network Footprint:** Network requests are only made when you actively use optional online features (LRCLIB lyrics, MET Norway weather, Frankfurter exchange rates, your `.ics` calendar URL, or BYOK Gemini chat/translation).
+- **Encrypted Secrets:** Your Gemini API key is never written in plaintext to `settings.json` and cannot be decrypted by other Windows user accounts.
+
+---
+
+<div align="center">
+
+Built with native Rust craft by **neuxie**.
+
+</div>
