@@ -17,6 +17,7 @@ pub fn header_for(source: PeekSource) -> &'static str {
         PeekSource::Task(_, ReminderKind::End) => "Time's Up!",
         PeekSource::Water => "Time to hydrate",
         PeekSource::Focus => "Focus",
+        PeekSource::Meeting => "Meeting",
     }
 }
 
@@ -25,6 +26,7 @@ fn look(source: PeekSource) -> (Icon, Rgba) {
     match source {
         PeekSource::Water => (Icon::WaterDrop, colors::WATER_FILL),
         PeekSource::Focus => (Icon::Timer, colors::PURPLE),
+        PeekSource::Meeting => (Icon::Calendar, colors::BLUE),
         PeekSource::Task(_, ReminderKind::End) => (Icon::Bell, colors::ORANGE),
         PeekSource::Task(..) => (Icon::Bell, colors::BLUE),
     }
@@ -66,7 +68,7 @@ pub fn draw(
         let r = HitRect::new(x, cy - cl::BTN * 0.5, x + cl::BTN, cy + cl::BTN * 0.5);
         let (face, primary) = match action {
             PeekAction::Snooze(_) => (Face::Text(label), None),
-            PeekAction::StartFocus => (Face::Text(label), Some(accent)),
+            PeekAction::StartFocus | PeekAction::Join => (Face::Text(label), Some(accent)),
             PeekAction::Dismiss => (Face::Icon(Icon::Check), None),
             PeekAction::Drink => (Face::Icon(Icon::WaterDrop), Some(accent)),
         };
@@ -90,6 +92,7 @@ mod tests {
             title: "t".into(),
             subtitle: String::new(),
             shown_at: None,
+            url: None,
         };
         let snoozes: Vec<u32> = p
             .buttons()

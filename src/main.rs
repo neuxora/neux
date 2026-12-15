@@ -1316,7 +1316,9 @@ mod win_app {
         }
 
         fn handle_peek_action(&mut self, act: crate::render::pages::PeekAction) {
-            self.pages.peek_action(act, &self.settings);
+            if let Some(url) = self.pages.peek_action(act, &self.settings) {
+                self.pending_url = Some(url);
+            }
             self.pages.peek_hits.clear();
             self.sync_target_springs();
             self.render_frame();

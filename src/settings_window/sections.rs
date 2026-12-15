@@ -318,6 +318,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Week starts on", Ctl::Seg("/todo/weekMonday", WEEK_OPTS)),
             row("Default calendar view", Ctl::Seg("/todo/calendarWeek", VIEW_OPTS)),
             row("Calendar (.ics) link", Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
+            toggle("Meeting countdown", "/todo/meetingCountdown"),
         ],
         Section::Water => vec![
             toggle("Water reminders", "/water/enabled"),

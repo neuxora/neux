@@ -361,6 +361,7 @@ mod tests {
             end: None,
             location: None,
             all_day,
+            join_url: None,
         };
         let events = [
             ev("2026-03-10T09:30:00", false, "Standup"),

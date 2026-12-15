@@ -298,6 +298,8 @@ pub struct TodoSettings {
     pub week_monday: bool,
     pub calendar_week: bool,
     pub calendar_ics_url: String,
+    /// G4: peek 5 min before / at the start of timed calendar events.
+    pub meeting_countdown: bool,
 }
 
 impl Default for TodoSettings {
@@ -310,6 +312,7 @@ impl Default for TodoSettings {
             week_monday: true,
             calendar_week: false,
             calendar_ics_url: String::new(),
+            meeting_countdown: true,
         }
     }
 }
