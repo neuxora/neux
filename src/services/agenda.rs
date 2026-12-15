@@ -59,6 +59,42 @@ pub fn from_ical(events: &[IcalEvent]) -> Vec<AgendaItem> {
         .collect()
 }
 
+/// G4 meeting-countdown stage, each fired once per event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// 5 min before start.
+    Soon,
+    /// Start .. start + 2 min.
+    Now,
+}
+
+/// Which stage (if any) is due and not yet in `fired`.
+pub fn due_stage(now: NaiveDateTime, start: NaiveDateTime, fired: &[Stage]) -> Option<Stage> {
+    let stage = if now >= start - Duration::minutes(5) && now < start {
+        Stage::Soon
+    } else if now >= start && now < start + Duration::minutes(2) {
+        Stage::Now
+    } else {
+        return None;
+    };
+    (!fired.contains(&stage)).then_some(stage)
+}
+
+/// Peek text "<title> · in 5 min" / "<title> · now", title shortened to fit `max` chars total.
+pub fn meeting_text(title: &str, stage: Stage, max: usize) -> String {
+    let suffix = match stage {
+        Stage::Soon => " · in 5 min",
+        Stage::Now => " · now",
+    };
+    let room = max.saturating_sub(suffix.chars().count());
+    if title.chars().count() <= room {
+        format!("{title}{suffix}")
+    } else {
+        let cut: String = title.chars().take(room.saturating_sub(1)).collect();
+        format!("{cut}…{suffix}")
+    }
+}
+
 /// Dated, unfinished tasks from the To-do store (naive-local start seconds).
 pub fn todo_agenda_items(todo: &crate::services::todo::TodoService) -> Vec<AgendaItem> {
     todo.tasks()
@@ -199,6 +235,25 @@ mod tests {
         assert_eq!(lines[0].time, "All day");
         assert_eq!(lines[0].day, "Today");
         assert_eq!(day_label(d(2026, 12, 16), today), "Tomorrow");
+    }
+
+    #[test]
+    fn meeting_stages_fire_once() {
+        let start = d(2026, 12, 16).and_hms_opt(10, 0, 0).unwrap();
+        let at = |m: i64, s: i64| start + Duration::minutes(m) + Duration::seconds(s);
+        assert_eq!(due_stage(at(-6, 0), start, &[]), None);
+        assert_eq!(due_stage(at(-5, 0), start, &[]), Some(Stage::Soon));
+        assert_eq!(due_stage(at(0, -1), start, &[]), Some(Stage::Soon));
+        assert_eq!(due_stage(at(0, -1), start, &[Stage::Soon]), None);
+        assert_eq!(due_stage(at(0, 0), start, &[Stage::Soon]), Some(Stage::Now));
+        assert_eq!(due_stage(at(1, 59), start, &[]), Some(Stage::Now));
+        assert_eq!(due_stage(at(1, 59), start, &[Stage::Now]), None);
+        assert_eq!(due_stage(at(2, 0), start, &[]), None);
+        assert_eq!(meeting_text("Sync", Stage::Soon, 44), "Sync · in 5 min");
+        assert_eq!(meeting_text("Sync", Stage::Now, 44), "Sync · now");
+        let long = meeting_text(&"x".repeat(80), Stage::Soon, 44);
+        assert_eq!(long.chars().count(), 44);
+        assert!(long.ends_with("… · in 5 min"));
     }
 
     #[test]

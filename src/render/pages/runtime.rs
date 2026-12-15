@@ -1,7 +1,7 @@
 //! Runtime state for pages 3-5 (focus timer, tasks, water, calendar, reminder queue).
 //! Win32-free so `main.rs` only forwards ticks / clicks and applies the returned effects.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Timelike};
@@ -13,7 +13,8 @@ use crate::render::pages::{
     CalView, CalendarUi, PageAction, PagesVm, Peek, PeekAction, PeekSource,
 };
 use crate::render::text_input::TextBuffer;
-use crate::render::tokens::{colors, Rgba};
+use crate::render::tokens::{colors, peek_layout as kl, Rgba};
+use crate::services::agenda::{due_stage, meeting_text, parse_ical_start, Stage};
 use crate::render::ui_expanded::HitRect;
 use crate::services::focus::{fmt_mmss, FocusService, Phase};
 use crate::services::ical::{fetch_ical_urls, IcalEvent};
@@ -53,6 +54,8 @@ pub struct PagesRuntime {
     pub peeks: VecDeque<Peek>,
     pub peek_hits: Vec<(PeekAction, HitRect)>,
     last_tick: Instant,
+    /// G4: stages already shown per event (key = title + start).
+    meeting_fired: HashMap<String, Vec<Stage>>,
 }
 
 impl PagesRuntime {
@@ -75,6 +78,7 @@ impl PagesRuntime {
             peeks: VecDeque::new(),
             peek_hits: Vec::new(),
             last_tick: Instant::now(),
+            meeting_fired: HashMap::new(),
         }
     }
 
@@ -115,9 +119,13 @@ impl PagesRuntime {
                     title: t.title.clone(),
                     subtitle: header_for(source).to_string(),
                     shown_at: None,
+                    url: None,
                 });
                 chime = true;
             }
+        }
+        if s.todo.meeting_countdown {
+            chime |= self.queue_meeting_peeks();
         }
         if self.water.take_due(&s.water, secs, hour)
             && !self.peeks.iter().any(|p| p.source == PeekSource::Water)
@@ -127,6 +135,7 @@ impl PagesRuntime {
                 title: "Time to drink water".to_string(),
                 subtitle: format!("{} of {}", fmt_litres(self.water.log.intake_ml), fmt_litres(goal_ml(&s.water))),
                 shown_at: None,
+                url: None,
             });
             chime = true;
         }
@@ -146,6 +155,32 @@ impl PagesRuntime {
         (chime, self.peeks.len() != peeks_before)
     }
 
+    /// G4: peek for timed ICS events 5 min before / at start, once per event+stage. True if any queued.
+    fn queue_meeting_peeks(&mut self) -> bool {
+        let now = Local::now().naive_local();
+        let mut queued = false;
+        for ev in self.ical.iter().filter(|e| !e.all_day) {
+            let Some(start) = parse_ical_start(&ev.start) else { continue };
+            // Cheap reject: only events within the window of interest.
+            if (start - now).num_minutes() > 5 || (now - start).num_minutes() > 2 {
+                continue;
+            }
+            let key = format!("{}{}", ev.summary, ev.start);
+            let fired = self.meeting_fired.entry(key).or_default();
+            let Some(stage) = due_stage(now, start, fired) else { continue };
+            fired.push(stage);
+            self.peeks.push_back(Peek {
+                source: PeekSource::Meeting,
+                title: meeting_text(&ev.summary, stage, kl::TITLE_MAX_CHARS),
+                subtitle: header_for(PeekSource::Meeting).to_string(),
+                shown_at: None,
+                url: ev.join_url.clone(),
+            });
+            queued = true;
+        }
+        queued
+    }
+
     /// F1: queue the "Start a focus session?" nudge (one at a time).
     pub fn push_focus_nudge(&mut self) {
         if self.peeks.iter().any(|p| p.source == PeekSource::Focus) {
@@ -156,6 +191,7 @@ impl PagesRuntime {
             title: "Start a focus session?".to_string(),
             subtitle: header_for(PeekSource::Focus).to_string(),
             shown_at: None,
+            url: None,
         });
     }
 
@@ -237,10 +273,9 @@ impl PagesRuntime {
     }
 
     /// Button on the front reminder peek. The peek is consumed.
-    pub fn peek_action(&mut self, act: PeekAction, s: &SettingsState) {
-        let Some(p) = self.peeks.pop_front() else {
-            return;
-        };
+    /// Returns a URL to open (meeting Join).
+    pub fn peek_action(&mut self, act: PeekAction, s: &SettingsState) -> Option<String> {
+        let p = self.peeks.pop_front()?;
         let (now, hour) = (now_naive(), Local::now().hour());
         match (p.source, act) {
             (PeekSource::Task(id, kind), PeekAction::Snooze(m)) => self.todo.snooze(id, kind, now, m),
@@ -251,8 +286,10 @@ impl PagesRuntime {
                     self.focus.toggle();
                 }
             }
+            (PeekSource::Meeting, PeekAction::Join) => return p.url,
             _ => {}
         }
+        None
     }
 
     /// Status-ring feed for "water" / "tasks" (None = use the battery ring).

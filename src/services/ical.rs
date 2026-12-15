@@ -19,6 +19,22 @@ pub struct IcalEvent {
     pub end: Option<String>,
     pub location: Option<String>,
     pub all_day: bool,
+    /// G4: video-call link found in LOCATION / DESCRIPTION / URL.
+    #[serde(default)]
+    pub join_url: Option<String>,
+}
+
+/// First `https://` link to Meet / Zoom / Teams in `text` (iCal escapes and trailing punctuation handled).
+pub fn join_link(text: &str) -> Option<String> {
+    let text = unescape_ical_text(text);
+    text.split(|c: char| c.is_whitespace() || "<>\"'()".contains(c)).find_map(|tok| {
+        let i = tok.to_ascii_lowercase().find("https://")?;
+        let url = tok[i..].trim_end_matches(|c: char| ".,;:!?]".contains(c));
+        let host = url.get(8..)?.split(['/', '?', '#', ':']).next()?.to_ascii_lowercase();
+        let ok = matches!(host.as_str(), "meet.google.com" | "zoom.us" | "teams.microsoft.com" | "teams.live.com")
+            || host.ends_with(".zoom.us");
+        ok.then(|| url.to_string())
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -375,6 +391,7 @@ pub fn parse_ics_in_window(
     let mut dtstart: Option<ParsedDate> = None;
     let mut dtend: Option<ParsedDate> = None;
     let mut rrule_raw: Option<String> = None;
+    let mut extra_text = String::new(); // DESCRIPTION + URL, scanned for a join link
 
     for line in lines {
         let trimmed = line.trim();
@@ -386,11 +403,13 @@ pub fn parse_ics_in_window(
             dtstart = None;
             dtend = None;
             rrule_raw = None;
+            extra_text.clear();
             continue;
         }
         if trimmed.eq_ignore_ascii_case("END:VEVENT") {
             if in_event {
                 if let Some(start) = dtstart {
+                    let join_url = join_link(&format!("{} {extra_text}", location.as_deref().unwrap_or("")));
                     let sum = summary
                         .clone()
                         .filter(|s| !s.is_empty())
@@ -409,6 +428,7 @@ pub fn parse_ics_in_window(
                                     end: occ_end.map(format_parsed_date),
                                     location: location.clone(),
                                     all_day: occ_start.all_day,
+                                    join_url: join_url.clone(),
                                 });
                             }
                         } else if start.dt >= window_start && start.dt <= window_end {
@@ -419,6 +439,7 @@ pub fn parse_ics_in_window(
                                 end: dtend.map(format_parsed_date),
                                 location: location.clone(),
                                 all_day: start.all_day,
+                                join_url: join_url.clone(),
                             });
                         }
                     } else {
@@ -431,6 +452,7 @@ pub fn parse_ics_in_window(
                                 end: dtend.map(format_parsed_date),
                                 location: location.clone(),
                                 all_day: start.all_day,
+                                join_url,
                             });
                         }
                     }
@@ -460,6 +482,10 @@ pub fn parse_ics_in_window(
                 if !loc.is_empty() {
                     location = Some(loc);
                 }
+            }
+            "DESCRIPTION" | "URL" => {
+                extra_text.push(' ');
+                extra_text.push_str(value_part.trim());
             }
             "DTSTART" => dtstart = parse_ical_datetime(value_part, params),
             "DTEND" => dtend = parse_ical_datetime(value_part, params),
@@ -584,6 +610,27 @@ mod tests {
         assert_eq!(events[0].start, "2026-05-01T09:00:00Z");
         assert_eq!(events[0].end.as_deref(), Some("2026-05-01T10:00:00Z"));
         assert!(!events[0].all_day);
+    }
+
+    #[test]
+    fn join_link_picks_meeting_hosts_only() {
+        assert_eq!(
+            join_link("Notes https://example.com/x then Join: https://us02web.zoom.us/j/123?pwd=a\\, bye").as_deref(),
+            Some("https://us02web.zoom.us/j/123?pwd=a")
+        );
+        assert_eq!(join_link("<https://meet.google.com/abc-defg-hij>.").as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+        assert_eq!(join_link("x\\nhttps://teams.microsoft.com/l/meetup-join/1.").as_deref(), Some("https://teams.microsoft.com/l/meetup-join/1"));
+        assert_eq!(join_link("https://teams.live.com/meet/9").as_deref(), Some("https://teams.live.com/meet/9"));
+        assert_eq!(join_link("https://zoom.us.evil.com/j/1 http://meet.google.com/a https://notzoom.us/j"), None);
+    }
+
+    #[test]
+    fn event_carries_join_url_from_description() {
+        let ics = "BEGIN:VEVENT\nSUMMARY:Sync\nDTSTART:20260501T090000Z\nDESCRIPTION:Hi\\nhttps://meet.google.com/aaa-bbbb-ccc\\nbye\nEND:VEVENT";
+        let s = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        let e = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        let ev = parse_ics_in_window(ics, s, e);
+        assert_eq!(ev[0].join_url.as_deref(), Some("https://meet.google.com/aaa-bbbb-ccc"));
     }
 
     #[test]

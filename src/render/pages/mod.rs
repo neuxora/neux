@@ -71,12 +71,16 @@ pub enum PeekAction {
     Drink,
     /// F1 nudge: start the Pomodoro.
     StartFocus,
+    /// G4: open the meeting's join link.
+    Join,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeekSource {
     Task(u64, ReminderKind),
     Water,
+    /// G4 meeting countdown.
+    Meeting,
     /// F1 "Start a focus session?" nudge.
     Focus,
 }
@@ -89,6 +93,8 @@ pub struct Peek {
     pub subtitle: String,
     /// Set when it first became visible (drives the auto-dismiss).
     pub shown_at: Option<Instant>,
+    /// Meeting join link (G4).
+    pub url: Option<String>,
 }
 
 impl Peek {
@@ -105,6 +111,11 @@ impl Peek {
                 ("15m", PeekAction::Snooze(15)),
                 ("OK", PeekAction::Dismiss),
             ],
+            PeekSource::Meeting if self.url.is_some() => vec![
+                ("Join", PeekAction::Join),
+                ("Later", PeekAction::Dismiss),
+            ],
+            PeekSource::Meeting => vec![("OK", PeekAction::Dismiss)],
             PeekSource::Focus => vec![
                 ("Start", PeekAction::StartFocus),
                 ("Later", PeekAction::Dismiss),
