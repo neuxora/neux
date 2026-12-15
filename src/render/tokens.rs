@@ -717,3 +717,40 @@ pub mod expanded_layout {
     pub const FOCUS_DOT: f32 = 8.0;
     pub const CHECK: f32 = 18.0;
 }
+// ---- D4 ----
+
+/// Expanded pages 5-8 + Ask Xarr in the Dynamic Island language (design-spec §6): 20 px insets,
+/// 32 px borderless list rows, 40 px round controls, 56 px leading tiles, 4 px tracks.
+pub mod d4_layout {
+    pub const INSET: f32 = 20.0;
+    pub const ROW_H: f32 = 32.0;
+    pub const ROW_ICON: f32 = 14.0;
+    pub const ROW_RADIUS: f32 = 10.0;
+    pub const MAX_ROWS: usize = 5;
+    pub const CTRL_D: f32 = 40.0;
+    pub const CTRL_GAP: f32 = 12.0;
+    pub const TRACK_H: f32 = 4.0;
+    pub const TILE: f32 = 56.0;
+    pub const TILE_ICON: f32 = 28.0;
+    pub const WIDGET_RADIUS: f32 = 22.0;
+    pub const RING_W: f32 = 6.0;
+    /// Ask Xarr.
+    pub const ASK_FIELD_H: f32 = 34.0;
+    pub const ASK_CHIP_H: f32 = 26.0;
+    pub const ASK_ROW_ICON: f32 = 22.0;
+}
+
+/// Settings window (design-spec §8): #1C1C1E sidebar on a #000 content area, green toggles,
+/// sliding segmented capsule.
+pub mod settings_d4 {
+    use super::Rgba;
+
+    pub const CONTENT_BG: Rgba = Rgba::hex(0x000000, 1.0);
+    pub const SIDEBAR_BG: Rgba = Rgba::hex(0x1C1C1E, 1.0);
+    pub const TOGGLE_ON: Rgba = Rgba::hex(0x30D158, 1.0);
+    pub const SEG_CAPSULE: Rgba = Rgba::hex(0xFFFFFF, 0.20);
+    pub const SIDEBAR_ICON: f32 = 16.0;
+    pub const PREVIEW_H: f32 = 72.0;
+    /// Backdrop behind the live shape preview (the real island is black on the user's wallpaper).
+    pub const PREVIEW_BACKDROP: Rgba = Rgba::hex(0x3A3A3C, 1.0);
+}

@@ -5,11 +5,13 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::render::compositor::{NativeCompositor, PillRect};
-use crate::render::pages::common::draw_text_field;
+use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
+
+use crate::render::compositor::{rect, Align, LayerFx, NativeCompositor, PillRect};
+use crate::render::icons::{self, Icon};
 use crate::render::text_input::{classify_key, KeyAction, TextBuffer};
-use crate::render::tokens::{ask_layout as al, colors, Rgba};
-use crate::render::ui_expanded::{draw_label, draw_pill_button, fill_rrect, truncate_chars, HitRect};
+use crate::render::tokens::{ask_layout as al, colors, d4_layout as dl, icon_size, Rgba, TextStyle};
+use crate::render::ui_expanded::{truncate_chars, HitRect};
 use crate::services::ask::{self, compose_prompt, fmt_number, wrap_lines, Intent, Job};
 use crate::services::translate;
 
@@ -317,12 +319,14 @@ impl Tone {
         match self {
             Tone::Normal => colors::TEXT_PRIMARY,
             Tone::Muted => colors::TEXT_SECONDARY,
-            Tone::Error => colors::ACCENT_ROSE,
+            Tone::Error => colors::RED,
         }
     }
 }
 
 /// Draw the panel over the expanded island and record click targets in `ask.hits` (via return).
+/// `alpha` is the shell's open progress: the black cover fades with it and the content enters with
+/// opacity 0->1, scale 0.97->1, y -6->0 (design-spec §7) so open/close never pops.
 pub unsafe fn draw(
     comp: &NativeCompositor,
     pill: &PillRect,
@@ -331,35 +335,66 @@ pub unsafe fn draw(
     hover: Option<(f32, f32)>,
     alpha: f32,
 ) -> AskHits {
-    let fmt = &comp.formats;
-    let left = pill.left + al::PAD;
-    let right = pill.right() - al::PAD;
+    comp.fill_squircle(
+        (pill.left + 1.0, pill.top + 1.0, pill.right() - 1.0, pill.bottom() - 1.0),
+        pill.corner_radius,
+        colors::ISLAND_BG.fade(alpha),
+    );
+    let e = alpha.clamp(0.0, 1.0);
+    let pivot = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
+    let fx = LayerFx::new(e, 0.97 + 0.03 * e, (0.0, -6.0 * (1.0 - e)), 0.0, pivot);
+    comp.with_layer(fx, |c| draw_body(c, pill, ask, input_focused, hover))
+}
+
+/// Segment / chip / round-control fill: FILL, FILL_HOVER while hovered.
+fn fill_for(hovered: bool) -> Rgba {
+    if hovered { colors::FILL_HOVER } else { colors::FILL }
+}
+
+fn draw_body(
+    comp: &NativeCompositor,
+    pill: &PillRect,
+    ask: &AskUi,
+    input_focused: bool,
+    hover: Option<(f32, f32)>,
+) -> AskHits {
+    let left = pill.left + dl::INSET;
+    let right = pill.right() - dl::INSET;
+    let hot = |r: HitRect| hover.is_some_and(|(x, y)| r.contains(x, y));
     let mut hits = AskHits::default();
 
-    fill_rrect(
-        comp,
-        HitRect::new(pill.left + 1.0, pill.top + 1.0, pill.right() - 1.0, pill.bottom() - 1.0),
-        pill.corner_radius,
-        colors::OBSIDIAN_SOLID.with_alpha(1.0),
-        alpha,
-    );
+    // Tabs: one capsule track with the selection capsule under the active segment, + round close.
+    let ty = pill.top + 16.0;
+    let (ask_w, tr_w, th) = (72.0, 98.0, 28.0);
+    hits.ask_tab = HitRect::new(left, ty, left + ask_w, ty + th);
+    hits.translate_tab = HitRect::new(left + ask_w, ty, left + ask_w + tr_w, ty + th);
+    comp.fill_squircle((left, ty, left + ask_w + tr_w, ty + th), th * 0.5, colors::FILL);
+    let sel = if ask.translate { hits.translate_tab } else { hits.ask_tab };
+    comp.fill_squircle((sel.left + 2.0, sel.top + 2.0, sel.right - 2.0, sel.bottom - 2.0), th * 0.5 - 2.0, colors::FILL_PRESSED);
+    for (r, icon, label, on) in [
+        (hits.ask_tab, Icon::Sparkle, "Ask", !ask.translate),
+        (hits.translate_tab, Icon::Globe, "Translate", ask.translate),
+    ] {
+        let col = if on { colors::TEXT_PRIMARY } else if hot(r) { colors::TEXT_PRIMARY.fade(0.8) } else { colors::TEXT_SECONDARY };
+        icons::draw(comp, icon, (r.left + 18.0, ty + th * 0.5), icon_size::INLINE, col, 1.0);
+        comp.text(label, TextStyle::Caption, rect(r.left + 32.0, r.top, r.right - 6.0, r.bottom), col, Align::Leading);
+    }
+    hits.close = HitRect::new(right - th, ty, right, ty + th);
+    comp.fill_squircle((hits.close.left, ty, hits.close.right, ty + th), th * 0.5, fill_for(hot(hits.close)));
+    icons::draw(comp, Icon::Close, (right - th * 0.5, ty + th * 0.5), 12.0, colors::TEXT_PRIMARY, 1.0);
 
-    // Tabs + close.
-    let ty = pill.top + 14.0;
-    hits.ask_tab = HitRect::new(left, ty, left + al::TAB_ASK_W, ty + al::TAB_H);
-    hits.translate_tab = HitRect::new(
-        hits.ask_tab.right + 6.0,
-        ty,
-        hits.ask_tab.right + 6.0 + al::TAB_TRANSLATE_W,
-        ty + al::TAB_H,
+    // Input field: capsule FILL (no focus stroke), leading search glyph, text + caret.
+    let fy = pill.top + 56.0;
+    hits.field = HitRect::new(left, fy, right, fy + dl::ASK_FIELD_H);
+    let f = hits.field;
+    comp.fill_squircle(
+        (f.left, f.top, f.right, f.bottom),
+        dl::ASK_FIELD_H * 0.5,
+        fill_for(input_focused || hot(f)),
     );
-    hits.close = HitRect::new(right - al::CLOSE_W, ty, right, ty + al::TAB_H);
-    draw_pill_button(comp, hits.ask_tab, "Ask", hover, alpha, !ask.translate);
-    draw_pill_button(comp, hits.translate_tab, "Translate", hover, alpha, ask.translate);
-    draw_pill_button(comp, hits.close, "\u{00D7}", hover, alpha, false);
-
-    // Input field.
-    hits.field = HitRect::new(left, pill.top + al::FIELD_TOP, right, pill.top + al::FIELD_TOP + al::FIELD_H);
+    let cy = fy + dl::ASK_FIELD_H * 0.5;
+    icons::draw(comp, Icon::Search, (f.left + 20.0, cy), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
+    let (il, ir) = (f.left + 38.0, f.right - 16.0);
     let placeholder = if ask.translate {
         "Type text to translate"
     } else if ask.context.is_some() {
@@ -367,49 +402,77 @@ pub unsafe fn draw(
     } else {
         "Ask Xarr, or try 12 \u{00D7} 7 or 100 usd to idr"
     };
-    draw_text_field(comp, hits.field, placeholder, &ask.input, input_focused, alpha);
+    let caret_x = comp.measure_text(ask.input.before_caret(), TextStyle::Body, false);
+    let scroll = (caret_x - (ir - il - 4.0)).max(0.0);
+    unsafe { comp.d2d_ctx.PushAxisAlignedClip(&rect(il, f.top, ir, f.bottom), D2D1_ANTIALIAS_MODE_ALIASED) };
+    let (txt, col) = if ask.input.is_empty() {
+        (placeholder, colors::TEXT_TERTIARY)
+    } else {
+        (ask.input.text(), colors::TEXT_PRIMARY)
+    };
+    comp.text(txt, TextStyle::Body, rect(il - scroll, f.top, il - scroll + 4096.0, f.bottom), col, Align::Leading);
+    if input_focused {
+        let x = il - scroll + caret_x;
+        comp.fill_squircle((x, f.top + 8.0, x + 1.5, f.bottom - 8.0), 0.75, colors::CARET);
+    }
+    unsafe { comp.d2d_ctx.PopAxisAlignedClip() };
 
     // Sub row: language chips (translate) or context line (ask).
-    let sy = pill.top + al::SUB_TOP;
+    let sy = fy + dl::ASK_FIELD_H + 10.0;
+    let has_sub = ask.translate || ask.context.is_some();
+    let area_right = right - al::SCROLL_W - 6.0;
+    let col_w = (area_right - left - al::COL_GAP) / 2.0;
     if ask.translate {
-        hits.from_chip = HitRect::new(left, sy, left + al::CHIP_W, sy + al::SUB_H);
-        hits.to_chip = HitRect::new(right - al::CHIP_W, sy, right, sy + al::SUB_H);
-        draw_pill_button(comp, hits.from_chip, translate::lang_name(&ask.from), hover, alpha, false);
-        draw_pill_button(comp, hits.to_chip, translate::lang_name(&ask.to), hover, alpha, false);
-        draw_label(
-            comp,
-            "\u{2192}",
-            &fmt.caption_center,
-            HitRect::new(hits.from_chip.right, sy, hits.to_chip.left, sy + al::SUB_H),
-            colors::TEXT_SECONDARY,
-            alpha,
-        );
+        let chip_w = col_w.min(150.0);
+        hits.from_chip = HitRect::new(left, sy, left + chip_w, sy + dl::ASK_CHIP_H);
+        let c2 = left + col_w + al::COL_GAP;
+        hits.to_chip = HitRect::new(c2, sy, c2 + chip_w, sy + dl::ASK_CHIP_H);
+        for (r, name) in [(hits.from_chip, translate::lang_name(&ask.from)), (hits.to_chip, translate::lang_name(&ask.to))] {
+            comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ASK_CHIP_H * 0.5, fill_for(hot(r)));
+            icons::draw(comp, Icon::Globe, (r.left + 16.0, r.top + dl::ASK_CHIP_H * 0.5), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
+            comp.text(name, TextStyle::Caption, rect(r.left + 30.0, r.top, r.right - 10.0, r.bottom), colors::TEXT_PRIMARY, Align::Leading);
+        }
+        icons::chevron(comp, (left + col_w + al::COL_GAP * 0.5, sy + dl::ASK_CHIP_H * 0.5), 12.0, icons::Dir::Right, colors::TEXT_SECONDARY, 1.0);
     } else if let Some(c) = &ask.context {
-        let line = format!("Context: {}", truncate_chars(c, al::CONTEXT_PREVIEW_CHARS));
-        draw_label(comp, &line, &fmt.caption, HitRect::new(left, sy, right, sy + al::SUB_H), colors::TEXT_MUTED, alpha);
+        icons::draw(comp, Icon::Scan, (left + 7.0, sy + dl::ASK_CHIP_H * 0.5), icon_size::INLINE, colors::TEXT_TERTIARY, 1.0);
+        comp.text(
+            &format!("Context: {}", truncate_chars(c, al::CONTEXT_PREVIEW_CHARS)),
+            TextStyle::Caption,
+            rect(left + 22.0, sy, right, sy + dl::ASK_CHIP_H),
+            colors::TEXT_TERTIARY,
+            Align::Leading,
+        );
     }
 
     // Result area (scrollable, wrapped).
-    let body_top = pill.top + al::BODY_TOP;
+    let body_top = pill.top + al::BODY_TOP + if has_sub { 30.0 } else { 0.0 };
     let body_bottom = pill.bottom() - al::BODY_BOTTOM_PAD;
     let visible = (((body_bottom - body_top) / al::LINE_H).floor() as usize).max(1);
     let (body, tone) = ask.body();
-    let area_right = right - al::SCROLL_W - 6.0;
+    let indent = if ask.translate { 0.0 } else { 24.0 };
 
     let mut cols: Vec<(f32, f32, Vec<(String, Tone)>)> = Vec::new();
     if ask.translate {
-        let col_w = (area_right - left - al::COL_GAP) / 2.0;
         let src = ask.wrapped(comp, ask.input.text(), col_w);
         cols.push((left, left + col_w, src.into_iter().map(|l| (l, Tone::Muted)).collect()));
         let res = ask.wrapped(comp, &body, col_w).into_iter().map(|l| (l, tone)).collect();
         cols.push((left + col_w + al::COL_GAP, area_right, res));
+        let sx = left + col_w + al::COL_GAP * 0.5;
+        comp.fill_squircle((sx - 0.5, body_top, sx + 0.5, body_bottom), 0.0, colors::SEPARATOR);
     } else {
         let mut lines: Vec<(String, Tone)> = Vec::new();
         if matches!(ask.status, Status::Reply(_)) && !ask.last_q.is_empty() && tone == Tone::Normal {
-            lines.push((format!("\u{203A} {}", truncate_chars(&ask.last_q, 60)), Tone::Muted));
+            lines.push((truncate_chars(&ask.last_q, 60), Tone::Muted));
         }
-        lines.extend(ask.wrapped(comp, &body, area_right - left).into_iter().map(|l| (l, tone)));
+        lines.extend(ask.wrapped(comp, &body, area_right - left - indent).into_iter().map(|l| (l, tone)));
         cols.push((left, area_right, lines));
+        // Leading glyph of the answer block.
+        let (icon, col) = match (&ask.status, tone) {
+            (_, Tone::Error) => (Icon::Close, colors::RED),
+            (Status::Reply(_), _) => (Icon::Sparkle, colors::TEXT_SECONDARY),
+            _ => (Icon::Sparkle, colors::TEXT_TERTIARY),
+        };
+        icons::draw(comp, icon, (left + 7.0, body_top + al::LINE_H * 0.5), icon_size::INLINE, col, 1.0);
     }
 
     let longest = cols.iter().map(|c| c.2.len()).max().unwrap_or(0);
@@ -419,7 +482,7 @@ pub unsafe fn draw(
     for (x0, x1, lines) in &cols {
         for (i, (line, t)) in lines.iter().skip(scroll).take(visible).enumerate() {
             let y = body_top + i as f32 * al::LINE_H;
-            draw_label(comp, line, &fmt.expanded_subtitle, HitRect::new(*x0, y, *x1, y + al::LINE_H), t.color(), alpha);
+            comp.text(line, TextStyle::Body, rect(*x0 + indent, y, *x1, y + al::LINE_H), t.color(), Align::Leading);
         }
     }
     if max_scroll > 0 {
@@ -427,13 +490,7 @@ pub unsafe fn draw(
         let thumb_h = (track_h * visible as f32 / longest as f32).max(16.0);
         let thumb_t = body_top + (track_h - thumb_h) * scroll as f32 / max_scroll as f32;
         let x = right - al::SCROLL_W;
-        fill_rrect(
-            comp,
-            HitRect::new(x, thumb_t, x + al::SCROLL_W, thumb_t + thumb_h),
-            al::SCROLL_W * 0.5,
-            colors::TEXT_MUTED,
-            alpha,
-        );
+        comp.fill_squircle((x, thumb_t, x + al::SCROLL_W, thumb_t + thumb_h), al::SCROLL_W * 0.5, colors::FILL_PRESSED);
     }
     hits
 }

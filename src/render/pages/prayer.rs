@@ -14,6 +14,9 @@ pub struct PrayerView {
     pub highlight: Option<usize>,
     pub countdown: String,
     pub past_until: usize,
+    /// "Ashar" and "1h 15m" (for the large countdown tile).
+    pub next_name: String,
+    pub next_in: String,
 }
 
 pub fn method_label(id: &str) -> String {
@@ -35,8 +38,16 @@ pub fn build_view(s: &PrayerSettings, day: &PrayerDay, next: &NextPrayer, now: N
             if today_next { "" } else { " (tomorrow)" }
         ),
         past_until: day.times.iter().filter(|t| **t <= now).count(),
+        next_name: PRAYER_NAMES[next.idx].to_string(),
+        next_in: fmt_countdown(next.secs),
     }
 }
+
+/// Fluent glyph per prayer (Subuh, Dzuhur, Ashar, Maghrib, Isya).
+pub const PRAYER_ICONS: [crate::render::icons::Icon; 5] = {
+    use crate::render::icons::Icon;
+    [Icon::Moon, Icon::Sun, Icon::Cloud, Icon::Brightness, Icon::Night]
+};
 
 #[cfg(windows)]
 pub fn draw(
@@ -47,78 +58,65 @@ pub fn draw(
     content_top: f32,
     content_bottom: f32,
 ) {
-    use crate::render::tokens::{colors, prayer_layout as pl};
-    use crate::render::ui_expanded::{draw_label, fill_rrect, HitRect};
+    use crate::render::compositor::{rect, Align};
+    use crate::render::icons::{self, Icon};
+    use crate::render::pages::today::list_row_bg;
+    use crate::render::tokens::{colors, d4_layout as dl, icon_size, TextStyle};
+    use crate::render::ui_expanded::HitRect;
 
-    let pad = 18.0;
-    let left = pill.left + pad;
-    let right = pill.right() - pad;
-    let mut y = content_top + 2.0;
-    unsafe {
-        if !view.enabled {
-            draw_label(
-                comp,
-                "Prayer times are turned off",
-                &comp.formats.caption_center,
-                HitRect::new(left, content_top, right, content_bottom),
-                colors::TEXT_MUTED,
-                alpha,
-            );
-            return;
-        }
-        draw_label(
-            comp,
-            &view.header,
-            &comp.formats.caption,
-            HitRect::new(left, y, right, y + pl::HEADER_H),
-            colors::TEXT_MUTED,
-            alpha,
+    let left = pill.left + dl::INSET;
+    let right = pill.right() - dl::INSET;
+    let top = content_top + 2.0;
+    let green = colors::GREEN;
+
+    if !view.enabled {
+        let (cx, cy) = ((left + right) * 0.5, (content_top + content_bottom) * 0.5);
+        icons::draw(comp, Icon::Moon, (cx, cy - 14.0), icon_size::LEADING, colors::TEXT_TERTIARY, alpha);
+        comp.text(
+            "Prayer times are turned off",
+            TextStyle::Caption,
+            rect(left, cy + 6.0, right, cy + 24.0),
+            colors::TEXT_TERTIARY.fade(alpha),
+            Align::Center,
         );
-        y += pl::HEADER_H;
-        draw_label(
-            comp,
-            &view.countdown,
-            &comp.formats.expanded_title,
-            HitRect::new(left, y, right, y + pl::COUNTDOWN_H),
-            colors::ACCENT_GREEN,
-            alpha,
-        );
-        y += pl::COUNTDOWN_H + 6.0;
-        for (i, (name, time)) in view.rows.iter().enumerate() {
-            let r = HitRect::new(left, y, right, y + pl::ROW_H);
-            let hot = view.highlight == Some(i);
-            fill_rrect(
-                comp,
-                r,
-                pl::ROW_RADIUS,
-                if hot { colors::SEGMENT_ACTIVE } else { colors::SURFACE_ELEVATED },
-                alpha,
-            );
-            let col = if hot {
-                colors::ACCENT_GREEN
-            } else if i < view.past_until {
-                colors::TEXT_MUTED
-            } else {
-                colors::TEXT_PRIMARY
-            };
-            draw_label(
-                comp,
-                name,
-                &comp.formats.caption,
-                HitRect::new(r.left + 14.0, r.top + 4.0, r.left + 160.0, r.bottom - 2.0),
-                col,
-                alpha,
-            );
-            draw_label(
-                comp,
-                time,
-                &comp.formats.caption_right,
-                HitRect::new(r.right - 90.0, r.top + 4.0, r.right - 14.0, r.bottom - 2.0),
-                col,
-                alpha,
-            );
-            y += pl::ROW_H + pl::ROW_GAP;
+        return;
+    }
+
+    // Left: leading tile + name, then the LARGE tabular countdown.
+    let col_r = left + 220.0;
+    let tile = (left, top + 4.0, left + dl::TILE, top + 4.0 + dl::TILE);
+    comp.fill_squircle(tile, 18.0, green.fade(0.16 * alpha));
+    let icon = view.highlight.map_or(Icon::Moon, |i| PRAYER_ICONS[i.min(4)]);
+    icons::draw(comp, icon, (left + dl::TILE * 0.5, top + 4.0 + dl::TILE * 0.5), dl::TILE_ICON, green, alpha);
+    let tx = left + dl::TILE + 14.0;
+    comp.text(&view.next_name, TextStyle::Title, rect(tx, top + 8.0, col_r, top + 32.0), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
+    comp.text(&view.header, TextStyle::Caption, rect(tx, top + 32.0, col_r, top + 50.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
+    comp.text_tnum(&view.next_in, TextStyle::Display, rect(left, top + 78.0, col_r, top + 124.0), green.fade(alpha), Align::Leading);
+    comp.text(&view.countdown, TextStyle::Caption, rect(left, top + 126.0, col_r, top + 144.0), colors::TEXT_TERTIARY.fade(alpha), Align::Leading);
+
+    // Right: five 32 px rows, next prayer highlighted.
+    let rl = col_r + 20.0;
+    let ry = content_top + ((content_bottom - content_top) - dl::ROW_H * 5.0) * 0.5;
+    for (i, (name, time)) in view.rows.iter().enumerate() {
+        let y = ry + i as f32 * dl::ROW_H;
+        let r = HitRect::new(rl, y, right, y + dl::ROW_H);
+        let hot = view.highlight == Some(i);
+        if hot {
+            comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ROW_RADIUS, green.fade(0.16 * alpha));
+        } else {
+            list_row_bg(comp, r, false, i < 4 && view.highlight != Some(i + 1), alpha);
         }
+        let col = if hot {
+            green
+        } else if i < view.past_until {
+            colors::TEXT_TERTIARY
+        } else {
+            colors::TEXT_PRIMARY
+        };
+        let cy = y + dl::ROW_H * 0.5;
+        icons::draw(comp, PRAYER_ICONS[i.min(4)], (r.left + 18.0, cy), dl::ROW_ICON, col, alpha);
+        comp.text(name, TextStyle::Body, rect(r.left + 38.0, r.top, r.left + 160.0, r.bottom), col.fade(alpha), Align::Leading);
+        comp.text_tnum(time, TextStyle::Compact, rect(r.right - 90.0, r.top, r.right - 14.0, r.bottom), col.fade(alpha), Align::Trailing);
     }
 }
 
@@ -139,6 +137,8 @@ mod tests {
         assert_eq!(v.highlight, Some(2));
         assert_eq!(v.past_until, 2);
         assert!(v.countdown.starts_with("Ashar in "));
+        assert_eq!(v.next_name, "Ashar");
+        assert_eq!(v.next_in, fmt_countdown(next.secs));
         assert_eq!(v.header, "Jakarta - KEMENAG");
 
         let late = day.times[4] + Duration::minutes(5);

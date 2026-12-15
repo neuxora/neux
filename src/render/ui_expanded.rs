@@ -557,31 +557,6 @@ pub(crate) unsafe fn fill_rrect(
     comp.fill_squircle((r.left, r.top, r.right, r.bottom), radius, col.fade(alpha));
 }
 
-#[cfg(windows)]
-pub(crate) unsafe fn draw_label(
-    comp: &crate::render::compositor::NativeCompositor,
-    text: &str,
-    fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    r: HitRect,
-    col: crate::render::tokens::Rgba,
-    alpha: f32,
-) {
-    use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-    use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP;
-    use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
-    if let Ok(b) = comp.create_brush(col.with_alpha(col.a * alpha).to_d2d()) {
-        let w: Vec<u16> = text.encode_utf16().collect();
-        comp.d2d_ctx.DrawText(
-            &w,
-            fmt,
-            &D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
-            &b,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            DWRITE_MEASURING_MODE_NATURAL,
-        );
-    }
-}
-
 /// Page 2: Shelf | Clipboard. Segmented control with a sliding capsule, stroke-less item tiles
 /// (FILL + Fluent icon + caption), spec list rows for the clipboard, accent glow while a drop hovers.
 #[cfg(windows)]
@@ -807,37 +782,6 @@ unsafe fn draw_shelf_page(
         );
         empty_state(comp, zone, Icon::Add, "Drop to add to Shelf", "Release to keep it here", colors::BLUE, alpha * d);
     }
-}
-
-#[cfg(windows)]
-pub(crate) unsafe fn draw_pill_button(
-    comp: &crate::render::compositor::NativeCompositor,
-    rect: HitRect,
-    label: &str,
-    hover: Option<(f32, f32)>,
-    alpha: f32,
-    primary: bool,
-) {
-    use crate::render::compositor::Align;
-    use crate::render::pages::common::mix;
-    use crate::render::tokens::{colors, TextStyle};
-
-    let hovered = hover.map(|(x, y)| rect.contains(x, y)).unwrap_or(false);
-    let bg = match (primary, hovered) {
-        (true, true) => mix(colors::BLUE, colors::TEXT_PRIMARY, 0.15),
-        (true, false) => colors::BLUE,
-        (false, true) => colors::FILL_HOVER,
-        (false, false) => colors::FILL,
-    };
-    let h = rect.bottom - rect.top;
-    comp.fill_squircle((rect.left, rect.top, rect.right, rect.bottom), h * 0.5, bg.fade(alpha));
-    comp.text(
-        label,
-        TextStyle::Caption,
-        crate::render::compositor::rect(rect.left, rect.top, rect.right, rect.bottom),
-        colors::TEXT_PRIMARY.fade(alpha),
-        Align::Center,
-    );
 }
 
 /// Album accent from the average RGB (0..1) of a 4x4 downsample (design-spec §3): saturation is

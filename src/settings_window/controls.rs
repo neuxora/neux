@@ -1,12 +1,18 @@
 //! Reusable Settings controls: pure geometry / editing logic (unit-tested) plus Direct2D painters.
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
+    D2D_POINT_2F, D2D_RECT_F,
+};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 
+use crate::render::compositor::{squircle_path, Seg};
+use crate::render::icons::Icon;
+use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::Rgba;
 
@@ -166,6 +172,31 @@ pub fn seg_index_at(area: Rect, n: usize, x: f32, y: f32) -> Option<usize> {
     Some((((x - area.x) / (area.w / n as f32)) as usize).min(n - 1))
 }
 
+/// Linear blend `a -> b` by `t` (springs may overshoot, colors/positions follow).
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Blend two colors (components clamped so a spring overshoot never leaves 0..1).
+pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let c = |x: f32, y: f32| lerp(x, y, t).clamp(0.0, 1.0);
+    Rgba::new(c(a.r, b.r), c(a.g, b.g), c(a.b, b.b), c(a.a, b.a))
+}
+
+/// Shell of the live Shape preview for morph `t` (0 = Notch, 1 = Pill): the squircle rect
+/// `(l, t, r, b)`, corner radii and ear radius. The Notch is flush with the top and has concave ears;
+/// the Pill floats `drop` px lower as a full capsule.
+pub fn preview_shell(t: f32, cx: f32, top: f32, w: f32, h: f32, drop: f32) -> ((f32, f32, f32, f32), [f32; 4], f32) {
+    let t = t.clamp(0.0, 1.0);
+    let y = top + drop * t;
+    let rect = (cx - w * 0.5, y, cx + w * 0.5, y + h);
+    let bottom = lerp(h * 0.45, h * 0.5, t);
+    let pill = t > 0.98;
+    let top_r = if pill { h * 0.5 } else { 0.0 };
+    let ears = if pill { 0.0 } else { 5.0 * (1.0 - t) };
+    (rect, [top_r, top_r, bottom, bottom], ears)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Direct2D painters
 // ---------------------------------------------------------------------------------------------
@@ -178,10 +209,14 @@ pub struct Fmts {
     pub small: IDWriteTextFormat,
     pub small_right: IDWriteTextFormat,
     pub title: IDWriteTextFormat,
+    /// Icon font ("Segoe Fluent Icons", else "Segoe MDL2 Assets") at the sidebar glyph size.
+    pub icon: IDWriteTextFormat,
+    pub icon_fluent: bool,
 }
 
 pub struct Painter<'a> {
     pub ctx: &'a ID2D1DeviceContext,
+    pub factory: &'a ID2D1Factory1,
     pub brush: &'a ID2D1SolidColorBrush,
     pub f: &'a Fmts,
 }
@@ -202,16 +237,59 @@ impl Painter<'_> {
         unsafe { self.ctx.FillRoundedRectangle(&rr, self.brush) };
     }
 
-    pub fn stroke_rr(&self, r: Rect, radius: f32, c: Rgba, w: f32) {
+    /// Continuous-corner (squircle) fill: `radii` = [tl, tr, br, bl], `ears` > 0 = Notch top.
+    pub fn squircle(&self, rect: (f32, f32, f32, f32), radii: [f32; 4], ears: f32, c: Rgba) {
+        let segs = squircle_path(rect, radii, ears);
+        let Some(geom) = self.path(&segs) else { return };
         self.color(c);
-        let rr = D2D1_ROUNDED_RECT {
-            rect: r.to_d2d(),
-            radiusX: radius,
-            radiusY: radius,
-        };
+        unsafe { self.ctx.FillGeometry(&geom, self.brush, None) };
+    }
+
+    fn path(&self, segs: &[Seg]) -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {
         unsafe {
-            self.ctx
-                .DrawRoundedRectangle(&rr, self.brush, w, None::<&ID2D1StrokeStyle>)
+            let geom = self.factory.CreatePathGeometry().ok()?;
+            let sink = geom.Open().ok()?;
+            let pt = |p: (f32, f32)| D2D_POINT_2F { x: p.0, y: p.1 };
+            let mut open = false;
+            for s in segs {
+                match *s {
+                    Seg::Move(p) => {
+                        if open {
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        }
+                        sink.BeginFigure(pt(p), D2D1_FIGURE_BEGIN_FILLED);
+                        open = true;
+                    }
+                    Seg::Line(p) => sink.AddLine(pt(p)),
+                    Seg::Cubic(a, b, c) => sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                        point1: pt(a),
+                        point2: pt(b),
+                        point3: pt(c),
+                    }),
+                }
+            }
+            if open {
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+            sink.Close().ok()?;
+            Some(geom.into())
+        }
+    }
+
+    /// Fluent glyph centered on `(cx, cy)`.
+    pub fn icon(&self, ic: Icon, cx: f32, cy: f32, c: Rgba) {
+        let g = [ic.glyph(self.f.icon_fluent)];
+        self.color(c);
+        let r = Rect::new(cx - 14.0, cy - 14.0, 28.0, 28.0);
+        unsafe {
+            self.ctx.DrawText(
+                &g,
+                &self.f.icon,
+                &r.to_d2d(),
+                self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            )
         };
     }
 
@@ -258,14 +336,14 @@ impl Painter<'_> {
 
     // ---- controls ----
 
-    pub fn toggle(&self, r: Rect, on: bool, hover: bool) {
-        let track = if on { L::ACCENT } else { L::TOGGLE_OFF };
-        self.fill_rr(r, r.h * 0.5, track);
+    /// `t` = knob position 0 (off) .. 1 (on), driven by a spring (may overshoot slightly).
+    pub fn toggle(&self, r: Rect, t: f32, hover: bool) {
+        self.fill_rr(r, r.h * 0.5, mix(L::TOGGLE_OFF, D4::TOGGLE_ON, t));
         if hover {
             self.fill_rr(r, r.h * 0.5, L::HOVER);
         }
         let kr = r.h * 0.5 - 3.0;
-        let cx = if on { r.right() - r.h * 0.5 } else { r.x + r.h * 0.5 };
+        let cx = lerp(r.x + r.h * 0.5, r.right() - r.h * 0.5, t);
         self.fill_circle(cx, r.y + r.h * 0.5, kr, L::KNOB);
     }
 
@@ -275,24 +353,29 @@ impl Painter<'_> {
         self.fill_rr(track, L::SLIDER_TRACK_H * 0.5, L::TOGGLE_OFF);
         let kx = area.x + t.clamp(0.0, 1.0) * area.w;
         let filled = Rect::new(area.x, track.y, (kx - area.x).max(0.0), track.h);
-        self.fill_rr(filled, L::SLIDER_TRACK_H * 0.5, L::ACCENT);
+        self.fill_rr(filled, L::SLIDER_TRACK_H * 0.5, L::TEXT);
         let kr = if hover { L::SLIDER_KNOB_R + 1.0 } else { L::SLIDER_KNOB_R };
         self.fill_circle(kx, cy, kr, L::KNOB);
         let lr = Rect::new(area.right() + 10.0, area.y, L::SLIDER_LABEL_W - 10.0, area.h);
         self.text(label, lr, &self.f.small_right, L::TEXT_DIM);
     }
 
-    pub fn segmented(&self, area: Rect, labels: &[String], sel: Option<usize>, hover: Option<usize>) {
+    /// `pos` = selection capsule position as a (spring-animated) fractional segment index.
+    pub fn segmented(&self, area: Rect, labels: &[String], sel: Option<usize>, pos: f32, hover: Option<usize>) {
         self.fill_rr(area, L::CTL_RADIUS, L::CONTROL_BG);
-        for (i, r) in seg_rects(area, labels.len()).into_iter().enumerate() {
-            let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
-            let selected = sel == Some(i);
-            if selected {
-                self.fill_rr(inset, L::CTL_RADIUS - 2.0, L::ACCENT);
-            } else if hover == Some(i) {
-                self.fill_rr(inset, L::CTL_RADIUS - 2.0, L::HOVER);
+        let segs = seg_rects(area, labels.len());
+        for (i, r) in segs.iter().enumerate() {
+            if hover == Some(i) && sel != Some(i) {
+                self.fill_rr(Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), L::CTL_RADIUS - 2.0, L::HOVER);
             }
-            let col = if selected { L::ACCENT_TEXT } else { L::TEXT };
+        }
+        if let (Some(_), Some(first)) = (sel, segs.first()) {
+            let cap = Rect::new(first.x + 2.0 + first.w * pos, first.y + 2.0, first.w - 4.0, first.h - 4.0);
+            self.fill_rr(cap, L::CTL_RADIUS - 2.0, D4::SEG_CAPSULE);
+        }
+        for (i, r) in segs.iter().enumerate() {
+            let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
+            let col = if sel == Some(i) { L::TEXT } else { L::TEXT_DIM };
             self.text(&labels[i], inset, &self.f.label_center, col);
         }
     }
@@ -310,7 +393,6 @@ impl Painter<'_> {
 
     pub fn popup(&self, popup: Rect, labels: &[String], sel: Option<usize>, hover: Option<usize>) {
         self.fill_rr(popup, L::CTL_RADIUS + 2.0, L::POPUP_BG);
-        self.stroke_rr(popup, L::CTL_RADIUS + 2.0, L::CONTROL_STROKE, 1.0);
         for (i, label) in labels.iter().enumerate() {
             let r = Rect::new(
                 popup.x + 4.0,
@@ -319,9 +401,9 @@ impl Painter<'_> {
                 L::DROP_OPT_H,
             );
             if hover == Some(i) {
-                self.fill_rr(r, L::CTL_RADIUS - 2.0, L::ACCENT);
+                self.fill_rr(r, L::CTL_RADIUS - 2.0, D4::SEG_CAPSULE);
             }
-            let col = if hover == Some(i) { L::ACCENT_TEXT } else { L::TEXT };
+            let col = L::TEXT;
             self.text(label, Rect::new(r.x + 24.0, r.y, r.w - 28.0, r.h), &self.f.label, col);
             if sel == Some(i) {
                 let cx = r.x + 11.0;
@@ -333,9 +415,7 @@ impl Painter<'_> {
     }
 
     pub fn text_field(&self, r: Rect, text: &str, placeholder: &str, focused: bool) {
-        self.fill_rr(r, L::CTL_RADIUS, L::CONTROL_BG);
-        let stroke = if focused { L::ACCENT } else { L::CONTROL_STROKE };
-        self.stroke_rr(r, L::CTL_RADIUS, stroke, if focused { 1.5 } else { 1.0 });
+        self.fill_rr(r, L::CTL_RADIUS, if focused { L::CONTROL_BG_HOVER } else { L::CONTROL_BG });
         let inner = Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h);
         if text.is_empty() && !focused {
             self.text(placeholder, inner, &self.f.label, L::TEXT_FAINT);
@@ -351,7 +431,7 @@ impl Painter<'_> {
 
     pub fn button(&self, r: Rect, label: &str, hover: bool, primary: bool, danger: bool) {
         let bg = if primary {
-            if hover { Rgba::hex(0x3B97FF, 1.0) } else { L::ACCENT }
+            if hover { Rgba::hex(0x4BE070, 1.0) } else { D4::TOGGLE_ON }
         } else if hover {
             L::CONTROL_BG_HOVER
         } else {
@@ -359,7 +439,7 @@ impl Painter<'_> {
         };
         self.fill_rr(r, L::CTL_RADIUS, bg);
         let col = if primary {
-            L::ACCENT_TEXT
+            D4::CONTENT_BG
         } else if danger {
             L::DANGER
         } else {
@@ -368,7 +448,7 @@ impl Painter<'_> {
         self.text(label, r, &self.f.label_center, col);
     }
 
-    pub fn page_row(&self, r: Rect, name: &str, visible: bool, hover: bool, dragging: bool, toggle: Rect) {
+    pub fn page_row(&self, r: Rect, name: &str, visible: bool, on_t: f32, hover: bool, dragging: bool, toggle: Rect) {
         let bg = if dragging {
             L::CONTROL_BG_HOVER
         } else if hover {
@@ -390,7 +470,7 @@ impl Painter<'_> {
         }
         let col = if visible { L::TEXT } else { L::TEXT_FAINT };
         self.text(name, Rect::new(r.x + 36.0, r.y, r.w - 120.0, r.h), &self.f.label, col);
-        self.toggle(toggle, visible, false);
+        self.toggle(toggle, on_t, false);
     }
 }
 
@@ -449,6 +529,19 @@ mod tests {
         let low = Rect::new(100.0, 300.0, 210.0, 30.0);
         let q = popup_rect(low, 5, 400.0);
         assert!(q.bottom() <= low.y);
+    }
+
+    #[test]
+    fn lerp_mix_and_preview_shell() {
+        assert_eq!(lerp(2.0, 4.0, 0.5), 3.0);
+        let m = mix(Rgba::new(0.0, 0.0, 0.0, 1.0), Rgba::new(1.0, 0.5, 1.0, 1.0), 2.0);
+        assert_eq!((m.r, m.g, m.b), (1.0, 1.0, 1.0), "overshoot is clamped");
+        // Notch: flush with the top, concave ears. Pill: floats, full capsule, no ears.
+        let (r, radii, ears) = preview_shell(0.0, 100.0, 10.0, 150.0, 24.0, 10.0);
+        assert_eq!((r.1, radii[0], ears), (10.0, 0.0, 5.0));
+        let (r, radii, ears) = preview_shell(1.0, 100.0, 10.0, 150.0, 24.0, 10.0);
+        assert_eq!((r.1, radii[0], ears), (20.0, 12.0, 0.0));
+        assert_eq!((r.0, r.2), (25.0, 175.0));
     }
 
     #[test]
