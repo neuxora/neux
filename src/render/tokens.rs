@@ -131,20 +131,20 @@ pub const PILL_EXPANDED: PillGeometry = PillGeometry {
 /// (12), bottom inset (24, page indicator) and the page body. Unknown ids get a mid-size default.
 pub fn page_height(page_id: &str) -> f32 {
     match page_id {
-        "music" => 164.0,
-        "shelf" => 186.0,
+        "music" => 168.0,
+        "shelf" => 180.0,
         "pomodoro" => 160.0,
-        "todo" => 222.0,
-        "water" => 166.0,
+        "todo" => 212.0,
+        "water" => 160.0,
         "today" => 190.0,
-        "widgets" => 176.0,
-        "prayer" => 180.0,
+        "widgets" => 180.0,
+        "prayer" => 190.0,
         _ => PILL_EXPANDED.height,
     }
 }
 
 /// Extra music-page height when the track has synced lyrics (two lyric rows).
-pub const MUSIC_LYRIC_EXTRA: f32 = 38.0;
+pub const MUSIC_LYRIC_EXTRA: f32 = 40.0;
 
 /// Ask Xarr panel height (it covers the shell regardless of the page below).
 pub const ASK_PANEL_H: f32 = 236.0;
@@ -817,4 +817,50 @@ pub mod indicator_layout {
     /// Pointer rest time on the indicator before the dock opens.
     pub const HOLD_MS: u32 = 350;
     pub const CAPTION_H: f32 = 18.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_height_covers_all_eight_pages_and_fits_active_region() {
+        assert_eq!(PAGE_IDS.len(), 8);
+        for id in PAGE_IDS {
+            let h = page_height(id);
+            assert!(
+                (140.0..=240.0).contains(&h),
+                "unexpected page_height({id}) = {h}"
+            );
+            assert!(h + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
+        }
+        assert_eq!(page_height("music"), 168.0);
+        assert_eq!(page_height("shelf"), 180.0);
+        assert_eq!(page_height("pomodoro"), 160.0);
+        assert_eq!(page_height("todo"), 212.0);
+        assert_eq!(page_height("water"), 160.0);
+        assert_eq!(page_height("today"), 190.0);
+        assert_eq!(page_height("widgets"), 180.0);
+        assert_eq!(page_height("prayer"), 190.0);
+        assert_eq!(page_height("unknown"), PILL_EXPANDED.height);
+        assert!(page_height("music") + MUSIC_LYRIC_EXTRA + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
+        assert!(ASK_PANEL_H + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
+    }
+
+    #[test]
+    fn type_ramp_has_no_text_below_11px() {
+        for style in TextStyle::ALL {
+            assert!(style.token().size >= 11.0, "{style:?} below 11 px");
+        }
+    }
+
+    #[test]
+    fn pill_compact_stays_full_capsule_and_expanded_is_520_wide() {
+        let notch_idle = PILL_COMPACT_IDLE.for_style(true);
+        assert_eq!((notch_idle.width, notch_idle.height), (180.0, 30.0));
+        let pill_idle = PILL_COMPACT_IDLE.for_style(false);
+        assert_eq!((pill_idle.width, pill_idle.height), (180.0, 34.0));
+        assert!((pill_idle.corner_radius - pill_idle.height * 0.5).abs() < 0.01);
+        assert_eq!(PILL_EXPANDED.width, 520.0);
+    }
 }

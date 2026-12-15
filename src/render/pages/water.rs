@@ -64,48 +64,48 @@ pub unsafe fn draw(
     let hov = |r: HitRect| vm.hover_logical.is_some_and(|(x, y)| r.contains(x, y));
 
     // Row 1: ring with drop, litres / goal / activity window, big percentage.
-    let (cx, cy, ring_r) = (left + 32.0, top + 34.0, 30.0);
-    draw_arc_ring(comp, cx, cy, ring_r - 3.0, dl::RING_W, frac, colors::CYAN, alpha);
-    icons::draw(comp, Icon::WaterDrop, (cx, cy), icon_size::LEADING, colors::CYAN, alpha);
-    let tx = cx + ring_r + 16.0;
+    let (cx, cy, ring_r) = (left + 26.0, top + 26.0, 24.0);
+    draw_arc_ring(comp, cx, cy, ring_r - 2.5, dl::RING_W, frac, colors::CYAN, alpha);
+    icons::draw(comp, Icon::WaterDrop, (cx, cy), icon_size::BUTTON, colors::CYAN, alpha);
+    let tx = cx + ring_r + 14.0;
     comp.text_tnum(
         &fmt_litres(log.intake_ml),
         TextStyle::Large,
-        rect(tx, top + 4.0, tx + 220.0, top + 32.0),
+        rect(tx, top, tx + 200.0, top + 24.0),
         colors::TEXT_PRIMARY.fade(alpha),
         Align::Leading,
     );
     comp.text(
         &sub_line(w.enabled, log.intake_ml, goal),
         TextStyle::Body,
-        rect(tx, top + 32.0, tx + 220.0, top + 50.0),
+        rect(tx, top + 24.0, tx + 200.0, top + 40.0),
         colors::TEXT_SECONDARY.fade(alpha),
         Align::Leading,
     );
     comp.text_tnum(
         &format!("Active {:02}:00-{:02}:00, {} refills today", w.start_hour % 24, w.end_hour % 24, log.refills),
         TextStyle::Caption,
-        rect(tx, top + 50.0, right - 150.0, top + 66.0),
+        rect(tx, top + 40.0, right - 120.0, top + 54.0),
         colors::TEXT_TERTIARY.fade(alpha),
         Align::Leading,
     );
     comp.text_tnum(
         &format!("{}%", (frac * 100.0).round() as u32),
         TextStyle::Display,
-        rect(right - 150.0, top + 8.0, right, top + 60.0),
+        rect(right - 120.0, top + 4.0, right, top + 46.0),
         colors::CYAN.fade(alpha),
         Align::Trailing,
     );
 
     // Row 2: 4 px track + caption times.
-    let ty = top + 88.0;
+    let ty = top + 60.0;
     comp.fill_squircle((left, ty, right, ty + dl::TRACK_H), dl::TRACK_H * 0.5, colors::TRACK_BG.fade(alpha));
     if frac > 0.005 {
         let fw = ((right - left) * frac).max(dl::TRACK_H);
         comp.fill_squircle((left, ty, left + fw, ty + dl::TRACK_H), dl::TRACK_H * 0.5, colors::CYAN.fade(alpha));
     }
-    comp.text_tnum("0 L", TextStyle::Caption, rect(left, ty + 8.0, left + 80.0, ty + 22.0), colors::TEXT_TERTIARY.fade(alpha), Align::Leading);
-    comp.text_tnum(&fmt_litres(goal), TextStyle::Caption, rect(right - 80.0, ty + 8.0, right, ty + 22.0), colors::TEXT_TERTIARY.fade(alpha), Align::Trailing);
+    comp.text_tnum("0 L", TextStyle::Caption, rect(left, ty + 6.0, left + 80.0, ty + 20.0), colors::TEXT_TERTIARY.fade(alpha), Align::Leading);
+    comp.text_tnum(&fmt_litres(goal), TextStyle::Caption, rect(right - 80.0, ty + 6.0, right, ty + 20.0), colors::TEXT_TERTIARY.fade(alpha), Align::Trailing);
 
     // Row 3: hint on the left, round controls on the right.
     let cy = content_bottom - dl::CTRL_D * 0.5 - 2.0;

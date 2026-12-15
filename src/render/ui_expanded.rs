@@ -168,9 +168,9 @@ pub fn page_display_name(page_id: &str) -> &'static str {
 }
 
 /// Top inset of page content inside the expanded island (no header bar, design-spec §6).
-pub const CONTENT_TOP_INSET: f32 = 14.0;
+pub const CONTENT_TOP_INSET: f32 = 12.0;
 /// Bottom space reserved for the page indicator.
-pub const CONTENT_BOTTOM_INSET: f32 = 26.0;
+pub const CONTENT_BOTTOM_INSET: f32 = 24.0;
 
 /// Page that is sliding out while a page switch runs (`t` 0 -> 1, `dir` +1 forward).
 #[derive(Default)]
@@ -273,7 +273,7 @@ fn draw_page_indicator(
         .map(|i| dot + (active_w - dot) * vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.2))
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + gap * (n as f32 - 1.0);
-    let cy = pill.bottom() - 14.0;
+    let cy = pill.bottom() - crate::render::tokens::indicator_layout::BOTTOM;
     let alpha = 0.35 + 0.65 * vm.indicator_hover.clamp(0.0, 1.0);
     let mut x = pill.left + (pill.width - total) * 0.5;
     for (i, w) in widths.iter().enumerate() {
@@ -312,7 +312,7 @@ fn draw_page_body(
     let alpha = 1.0f32;
     unsafe {
         if active_id == "music" {
-            draw_music_page(comp, pill, vm, album_art, content_top, hits);
+            draw_music_page(comp, pill, vm, album_art, content_top, content_bottom, hits);
         } else if active_id == "shelf" {
             draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if active_id == "pomodoro" {
@@ -383,6 +383,7 @@ unsafe fn draw_music_page(
     vm: &ExpandedViewModel<'_>,
     album_art: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
     content_top: f32,
+    content_bottom: f32,
     hits: &mut ExpandedHitTargets,
 ) {
     use crate::render::compositor::{rect, Align};
@@ -401,7 +402,7 @@ unsafe fn draw_music_page(
     if !has {
         empty_state(
             comp,
-            HitRect::new(left, content_top, right, content_top + 196.0),
+            HitRect::new(left, content_top, right, content_bottom),
             Icon::MusicNote,
             "Nothing Playing",
             "Play music in Spotify, YouTube or any app",

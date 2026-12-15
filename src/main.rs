@@ -666,31 +666,53 @@ mod win_app {
         }
 
         fn compute_target_mode_and_pill(&self) -> (u8, crate::render::tokens::PillGeometry) {
-            if self.overlay_state.is_expanded() {
-                return (6, PILL_EXPANDED);
-            }
-            if self.active_hud.is_some() {
-                return (5, PILL_HUD);
-            }
-            if self.active_popup.is_some() {
-                return (5, PILL_POPUP);
-            }
-            if self.ocr_toast.is_some() {
-                return (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST);
-            }
-            if !self.pages.peeks.is_empty() {
-                return (4, PILL_REMINDER);
-            }
-            if self.media.has_session && !self.media.title.is_empty() {
+            let classic = self.is_classic();
+            let (mode, pill) = if self.overlay_state.is_expanded() {
+                let h = if self.ask.is_some() {
+                    crate::render::tokens::ASK_PANEL_H
+                } else {
+                    let pages = self.visible_pages();
+                    let id = pages
+                        .get(self.active_page_idx)
+                        .map(|s| s.as_str())
+                        .unwrap_or("music");
+                    let mut h = crate::render::tokens::page_height(id);
+                    if id == "music"
+                        && self.media.has_session
+                        && !self.media.title.is_empty()
+                        && self.lyric_window().iter().any(|l| l.is_some())
+                    {
+                        h += crate::render::tokens::MUSIC_LYRIC_EXTRA;
+                    }
+                    h
+                };
+                (
+                    6,
+                    crate::render::tokens::PillGeometry {
+                        height: h,
+                        ..PILL_EXPANDED
+                    },
+                )
+            } else if self.active_hud.is_some() {
+                (5, PILL_HUD)
+            } else if self.active_popup.is_some() {
+                (5, PILL_POPUP)
+            } else if self.ocr_toast.is_some() {
+                (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
+            } else if !self.pages.peeks.is_empty() {
+                (4, PILL_REMINDER)
+            } else if self.media.has_session && !self.media.title.is_empty() {
                 if self.current_lyric_line().is_some() {
-                    return (0, PILL_COMPACT_LYRICS);
+                    (0, PILL_COMPACT_LYRICS)
+                } else {
+                    (1, PILL_COMPACT_MEDIA)
                 }
-                return (1, PILL_COMPACT_MEDIA);
-            }
-            if self.settings.general.minimal {
-                return (2, PILL_MINIMAL);
-            }
-            (1, PILL_COMPACT_IDLE)
+            } else if self.settings.general.minimal {
+                (2, PILL_MINIMAL)
+            } else {
+                (1, PILL_COMPACT_IDLE)
+            };
+            (mode, pill.for_style(classic))
         }
 
         fn sync_target_springs(&mut self) {
@@ -752,6 +774,7 @@ mod win_app {
         fn close_ask(&mut self) {
             self.ask = None;
             self.end_input(true);
+            self.sync_target_springs();
             self.render_frame();
         }
 
@@ -938,6 +961,9 @@ mod win_app {
                 self.ensure_anim_timer();
             }
             self.active_page_idx = idx;
+            if self.overlay_state.is_expanded() {
+                self.sync_target_springs();
+            }
         }
 
         fn step_page(&mut self, dir: i32) {
@@ -1023,11 +1049,11 @@ mod win_app {
         }
 
         fn current_pill_rect(&self) -> PillRect {
-            // Hover "bump" (design-spec §7): +6 px width, +2 px height while hovering compact.
+            // Hover "bump" (design-spec §7): +BUMP_DW width, +BUMP_DH height while hovering compact.
             let bump = self.motion.value("bump");
             PillRect::centered(
-                self.springs.width.value + self.springs.hud_bounce.value + 6.0 * bump,
-                self.springs.height.value + 2.0 * bump,
+                self.springs.width.value + self.springs.hud_bounce.value + crate::render::tokens::BUMP_DW * bump,
+                self.springs.height.value + crate::render::tokens::BUMP_DH * bump,
                 self.springs.corner_radius.value,
                 self.springs.top_offset.value,
                 self.is_classic(),
@@ -1035,8 +1061,13 @@ mod win_app {
         }
 
         fn render_frame(&mut self) {
-            // Lyric line appearing/disappearing switches compact pill width.
-            if self.compute_target_mode_and_pill().0 != self.mode {
+            // Re-sync springs when mode or dynamic target dimensions (page height, lyrics) change.
+            let (next_mode, next_pill) = self.compute_target_mode_and_pill();
+            if next_mode != self.mode
+                || (next_pill.width - self.springs.width.target).abs() > 0.5
+                || (next_pill.height - self.springs.height.target).abs() > 0.5
+                || (next_pill.corner_radius - self.springs.corner_radius.target).abs() > 0.5
+            {
                 self.sync_target_springs();
             }
             let now = Instant::now();
@@ -1730,20 +1761,17 @@ mod win_app {
             let taskbar_created_msg = register_taskbar_created_message();
             let _ = add_tray_icon(hwnd);
 
+            let classic = !settings
+                .appearance
+                .notch_style
+                .eq_ignore_ascii_case("floating");
             let init_pill = if settings.general.minimal {
                 PILL_MINIMAL
             } else {
                 PILL_COMPACT_IDLE
-            };
-            let top_off = if settings
-                .appearance
-                .notch_style
-                .eq_ignore_ascii_case("floating")
-            {
-                FLOATING_TOP_OFFSET
-            } else {
-                0.0
-            };
+            }
+            .for_style(classic);
+            let top_off = if classic { 0.0 } else { FLOATING_TOP_OFFSET };
 
             let mut app_state = AppState {
                 hwnd,

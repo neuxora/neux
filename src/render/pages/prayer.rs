@@ -83,19 +83,19 @@ pub fn draw(
     }
 
     // Left: leading tile + name, then the LARGE tabular countdown.
-    let col_r = left + 220.0;
+    let col_r = left + 210.0;
     let tile = (left, top + 4.0, left + dl::TILE, top + 4.0 + dl::TILE);
-    comp.fill_squircle(tile, 18.0, green.fade(0.16 * alpha));
+    comp.fill_squircle(tile, 14.0, green.fade(0.16 * alpha));
     let icon = view.highlight.map_or(Icon::Moon, |i| PRAYER_ICONS[i.min(4)]);
     icons::draw(comp, icon, (left + dl::TILE * 0.5, top + 4.0 + dl::TILE * 0.5), dl::TILE_ICON, green, alpha);
-    let tx = left + dl::TILE + 14.0;
-    comp.text(&view.next_name, TextStyle::Title, rect(tx, top + 8.0, col_r, top + 32.0), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
-    comp.text(&view.header, TextStyle::Caption, rect(tx, top + 32.0, col_r, top + 50.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
-    comp.text_tnum(&view.next_in, TextStyle::Display, rect(left, top + 78.0, col_r, top + 124.0), green.fade(alpha), Align::Leading);
-    comp.text(&view.countdown, TextStyle::Caption, rect(left, top + 126.0, col_r, top + 144.0), colors::TEXT_TERTIARY.fade(alpha), Align::Leading);
+    let tx = left + dl::TILE + 12.0;
+    comp.text(&view.next_name, TextStyle::Title, rect(tx, top + 6.0, col_r, top + 28.0), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
+    comp.text(&view.header, TextStyle::Caption, rect(tx, top + 28.0, col_r, top + 46.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
+    comp.text_tnum(&view.next_in, TextStyle::Display, rect(left, top + 68.0, col_r, top + 108.0), green.fade(alpha), Align::Leading);
+    comp.text(&view.countdown, TextStyle::Caption, rect(left, top + 110.0, col_r, top + 128.0), colors::TEXT_TERTIARY.fade(alpha), Align::Leading);
 
-    // Right: five 32 px rows, next prayer highlighted.
-    let rl = col_r + 20.0;
+    // Right: five 28 px rows, next prayer highlighted.
+    let rl = col_r + 16.0;
     let ry = content_top + ((content_bottom - content_top) - dl::ROW_H * 5.0) * 0.5;
     for (i, (name, time)) in view.rows.iter().enumerate() {
         let y = ry + i as f32 * dl::ROW_H;

@@ -18,8 +18,8 @@ use crate::services::todo::{can_toggle, display_order, items_on, month_grid_star
 const WEEKDAYS_MON: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 const WEEKDAYS_SUN: [&str; 7] = ["S", "M", "T", "W", "T", "F", "S"];
 const WEEKDAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MONTH_ROW_H: f32 = 17.0;
-const WEEK_ROW_H: f32 = 22.0;
+const MONTH_ROW_H: f32 = tl::MONTH_ROW_H;
+const WEEK_ROW_H: f32 = 20.0;
 
 /// `09:05` from minutes after midnight.
 pub fn fmt_hm(minute: u32) -> String {
@@ -84,7 +84,7 @@ unsafe fn draw_list(
     put_text_tnum(comp, &counter, TextStyle::Caption, HitRect::new(r - 80.0, top, r, top + 22.0), colors::TEXT_TERTIARY, Align::Trailing, alpha);
 
     let field = HitRect::new(l, bottom - pl::FIELD_H - 2.0, r, bottom - 2.0);
-    let rows_top = top + 28.0;
+    let rows_top = top + 26.0;
     if order.is_empty() {
         empty_state(
             comp,
@@ -204,7 +204,7 @@ unsafe fn draw_calendar(
     );
 
     let cell_w = (r - l) / 7.0;
-    let mut y = hy + hh + 8.0;
+    let mut y = hy + hh + 6.0;
     let mark = |date: NaiveDate| !items_on(date, tasks, ical).is_empty();
 
     if !week_view {
