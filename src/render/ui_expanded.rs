@@ -76,6 +76,10 @@ pub struct ExpandedViewModel<'a> {
     pub dot_stretch: &'a [f32],
     /// 0..1 indicator hover fade (35% -> 100% opacity).
     pub indicator_hover: f32,
+    /// 0..1 hover-hold icon dock expansion progress.
+    pub dock_t: f32,
+    /// Per-page icon entrance progress (staggered ~20 ms when the dock opens).
+    pub dock_icons: &'a [f32],
     /// 0 = play icon, 1 = pause icon (play/pause morph progress).
     pub play_morph: f32,
     pub shelf_items: &'a [crate::platform::shelf::ShelfItem],
@@ -167,6 +171,22 @@ pub fn page_display_name(page_id: &str) -> &'static str {
     }
 }
 
+/// Fluent icon for each of the 8 reorderable pages (active capsule & hover-hold icon dock).
+pub fn page_icon(page_id: &str) -> crate::render::icons::Icon {
+    use crate::render::icons::Icon;
+    match page_id {
+        "music" => Icon::MusicNote,
+        "shelf" => Icon::Folder,
+        "pomodoro" => Icon::Timer,
+        "todo" => Icon::Check,
+        "water" => Icon::WaterDrop,
+        "today" => Icon::Bell,
+        "widgets" => Icon::Grid,
+        "prayer" => Icon::Moon,
+        _ => Icon::Sparkle,
+    }
+}
+
 /// Top inset of page content inside the expanded island (no header bar, design-spec §6).
 pub const CONTENT_TOP_INSET: f32 = 12.0;
 /// Bottom space reserved for the page indicator.
@@ -254,8 +274,12 @@ pub fn draw_expanded_notch(
     hits
 }
 
-/// Page indicator (design-spec §6): capsule row at the bottom center; the active dot stretches to
-/// 16 px; 35% opacity at rest, 100% while hovered (`vm.indicator_hover` 0..1). Fills `hits.page_dots`.
+/// Page indicator (design-spec §6 + D5 icon dock):
+/// - When `appearance.page_icons` is off: plain dot row with stretched active dot.
+/// - When `appearance.page_icons` is on: active capsule always shows a 10 px icon of the current
+///   page, and resting the pointer >= 350 ms springs the row into a FILL capsule dock with 14 px
+///   Fluent icons (staggered 20 ms, scale 0.6->1 + fade; reduced motion = opacity only) and a
+///   hover caption above.
 #[cfg(windows)]
 fn draw_page_indicator(
     comp: &crate::render::compositor::NativeCompositor,
@@ -263,31 +287,174 @@ fn draw_page_indicator(
     vm: &ExpandedViewModel<'_>,
     hits: &mut ExpandedHitTargets,
 ) {
-    use crate::render::tokens::colors;
-    let n = vm.visible_pages.len().max(1);
+    use crate::render::compositor::{rect, Align};
+    use crate::render::icons;
+    use crate::render::tokens::{colors, icon_size, indicator_layout as il, TextStyle};
+
+    let n = vm.visible_pages.len();
     if n < 2 {
         return;
     }
-    let (dot, active_w, gap) = (6.0f32, 16.0f32, 6.0f32);
-    let widths: Vec<f32> = (0..n)
-        .map(|i| dot + (active_w - dot) * vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.2))
-        .collect();
-    let total: f32 = widths.iter().sum::<f32>() + gap * (n as f32 - 1.0);
-    let cy = pill.bottom() - crate::render::tokens::indicator_layout::BOTTOM;
-    let alpha = 0.35 + 0.65 * vm.indicator_hover.clamp(0.0, 1.0);
-    let mut x = pill.left + (pill.width - total) * 0.5;
-    for (i, w) in widths.iter().enumerate() {
-        let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-        let col = colors::TEXT_PRIMARY.fade(alpha * (0.55 + 0.45 * stretch));
-        comp.fill_squircle((x, cy - dot * 0.5, x + w, cy + dot * 0.5), dot * 0.5, col);
-        hits.page_dots.push((i, HitRect::new(x - gap * 0.5, cy - 10.0, x + w + gap * 0.5, cy + 10.0)));
-        x += w + gap;
+    let cy = pill.bottom() - il::BOTTOM;
+    let pill_cx = pill.left + pill.width * 0.5;
+    let use_icons = vm.settings.appearance.page_icons;
+    let reduced = comp.reduced_motion.get();
+
+    if !use_icons {
+        let widths: Vec<f32> = (0..n)
+            .map(|i| {
+                il::DOT
+                    + (il::ACTIVE_W - il::DOT)
+                        * vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.2)
+            })
+            .collect();
+        let total: f32 = widths.iter().sum::<f32>() + il::GAP * (n as f32 - 1.0);
+        let alpha = 0.35 + 0.65 * vm.indicator_hover.clamp(0.0, 1.0);
+        let mut x = pill_cx - total * 0.5;
+        for (i, w) in widths.iter().enumerate() {
+            let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let col = colors::TEXT_PRIMARY.fade(alpha * (0.55 + 0.45 * stretch));
+            comp.fill_squircle((x, cy - il::DOT * 0.5, x + w, cy + il::DOT * 0.5), il::DOT * 0.5, col);
+            hits.page_dots.push((
+                i,
+                HitRect::new(x - il::GAP * 0.5, cy - 10.0, x + w + il::GAP * 0.5, cy + 10.0),
+            ));
+            x += w + il::GAP;
+        }
+        hits.indicator = HitRect::new(
+            pill_cx - total * 0.5 - 10.0,
+            cy - 12.0,
+            pill_cx + total * 0.5 + 10.0,
+            cy + 12.0,
+        );
+        return;
     }
-    // Hover target for the whole row (drives `indicator_hover`).
+
+    let dock_t = vm.dock_t.clamp(0.0, 1.0);
+
+    // ---- Resting row: inactive dots + active capsule containing a 10 px icon of the current page
+    let rest_widths: Vec<f32> = (0..n)
+        .map(|i| {
+            il::DOT
+                + (il::CAPSULE_W - il::DOT)
+                    * vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.15)
+        })
+        .collect();
+    let rest_total: f32 = rest_widths.iter().sum::<f32>() + il::GAP * (n as f32 - 1.0);
+    let rest_alpha = (1.0 - dock_t * 1.4).clamp(0.0, 1.0);
+    if rest_alpha > 0.01 {
+        let base = (0.45 + 0.55 * vm.indicator_hover.clamp(0.0, 1.0)) * rest_alpha;
+        let mut x = pill_cx - rest_total * 0.5;
+        for (i, w) in rest_widths.iter().enumerate() {
+            let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            let h = il::DOT + (il::CAPSULE_H - il::DOT) * stretch;
+            let col = colors::TEXT_PRIMARY.fade(base * (0.48 + 0.52 * stretch));
+            comp.fill_squircle((x, cy - h * 0.5, x + w, cy + h * 0.5), h * 0.5, col);
+            if stretch > 0.25 {
+                let ic = page_icon(vm.visible_pages[i].as_str());
+                icons::draw(comp, ic, (x + w * 0.5, cy), icon_size::CAPSULE, colors::ISLAND_BG, base * stretch);
+            }
+            if dock_t <= 0.35 {
+                hits.page_dots.push((
+                    i,
+                    HitRect::new(x - il::GAP * 0.5, cy - 11.0, x + w + il::GAP * 0.5, cy + 11.0),
+                ));
+            }
+            x += w + il::GAP;
+        }
+    }
+
+    // ---- Hover-hold FILL capsule dock with 14 px icons + hover caption above
+    if dock_t > 0.01 {
+        let dock_w = n as f32 * il::DOCK_SLOT + 2.0 * il::DOCK_PAD;
+        let cur_w = if reduced { dock_w } else { rest_total + (dock_w - rest_total) * dock_t };
+        let cur_h = if reduced {
+            il::DOCK_H
+        } else {
+            il::CAPSULE_H + (il::DOCK_H - il::CAPSULE_H) * dock_t
+        };
+        let dl = pill_cx - cur_w * 0.5;
+        let dr = pill_cx + cur_w * 0.5;
+        let dt = cy - cur_h * 0.5;
+        let db = cy + cur_h * 0.5;
+
+        comp.fill_squircle((dl, dt, dr, db), cur_h * 0.5, colors::ISLAND_BG.fade(0.92 * dock_t));
+        comp.fill_squircle((dl, dt, dr, db), cur_h * 0.5, colors::FILL.fade(dock_t));
+
+        let slots_left = pill_cx - (n as f32 * il::DOCK_SLOT) * 0.5;
+        let mut hovered_idx: Option<usize> = None;
+        for i in 0..n {
+            let ic_t = vm.dock_icons.get(i).copied().unwrap_or(dock_t).clamp(0.0, 1.0);
+            let sl = slots_left + i as f32 * il::DOCK_SLOT;
+            let sr = sl + il::DOCK_SLOT;
+            let slot_hit = HitRect::new(sl, cy - il::DOCK_H * 0.5 - 2.0, sr, cy + il::DOCK_H * 0.5 + 2.0);
+            if dock_t > 0.35 {
+                hits.page_dots.push((i, slot_hit));
+            }
+            let is_active = i == vm.active_page_idx;
+            let is_hov = vm.hover_logical.is_some_and(|(hx, hy)| slot_hit.contains(hx, hy));
+            if is_hov && dock_t > 0.35 {
+                hovered_idx = Some(i);
+            }
+            if is_hov && ic_t > 0.05 {
+                comp.fill_squircle(
+                    (sl + 2.0, dt + 2.0, sr - 2.0, db - 2.0),
+                    (cur_h - 4.0).max(2.0) * 0.5,
+                    colors::FILL_HOVER.fade(ic_t),
+                );
+            }
+            let scale = if reduced {
+                1.0
+            } else {
+                il::DOCK_ICON_FROM + (1.0 - il::DOCK_ICON_FROM) * ic_t
+            };
+            let target_alpha = if is_active {
+                1.0
+            } else if is_hov {
+                0.90
+            } else {
+                il::DOCK_INACTIVE_ALPHA
+            };
+            let ic = page_icon(vm.visible_pages[i].as_str());
+            icons::draw(
+                comp,
+                ic,
+                ((sl + sr) * 0.5, cy),
+                icon_size::DOCK * scale,
+                colors::TEXT_PRIMARY,
+                target_alpha * ic_t,
+            );
+        }
+
+        if let Some(hi) = hovered_idx {
+            let label = page_display_name(vm.visible_pages[hi].as_str());
+            let tw = comp.measure_text(label, TextStyle::Caption, false);
+            let cap_w = (tw + 14.0).min((pill.width - 32.0).max(40.0));
+            let slot_cx = slots_left + (hi as f32 + 0.5) * il::DOCK_SLOT;
+            let cl = (slot_cx - cap_w * 0.5).clamp(pill.left + 16.0, pill.right() - 16.0 - cap_w);
+            let cb = dt - 4.0;
+            let ct = cb - il::CAPTION_H;
+            comp.fill_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, colors::ISLAND_BG.fade(0.94 * dock_t));
+            comp.fill_squircle((cl, ct, cl + cap_w, cb), il::CAPTION_H * 0.5, colors::FILL_HOVER.fade(dock_t));
+            comp.text(
+                label,
+                TextStyle::Caption,
+                rect(cl + 4.0, ct, cl + cap_w - 4.0, cb),
+                colors::TEXT_PRIMARY.fade(dock_t),
+                Align::Center,
+            );
+        }
+
+        if dock_t > 0.35 {
+            hits.indicator = HitRect::new(dl - 8.0, dt - 6.0, dr + 8.0, db + 6.0);
+            return;
+        }
+    }
+
     hits.indicator = HitRect::new(
-        pill.left + (pill.width - total) * 0.5 - 10.0,
+        pill_cx - rest_total * 0.5 - 10.0,
         cy - 12.0,
-        pill.left + (pill.width + total) * 0.5 + 10.0,
+        pill_cx + rest_total * 0.5 + 10.0,
         cy + 12.0,
     );
 }
@@ -903,5 +1070,31 @@ mod tests {
         // Near-gray art stays neutral instead of picking a random hue.
         let g = accent_from_avg(0.50, 0.51, 0.50);
         assert!((g.r - g.g).abs() < 0.12 && (g.r - g.b).abs() < 0.12);
+    }
+
+    #[test]
+    fn page_icon_maps_all_eight_pages_distinctly() {
+        use crate::render::icons::Icon;
+        use crate::render::tokens::PAGE_IDS;
+
+        let expected = [
+            ("music", Icon::MusicNote),
+            ("shelf", Icon::Folder),
+            ("pomodoro", Icon::Timer),
+            ("todo", Icon::Check),
+            ("water", Icon::WaterDrop),
+            ("today", Icon::Bell),
+            ("widgets", Icon::Grid),
+            ("prayer", Icon::Moon),
+        ];
+        assert_eq!(PAGE_IDS.len(), expected.len());
+        let mut seen = Vec::new();
+        for (id, want) in expected {
+            let got = page_icon(id);
+            assert_eq!(got, want, "wrong icon for page {id}");
+            assert!(!seen.contains(&got), "duplicate icon for page {id}");
+            seen.push(got);
+        }
+        assert_eq!(page_icon("unknown"), Icon::Sparkle);
     }
 }

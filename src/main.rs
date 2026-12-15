@@ -119,6 +119,7 @@ mod win_app {
     const TIMER_HOVER_CLOSE: usize = 4;
     const TIMER_HUD_DISMISS: usize = 5;
     const TIMER_POPUP_DISMISS: usize = 6;
+    const TIMER_DOCK_HOLD: usize = 7;
 
     const ANIM_FRAME_MS: u32 = 16;
     const CLOCK_TICK_MS: u32 = 1000;
@@ -204,6 +205,11 @@ mod win_app {
         art_accent: Option<(String, Option<crate::render::tokens::Rgba>)>,
         /// Current synced lyric line (restarts the slide-up when it changes).
         lyric_key: String,
+        // ---- D5 ----
+        /// Pointer is currently resting over the page indicator row.
+        indicator_hot: bool,
+        /// Page indicator has expanded into the hover-hold icon dock.
+        dock_open: bool,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -739,12 +745,47 @@ mod win_app {
             self.overlay_state.set_expanded(expanded);
             if !expanded {
                 self.ask = None;
+                self.reset_indicator_dock();
                 self.end_input(true);
             }
             self.sync_target_springs();
         }
 
         // ---- Quick tools: Ask Xarr + Smart OCR ----
+
+        fn reset_indicator_dock(&mut self) {
+            self.indicator_hot = false;
+            self.dock_open = false;
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_DOCK_HOLD);
+            }
+        }
+
+        fn update_indicator_hover(&mut self) {
+            let enabled = self.overlay_state.is_expanded()
+                && self.ask.is_none()
+                && self.settings.appearance.page_icons
+                && self.visible_pages().len() >= 2;
+            let hot = enabled
+                && self
+                    .hover_logical
+                    .is_some_and(|(x, y)| self.expanded_hits.indicator.contains(x, y));
+            if hot && !self.indicator_hot {
+                self.indicator_hot = true;
+                unsafe {
+                    let _ = SetTimer(
+                        self.hwnd,
+                        TIMER_DOCK_HOLD,
+                        crate::render::tokens::indicator_layout::HOLD_MS,
+                        None,
+                    );
+                }
+                self.ensure_anim_timer();
+            } else if !hot && self.indicator_hot {
+                self.reset_indicator_dock();
+                self.ensure_anim_timer();
+            }
+        }
 
         /// Hover must not auto-expand the island over a reminder peek or the OCR toast.
         fn hover_open_allowed(&self) -> bool {
@@ -765,6 +806,7 @@ mod win_app {
                     self.ask = Some(AskUi::new(ctx, &s.translate_from, &s.translate_to));
                 }
             }
+            self.reset_indicator_dock();
             self.set_expanded(true);
             self.begin_input();
             self.sync_target_springs();
@@ -1243,6 +1285,25 @@ mod win_app {
                     .is_some_and(|(x, y)| self.expanded_hits.indicator.contains(x, y));
                 let indicator_hover =
                     self.motion.spring("ind_hover", ind_hot as u8 as f32, MotionPreset::Content);
+                let dock_want =
+                    self.dock_open && self.settings.appearance.page_icons && self.ask.is_none();
+                let dock_t =
+                    self.motion.spring("ind_dock", dock_want as u8 as f32, MotionPreset::Content);
+                let dock_icons: Vec<f32> = (0..pages.len())
+                    .map(|i| {
+                        let delay = if dock_want && !reduced {
+                            i as f32 * crate::render::tokens::indicator_layout::DOCK_STAGGER_SECS
+                        } else {
+                            0.0
+                        };
+                        self.motion.spring_delayed(
+                            &format!("ind_ic{i}"),
+                            dock_want as u8 as f32,
+                            MotionPreset::Content,
+                            delay,
+                        )
+                    })
+                    .collect();
                 let playing = self.media.has_session && self.media.playing;
                 let play_morph =
                     self.motion.spring("play", playing as u8 as f32, MotionPreset::Press);
@@ -1265,6 +1326,8 @@ mod win_app {
                     outgoing,
                     dot_stretch: &dot_stretch,
                     indicator_hover,
+                    dock_t,
+                    dock_icons: &dock_icons,
                     play_morph,
                     pages: &pages_vm,
                     today_view,
@@ -1832,6 +1895,8 @@ mod win_app {
                 press_logical: None,
                 art_accent: None,
                 lyric_key: String::new(),
+                indicator_hot: false,
+                dock_open: false,
             };
             app_state
                 .pages
@@ -2003,6 +2068,18 @@ mod win_app {
                             app.sync_target_springs();
                             app.render_frame();
                         }
+                        TIMER_DOCK_HOLD => {
+                            let _ = KillTimer(hwnd, TIMER_DOCK_HOLD);
+                            if app.indicator_hot
+                                && app.overlay_state.is_expanded()
+                                && app.ask.is_none()
+                                && app.settings.appearance.page_icons
+                            {
+                                app.dock_open = true;
+                                app.ensure_anim_timer();
+                                app.render_frame();
+                            }
+                        }
                         _ => {}
                     }
                     handled = true;
@@ -2013,6 +2090,7 @@ mod win_app {
                     let lx = px / app.compositor.effective_scale;
                     let ly = py / app.compositor.effective_scale;
                     app.hover_logical = Some((lx, ly));
+                    app.update_indicator_hover();
 
                     if app.seek_drag_ms.is_some() {
                         app.seek_drag_ms = Some(app.seek_ms_at(lx));
@@ -2066,6 +2144,7 @@ mod win_app {
                     app.tracking_leave = false;
                     app.pointer_inside = false;
                     app.hover_logical = None;
+                    app.reset_indicator_dock();
                     app.ensure_anim_timer(); // bump / indicator hover settle back
                     let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
                     if app.overlay_state.is_expanded() {
