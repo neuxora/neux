@@ -35,8 +35,8 @@ pub struct ExpandedHitTargets {
     pub prev_track: HitRect,
     pub toggle_play: HitRect,
     pub next_track: HitRect,
-    pub prev_page: HitRect,
-    pub next_page: HitRect,
+    /// Whole page-indicator row (hover target).
+    pub indicator: HitRect,
     pub seek_bar: HitRect,
     pub page_dots: Vec<(usize, HitRect)>,
     pub tab_shelf: HitRect,
@@ -67,6 +67,14 @@ pub struct ExpandedViewModel<'a> {
     pub active_page_idx: usize,
     pub hover_logical: Option<(f32, f32)>,
     pub opacity: f32,
+    /// Page sliding out during a page switch (None when settled).
+    pub outgoing: Option<OutgoingPage>,
+    /// Per-page active-dot stretch 0..1 (springs, from `Motion`).
+    pub dot_stretch: &'a [f32],
+    /// 0..1 indicator hover fade (35% -> 100% opacity).
+    pub indicator_hover: f32,
+    /// 0 = play icon, 1 = pause icon (play/pause morph progress).
+    pub play_morph: f32,
     pub shelf_items: &'a [crate::platform::shelf::ShelfItem],
     pub clip_items: &'a [crate::platform::clipboard::ClipboardItem],
     /// 0 = Shelf, 1 = Clipboard.
@@ -145,6 +153,37 @@ pub fn page_display_name(page_id: &str) -> &'static str {
     }
 }
 
+/// Top inset of page content inside the expanded island (no header bar, design-spec §6).
+pub const CONTENT_TOP_INSET: f32 = 14.0;
+/// Bottom space reserved for the page indicator.
+pub const CONTENT_BOTTOM_INSET: f32 = 26.0;
+
+/// Page that is sliding out while a page switch runs (`t` 0 -> 1, `dir` +1 forward).
+#[derive(Default)]
+pub struct OutgoingPage {
+    pub idx: usize,
+    pub dir: i32,
+    pub t: f32,
+    pub today_view: Option<crate::render::pages::today::TodayView>,
+    pub widgets_view: Option<crate::render::pages::widgets::WidgetsView>,
+    pub prayer_view: Option<crate::render::pages::prayer::PrayerView>,
+}
+
+#[cfg(windows)]
+type PageViews<'a> = (
+    &'a Option<crate::render::pages::today::TodayView>,
+    &'a Option<crate::render::pages::widgets::WidgetsView>,
+    &'a Option<crate::render::pages::prayer::PrayerView>,
+);
+
+#[cfg(windows)]
+fn page_id<'a>(vm: &'a ExpandedViewModel<'_>, idx: usize) -> &'a str {
+    vm.visible_pages.get(idx).map(|s| s.as_str()).unwrap_or("music")
+}
+
+/// Draw the expanded content: the active page (sliding in while `vm.outgoing` slides out) and the
+/// bottom page indicator. Everything is drawn at full alpha: the caller wraps the call in
+/// `comp.with_layer(..)` for the expand/collapse choreography.
 #[cfg(windows)]
 pub fn draw_expanded_notch(
     comp: &crate::render::compositor::NativeCompositor,
@@ -152,6 +191,106 @@ pub fn draw_expanded_notch(
     vm: &ExpandedViewModel<'_>,
     album_art: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
 ) -> ExpandedHitTargets {
+    use crate::render::compositor::LayerFx;
+    use crate::render::motion::page_offsets;
+    use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+    use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+
+    let mut hits = ExpandedHitTargets::default();
+    if vm.opacity <= 0.05 {
+        return hits;
+    }
+    let content_top = pill.top + CONTENT_TOP_INSET;
+    let content_bottom = pill.bottom() - CONTENT_BOTTOM_INSET;
+    let pivot = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
+    let cur_views: PageViews<'_> = (&vm.today_view, &vm.widgets_view, &vm.prayer_view);
+    let cur_id = page_id(vm, vm.active_page_idx);
+
+    match vm.outgoing.as_ref() {
+        Some(o) => {
+            let (odx, oa, idx, ia) = page_offsets(o.t, o.dir);
+            let clip = D2D_RECT_F {
+                left: pill.left + 8.0,
+                top: pill.top,
+                right: pill.right() - 8.0,
+                bottom: pill.bottom(),
+            };
+            let out_views: PageViews<'_> = (&o.today_view, &o.widgets_view, &o.prayer_view);
+            // Keep sliding content inside the shell.
+            unsafe { comp.d2d_ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            comp.with_layer(LayerFx::new(oa, 1.0, (odx, 0.0), 0.0, pivot), |c| {
+                let mut discard = ExpandedHitTargets::default();
+                draw_page_body(
+                    c, pill, vm, album_art, page_id(vm, o.idx), out_views,
+                    content_top, content_bottom, &mut discard,
+                );
+            });
+            comp.with_layer(LayerFx::new(ia, 1.0, (idx, 0.0), 0.0, pivot), |c| {
+                draw_page_body(
+                    c, pill, vm, album_art, cur_id, cur_views, content_top, content_bottom, &mut hits,
+                );
+            });
+            unsafe { comp.d2d_ctx.PopAxisAlignedClip() };
+        }
+        None => draw_page_body(
+            comp, pill, vm, album_art, cur_id, cur_views, content_top, content_bottom, &mut hits,
+        ),
+    }
+    draw_page_indicator(comp, pill, vm, &mut hits);
+    hits
+}
+
+/// Page indicator (design-spec §6): capsule row at the bottom center; the active dot stretches to
+/// 16 px; 35% opacity at rest, 100% while hovered (`vm.indicator_hover` 0..1). Fills `hits.page_dots`.
+#[cfg(windows)]
+fn draw_page_indicator(
+    comp: &crate::render::compositor::NativeCompositor,
+    pill: &PillRect,
+    vm: &ExpandedViewModel<'_>,
+    hits: &mut ExpandedHitTargets,
+) {
+    use crate::render::tokens::colors;
+    let n = vm.visible_pages.len().max(1);
+    if n < 2 {
+        return;
+    }
+    let (dot, active_w, gap) = (6.0f32, 16.0f32, 6.0f32);
+    let widths: Vec<f32> = (0..n)
+        .map(|i| dot + (active_w - dot) * vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.2))
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + gap * (n as f32 - 1.0);
+    let cy = pill.bottom() - 14.0;
+    let alpha = 0.35 + 0.65 * vm.indicator_hover.clamp(0.0, 1.0);
+    let mut x = pill.left + (pill.width - total) * 0.5;
+    for (i, w) in widths.iter().enumerate() {
+        let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let col = colors::TEXT_PRIMARY.fade(alpha * (0.55 + 0.45 * stretch));
+        comp.fill_squircle((x, cy - dot * 0.5, x + w, cy + dot * 0.5), dot * 0.5, col);
+        hits.page_dots.push((i, HitRect::new(x - gap * 0.5, cy - 10.0, x + w + gap * 0.5, cy + 10.0)));
+        x += w + gap;
+    }
+    // Hover target for the whole row (drives `indicator_hover`).
+    hits.indicator = HitRect::new(
+        pill.left + (pill.width - total) * 0.5 - 10.0,
+        cy - 12.0,
+        pill.left + (pill.width + total) * 0.5 + 10.0,
+        cy + 12.0,
+    );
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn draw_page_body(
+    comp: &crate::render::compositor::NativeCompositor,
+    pill: &PillRect,
+    vm: &ExpandedViewModel<'_>,
+    album_art: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
+    active_id: &str,
+    views: PageViews<'_>,
+    content_top: f32,
+    content_bottom: f32,
+    hits: &mut ExpandedHitTargets,
+) {
     use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
     use windows::Win32::Graphics::Direct2D::{
         D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR,
@@ -159,80 +298,16 @@ pub fn draw_expanded_notch(
     };
     use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
-    use crate::render::tokens::{colors, music_layout};
-
-    let mut hits = ExpandedHitTargets::default();
-    if vm.opacity <= 0.05 {
-        return hits;
-    }
+    use crate::render::icons::{self, Icon};
+    use crate::render::tokens::{colors, icon_size, music_layout};
 
     let ctx = &comp.d2d_ctx;
-    let alpha = vm.opacity.clamp(0.0, 1.0);
+    let alpha = 1.0f32;
     let pad = 18.0;
-    let active_id = vm
-        .visible_pages
-        .get(vm.active_page_idx)
-        .map(|s| s.as_str())
-        .unwrap_or("music");
+    let _ = (D2D_POINT_2F { x: 0.0, y: 0.0 }, D2D1_ELLIPSE::default());
 
     unsafe {
-        // 1. Top Page-Dots Navigation Bar
-        let bar_y = pill.top + 16.0;
-        let dot_count = vm.visible_pages.len().max(1);
-        let dot_spacing = 14.0;
-        let total_dots_w = (dot_count as f32 - 1.0) * dot_spacing + 18.0;
-        let start_x = pill.left + (pill.width - total_dots_w) * 0.5;
-
-        for idx in 0..dot_count {
-            let is_active = idx == vm.active_page_idx;
-            let cx = start_x + idx as f32 * dot_spacing + if is_active { 6.0 } else { 3.0 };
-            let hit = HitRect::new(cx - 7.0, bar_y - 8.0, cx + 7.0, bar_y + 8.0);
-            hits.page_dots.push((idx, hit));
-
-            let col = if is_active {
-                colors::DOT_ACTIVE
-            } else {
-                colors::DOT_INACTIVE
-            };
-            if let Ok(brush) = comp.create_brush(col.with_alpha(col.a * alpha).to_d2d()) {
-                if is_active {
-                    let rrect = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - 8.0,
-                            top: bar_y - 3.0,
-                            right: cx + 8.0,
-                            bottom: bar_y + 3.0,
-                        },
-                        radiusX: 3.0,
-                        radiusY: 3.0,
-                    };
-                    ctx.FillRoundedRectangle(&rrect, &brush);
-                } else {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: bar_y },
-                            radiusX: 3.0,
-                            radiusY: 3.0,
-                        },
-                        &brush,
-                    );
-                }
-            }
-        }
-
-        // Left / Right page switcher chevron buttons
-        let prev_pg = HitRect::new(pill.left + pad, bar_y - 11.0, pill.left + pad + 24.0, bar_y + 11.0);
-        let next_pg = HitRect::new(pill.right() - pad - 24.0, bar_y - 11.0, pill.right() - pad, bar_y + 11.0);
-        hits.prev_page = prev_pg;
-        hits.next_page = next_pg;
-
-        draw_pill_button(comp, prev_pg, "<", vm.hover_logical, alpha, false);
-        draw_pill_button(comp, next_pg, ">", vm.hover_logical, alpha, false);
-
-        // 2. Active Page Body
-        let content_top = pill.top + 38.0;
-        let content_bottom = pill.bottom() - 16.0;
-
+        
         if active_id == "music" {
             // Album Art (76x76 logical px)
             let art_size = music_layout::ART_SIZE;
@@ -413,10 +488,26 @@ pub fn draw_expanded_notch(
             hits.toggle_play = play_btn;
             hits.next_track = next_btn;
 
-            let play_label = if vm.media.playing { "||" } else { ">" };
-            draw_pill_button(comp, prev_btn, "|<", vm.hover_logical, alpha, false);
-            draw_pill_button(comp, play_btn, play_label, vm.hover_logical, alpha, true);
-            draw_pill_button(comp, next_btn, ">|", vm.hover_logical, alpha, false);
+            // Round transport controls (FILL circle, FILL_HOVER on hover) with icons.
+            let hov = |r: HitRect| vm.hover_logical.is_some_and(|(x, y)| r.contains(x, y));
+            for (r, ic) in [(prev_btn, Icon::Previous), (next_btn, Icon::Next)] {
+                let fill = if hov(r) { colors::FILL_HOVER } else { colors::FILL };
+                comp.fill_squircle((r.left, r.top, r.right, r.bottom), 16.0, fill);
+                icons::draw(
+                    comp, ic, ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5),
+                    icon_size::BUTTON, colors::TEXT_PRIMARY, alpha,
+                );
+            }
+            let fill = if hov(play_btn) { colors::TEXT_PRIMARY } else { colors::TEXT_PRIMARY.fade(0.92) };
+            comp.fill_squircle((play_btn.left, play_btn.top, play_btn.right, play_btn.bottom), 18.0, fill);
+            icons::play_pause_morph(
+                comp,
+                ((play_btn.left + play_btn.right) * 0.5, (play_btn.top + play_btn.bottom) * 0.5),
+                18.0,
+                vm.play_morph,
+                colors::ISLAND_BG,
+                alpha,
+            );
 
             // Lyrics view: previous (dim) / current (highlighted) / next (dim)
             if vm.lyric_lines.iter().any(|l| l.is_some()) {
@@ -448,22 +539,22 @@ pub fn draw_expanded_notch(
                 }
             }
         } else if active_id == "shelf" {
-            draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+            draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if active_id == "pomodoro" {
-            pages::pomodoro::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+            pages::pomodoro::draw(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if active_id == "todo" {
-            pages::todo::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+            pages::todo::draw(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if active_id == "water" {
-            pages::water::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
-        } else if let (true, Some(v)) = (active_id == "today", vm.today_view.as_ref()) {
+            pages::water::draw(comp, pill, vm, alpha, content_top, content_bottom, hits);
+        } else if let (true, Some(v)) = (active_id == "today", views.0.as_ref()) {
             hits.today = crate::render::pages::today::draw(
                 comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
             );
-        } else if let (true, Some(v)) = (active_id == "widgets", vm.widgets_view.as_ref()) {
+        } else if let (true, Some(v)) = (active_id == "widgets", views.1.as_ref()) {
             hits.widgets = crate::render::pages::widgets::draw(
                 comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
             );
-        } else if let (true, Some(v)) = (active_id == "prayer", vm.prayer_view.as_ref()) {
+        } else if let (true, Some(v)) = (active_id == "prayer", views.2.as_ref()) {
             crate::render::pages::prayer::draw(comp, pill, v, alpha, content_top, content_bottom);
         } else {
             // Preview shell for Milestone B & C pages (Shelf, Pomodoro, Todo, Water, Today, Widgets, Prayer)
@@ -519,8 +610,6 @@ pub fn draw_expanded_notch(
             }
         }
     }
-
-    hits
 }
 
 #[cfg(windows)]

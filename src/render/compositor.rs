@@ -2,9 +2,143 @@
 //! Zero WebView2, zero Tauri — 100% GPU-accelerated native rendering with dynamic `SetWindowRgn` click-through.
 
 use crate::render::tokens::{
-    CANVAS_LOGICAL_H, CANVAS_LOGICAL_W, CLASSIC_EAR_RADIUS, MAX_ACTIVE_LOGICAL_H,
-    MAX_ACTIVE_LOGICAL_W,
+    ShadowSpec, CANVAS_LOGICAL_H, CANVAS_LOGICAL_W, CLASSIC_EAR_RADIUS, CORNER_SMOOTHING,
+    MAX_ACTIVE_LOGICAL_H, MAX_ACTIVE_LOGICAL_W,
 };
+
+/// One segment of a plain-data path (testable without Direct2D).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Seg {
+    Move((f32, f32)),
+    Line((f32, f32)),
+    /// control 1, control 2, end
+    Cubic((f32, f32), (f32, f32), (f32, f32)),
+}
+
+impl Seg {
+    pub fn end(&self) -> (f32, f32) {
+        match *self {
+            Seg::Move(p) | Seg::Line(p) | Seg::Cubic(_, _, p) => p,
+        }
+    }
+}
+
+/// Quarter-circle cubic handle constant.
+const KAPPA: f32 = 0.552_284_75;
+
+type Pt = (f32, f32);
+
+/// Continuous ("squircle") corner in the local top-right frame: the corner point is the origin and
+/// the path runs from `(-p, 0)` to `(0, p)` as line-in, 3 cubics (curve, arc, curve), line-out.
+/// Returns `(p, start, [[c1, c2, end]; 3])`. `budget` = max extent along an edge (half the side).
+fn corner_local(radius: f32, smoothing: f32, budget: f32) -> Option<(f32, [[Pt; 3]; 3])> {
+    let mut r = radius.min(budget);
+    if r <= 0.01 {
+        return None;
+    }
+    let mut s = smoothing.clamp(0.0, 1.0);
+    if (1.0 + s) * r > budget {
+        s = (budget / r - 1.0).clamp(0.0, s);
+    }
+    r = r.min(budget);
+    let p = (1.0 + s) * r;
+    let beta = (90.0 * (1.0 - s)).to_radians();
+    let alpha = (45.0 * s).to_radians();
+    let p3p4 = r * (alpha / 2.0).tan();
+    let arc_len = (beta / 2.0).sin() * r * std::f32::consts::SQRT_2;
+    let c = p3p4 * alpha.cos();
+    let d = c * alpha.tan();
+    let b = (p - arc_len - c - d) / 3.0;
+    let a = 2.0 * b;
+
+    let p0 = (-p, 0.0);
+    let e1 = (p0.0 + a + b + c, d);
+    let c1 = [(p0.0 + a, 0.0), (p0.0 + a + b, 0.0), e1];
+    let a_end = (e1.0 + arc_len, e1.1 + arc_len);
+    let h = r * 4.0 / 3.0 * (beta / 4.0).tan();
+    let t0 = (alpha.cos(), alpha.sin());
+    let t1 = ((alpha + beta).cos(), (alpha + beta).sin());
+    let arc = [
+        (e1.0 + h * t0.0, e1.1 + h * t0.1),
+        (a_end.0 - h * t1.0, a_end.1 - h * t1.1),
+        a_end,
+    ];
+    let c3 = [
+        (a_end.0 + d, a_end.1 + c),
+        (a_end.0 + d, a_end.1 + b + c),
+        (a_end.0 + d, a_end.1 + a + b + c),
+    ];
+    Some((p, [c1, arc, c3]))
+}
+
+/// Closed continuous-corner outline (clockwise). `rect` = `(left, top, right, bottom)`,
+/// `radii` = `[top-left, top-right, bottom-right, bottom-left]`. With `ears > 0` the top edge is
+/// flush and widened by concave ears of that radius (Notch style); the top radii are ignored.
+pub fn squircle_path(rect: (f32, f32, f32, f32), radii: [f32; 4], ears: f32) -> Vec<Seg> {
+    squircle_path_with(rect, radii, ears, CORNER_SMOOTHING)
+}
+
+pub fn squircle_path_with(
+    rect: (f32, f32, f32, f32),
+    radii: [f32; 4],
+    ears: f32,
+    smoothing: f32,
+) -> Vec<Seg> {
+    let (l, t, r, b) = rect;
+    let budget = ((r - l).min(b - t)) * 0.5;
+    // Map a local top-right-frame point into absolute space for corner `i`.
+    let place = |i: usize, (x, y): Pt| -> Pt {
+        match i {
+            1 => (r + x, t + y),
+            2 => (r - y, b + x),
+            3 => (l - x, b - y),
+            _ => (l + y, t - x),
+        }
+    };
+    // (start, cubics, end) of corner i, or the bare corner point when the radius is 0.
+    let corner = |i: usize| -> (Pt, Vec<Seg>, Pt) {
+        let origin = place(i, (0.0, 0.0));
+        match corner_local(radii[i], smoothing, budget) {
+            None => (origin, vec![], origin),
+            Some((p, cs)) => {
+                let segs: Vec<Seg> = cs
+                    .iter()
+                    .map(|c| Seg::Cubic(place(i, c[0]), place(i, c[1]), place(i, c[2])))
+                    .collect();
+                (place(i, (-p, 0.0)), segs, place(i, (0.0, p)))
+            }
+        }
+    };
+    let mut out = Vec::with_capacity(20);
+    let ear = ears.max(0.0).min((b - t) * 0.5);
+    let tr = corner(1);
+    let br = corner(2);
+    let bl = corner(3);
+    let tl = corner(0);
+    if ear > 0.0 {
+        let k = KAPPA * ear;
+        out.push(Seg::Move((l - ear, t)));
+        out.push(Seg::Line((r + ear, t)));
+        out.push(Seg::Cubic((r + ear - k, t), (r, t + ear - k), (r, t + ear)));
+        out.push(Seg::Line(br.0));
+        out.extend(br.1.iter().copied());
+        out.push(Seg::Line(bl.0));
+        out.extend(bl.1.iter().copied());
+        out.push(Seg::Line((l, t + ear)));
+        out.push(Seg::Cubic((l, t + ear - k), (l - ear + k, t), (l - ear, t)));
+    } else {
+        out.push(Seg::Move(tl.2));
+        out.push(Seg::Line(tr.0));
+        out.extend(tr.1.iter().copied());
+        out.push(Seg::Line(br.0));
+        out.extend(br.1.iter().copied());
+        out.push(Seg::Line(bl.0));
+        out.extend(bl.1.iter().copied());
+        out.push(Seg::Line(tl.0));
+        out.extend(tl.1.iter().copied());
+    }
+    out
+}
 
 /// Active logical pill rectangle inside the `740 x 320` logical canvas.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -13,8 +147,12 @@ pub struct PillRect {
     pub top: f32,
     pub width: f32,
     pub height: f32,
+    /// Bottom corner radius (Notch) / all corners (Pill).
     pub corner_radius: f32,
+    /// Notch style: flush with the screen top, concave ears, square top corners.
     pub classic_attached: bool,
+    /// Visual drop shadow (not part of the hit region, only of the paint region).
+    pub shadow: Option<ShadowSpec>,
 }
 
 impl PillRect {
@@ -37,7 +175,29 @@ impl PillRect {
             height: clamped_h,
             corner_radius: corner_radius.min(clamped_h * 0.5),
             classic_attached,
+            shadow: None,
         }
+    }
+
+    pub fn with_shadow(mut self, shadow: Option<ShadowSpec>) -> Self {
+        self.shadow = shadow;
+        self
+    }
+
+    /// Ear radius (0 for the Pill style).
+    pub fn ears(&self) -> f32 {
+        if self.classic_attached {
+            CLASSIC_EAR_RADIUS.min(self.height * 0.45)
+        } else {
+            0.0
+        }
+    }
+
+    /// Outline of the shell: Notch = flush top + ears + squircle bottom corners; Pill = squircle all around.
+    pub fn outline(&self) -> Vec<Seg> {
+        let r = self.corner_radius;
+        let radii = if self.classic_attached { [0.0, 0.0, r, r] } else { [r; 4] };
+        squircle_path((self.left, self.top, self.right(), self.bottom()), radii, self.ears())
     }
 
     pub fn right(&self) -> f32 {
@@ -60,12 +220,18 @@ impl PillRect {
         } else {
             2.0
         };
+        // The window region also clips painting, so it must contain the visible shadow. Clicks in
+        // the shadow band fall through via `WM_NCHITTEST` -> `HTTRANSPARENT` (see wnd_proc).
+        let (sh_side, sh_bottom, sh_top) = match self.shadow {
+            Some(s) => (s.blur, s.dy + s.blur, (s.blur - s.dy).max(0.0)),
+            None => (0.0, 4.0, 1.0),
+        };
         let min_left = (CANVAS_LOGICAL_W - MAX_ACTIVE_LOGICAL_W) * 0.5;
         let max_right = min_left + MAX_ACTIVE_LOGICAL_W;
-        let left_l = (self.left - ear_pad).max(min_left);
-        let right_l = (self.right() + ear_pad).min(max_right);
-        let top_l = (self.top - 1.0).max(0.0);
-        let bottom_l = (self.bottom() + 4.0).min(MAX_ACTIVE_LOGICAL_H).min(CANVAS_LOGICAL_H);
+        let left_l = (self.left - ear_pad - sh_side).max(min_left);
+        let right_l = (self.right() + ear_pad + sh_side).min(max_right);
+        let top_l = (self.top - sh_top.max(1.0)).max(0.0);
+        let bottom_l = (self.bottom() + sh_bottom).min(MAX_ACTIVE_LOGICAL_H).min(CANVAS_LOGICAL_H);
 
         (
             (left_l * effective_scale).floor() as i32,
@@ -101,9 +267,10 @@ pub fn icon_bmp_to_pbgra(bmp: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(windows)]
 mod win_impl {
     use super::*;
-    use crate::render::tokens::{colors, typography};
+    use crate::render::tokens::{colors, typography, Rgba, TextStyle};
+    use std::cell::{Cell, RefCell};
     use windows::core::{Interface, HSTRING, PCWSTR};
-    use windows::Foundation::Numerics::{Vector2, Vector3};
+    use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
     use windows::System::DispatcherQueueController;
     use windows::UI::Composition::Desktop::DesktopWindowTarget;
     use windows::UI::Composition::{
@@ -113,13 +280,18 @@ mod win_impl {
     use windows::Win32::Foundation::{BOOL, HWND};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-        D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+        D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
-        D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext,
-        ID2D1Factory1, ID2D1PathGeometry, ID2D1SolidColorBrush, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT,
+        CLSID_D2D1GaussianBlur, CLSID_D2D1Shadow, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1,
+        ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
+        ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+        D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+        D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
+        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR,
+        D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_UNKNOWN,
+        D2D1_STROKE_STYLE_PROPERTIES1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -131,12 +303,13 @@ mod win_impl {
         DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
     };
     use windows::Win32::Graphics::DirectWrite::{
-        DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-        DWRITE_WORD_WRAPPING_NO_WRAP,
+        DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
+        IDWriteTextFormat, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
+        DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     };
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     use windows::Win32::Graphics::Dxgi::Common::{
@@ -176,92 +349,141 @@ mod win_impl {
         pub hud_label: IDWriteTextFormat,
         /// Large centered numerals (timer / water amount).
         pub display: IDWriteTextFormat,
+        /// Type ramp formats: `[style][leading|center|trailing]` flattened (see `NativeCompositor::text`).
+        ramp: Vec<IDWriteTextFormat>,
+        ellipsis: Vec<IDWriteInlineObject>,
+        tnum: IDWriteTypography,
+        /// Resolved families ("Segoe UI Variable Text/Display" or the "Segoe UI" fallback).
+        pub family_text: String,
+        pub family_display: String,
+    }
+
+    /// Horizontal text alignment for `NativeCompositor::text`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Align {
+        Leading,
+        Center,
+        Trailing,
+    }
+
+    fn family_exists(factory: &IDWriteFactory, name: &str) -> bool {
+        unsafe {
+            let mut coll: Option<IDWriteFontCollection> = None;
+            if factory.GetSystemFontCollection(&mut coll, false).is_err() {
+                return false;
+            }
+            let Some(coll) = coll else { return false };
+            let wide = HSTRING::from(name);
+            let (mut idx, mut exists) = (0u32, BOOL(0));
+            coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool()
+        }
+    }
+
+    /// First installed family of `wanted`, else "Segoe UI".
+    fn pick_family(factory: &IDWriteFactory, wanted: &str) -> String {
+        if family_exists(factory, wanted) {
+            wanted.to_string()
+        } else {
+            typography::FONT_FAMILY.to_string()
+        }
+    }
+
+    fn make_format(
+        factory: &IDWriteFactory,
+        family: &str,
+        size: f32,
+        weight: u16,
+        align: DWRITE_TEXT_ALIGNMENT,
+    ) -> Result<IDWriteTextFormat, String> {
+        let family = HSTRING::from(family);
+        let locale = HSTRING::from("en-us");
+        unsafe {
+            let fmt = factory
+                .CreateTextFormat(
+                    PCWSTR(family.as_ptr()),
+                    None,
+                    DWRITE_FONT_WEIGHT(weight as i32),
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    PCWSTR(locale.as_ptr()),
+                )
+                .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
+            let _ = fmt.SetTextAlignment(align);
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            Ok(fmt)
+        }
     }
 
     impl TextFormats {
         fn new(factory: &IDWriteFactory) -> Result<Self, String> {
-            let make = |size: f32,
-                        weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
-                        align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT|
-             -> Result<IDWriteTextFormat, String> {
-                let family = HSTRING::from(typography::FONT_FAMILY);
-                let locale = HSTRING::from("en-us");
-                unsafe {
-                    let fmt = factory
-                        .CreateTextFormat(
-                            PCWSTR(family.as_ptr()),
-                            None,
-                            weight,
-                            DWRITE_FONT_STYLE_NORMAL,
-                            DWRITE_FONT_STRETCH_NORMAL,
-                            size,
-                            PCWSTR(locale.as_ptr()),
-                        )
-                        .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
-                    let _ = fmt.SetTextAlignment(align);
-                    let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                    Ok(fmt)
-                }
+            use crate::render::tokens::{BODY, CAPTION, COMPACT, DISPLAY, TITLE};
+            let fam_text = pick_family(factory, typography::FAMILY_TEXT);
+            let fam_display = pick_family(factory, typography::FAMILY_DISPLAY);
+            let fam_for = |size: f32| if size >= 20.0 { fam_display.as_str() } else { fam_text.as_str() };
+            let make = |t: crate::render::tokens::TypeToken, align: DWRITE_TEXT_ALIGNMENT| {
+                make_format(factory, fam_for(t.size), t.size, t.weight, align)
             };
-
+            let al = [
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            ];
+            let mut ramp = Vec::new();
+            let mut ellipsis = Vec::new();
+            for style in TextStyle::ALL {
+                for a in al {
+                    let f = make(style.token(), a)?;
+                    let sign = unsafe {
+                        factory
+                            .CreateEllipsisTrimmingSign(&f)
+                            .map_err(|e| format!("CreateEllipsisTrimmingSign failed: {e}"))?
+                    };
+                    ramp.push(f);
+                    ellipsis.push(sign);
+                }
+            }
+            let tnum = unsafe {
+                let t = factory
+                    .CreateTypography()
+                    .map_err(|e| format!("CreateTypography failed: {e}"))?;
+                let _ = t.AddFontFeature(DWRITE_FONT_FEATURE {
+                    nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                    parameter: 1,
+                });
+                t
+            };
+            let tok = |t: crate::render::tokens::TypeToken, w: Option<u16>, a| {
+                make_format(factory, fam_for(t.size), t.size, w.unwrap_or(t.weight), a)
+            };
             Ok(Self {
-                clock: make(
-                    typography::CLOCK_SIZE,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                )?,
-                date: make(
-                    typography::DATE_SIZE,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                )?,
-                compact_title: make(
-                    typography::COMPACT_TITLE_SIZE,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                )?,
-                compact_lyrics: make(
-                    typography::COMPACT_LYRICS_SIZE,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    DWRITE_TEXT_ALIGNMENT_CENTER,
-                )?,
-                expanded_title: make(
-                    typography::EXPANDED_TITLE_SIZE,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                )?,
-                expanded_subtitle: make(
-                    typography::EXPANDED_SUBTITLE_SIZE,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                )?,
-                caption: make(
-                    typography::CAPTION_SIZE,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    DWRITE_TEXT_ALIGNMENT_LEADING,
-                )?,
-                caption_center: make(
-                    typography::CAPTION_SIZE,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    DWRITE_TEXT_ALIGNMENT_CENTER,
-                )?,
-                caption_right: make(
-                    typography::CAPTION_SIZE,
-                    DWRITE_FONT_WEIGHT_MEDIUM,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING,
-                )?,
-                hud_label: make(
-                    typography::HUD_LABEL_SIZE,
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                    DWRITE_TEXT_ALIGNMENT_TRAILING,
-                )?,
-                display: make(
-                    typography::DISPLAY_SIZE,
-                    DWRITE_FONT_WEIGHT_BOLD,
-                    DWRITE_TEXT_ALIGNMENT_CENTER,
-                )?,
+                clock: tok(COMPACT, None, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                date: tok(CAPTION, None, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                compact_title: tok(COMPACT, Some(500), DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                compact_lyrics: tok(COMPACT, Some(500), DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                expanded_title: tok(TITLE, None, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                expanded_subtitle: tok(BODY, None, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                caption: tok(CAPTION, None, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                caption_center: tok(CAPTION, Some(600), DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                caption_right: tok(CAPTION, None, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                hud_label: tok(COMPACT, None, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                display: tok(DISPLAY, None, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                ramp,
+                ellipsis,
+                tnum,
+                family_text: fam_text.clone(),
+                family_display: fam_display.clone(),
             })
+        }
+
+        fn idx(style: TextStyle, align: Align) -> usize {
+            style as usize * 3
+                + match align {
+                    Align::Leading => 0,
+                    Align::Center => 1,
+                    Align::Trailing => 2,
+                }
         }
     }
 
@@ -379,6 +601,64 @@ mod win_impl {
         /// Shelf shell-icon GPU bitmaps keyed by `ShelfItem::icon_hash`.
         pub icon_bitmaps: std::collections::HashMap<String, ID2D1Bitmap>,
         last_rgn: Option<(i32, i32, i32, i32)>,
+        /// Shared scratch brush for `text` (color set per call).
+        text_brush: ID2D1SolidColorBrush,
+        /// Round caps/joins stroke style (icons, indicators).
+        pub round_stroke: ID2D1StrokeStyle,
+        /// True when "Segoe Fluent Icons" is installed (else "Segoe MDL2 Assets").
+        pub icon_fluent: bool,
+        icon_formats: RefCell<std::collections::HashMap<u32, IDWriteTextFormat>>,
+        /// `appearance.reducedMotion` (set by the frame loop): `with_layer` ignores scale/offset/blur.
+        pub reduced_motion: Cell<bool>,
+        /// At most one blurred layer per frame (design-spec §7).
+        blur_used: Cell<bool>,
+        blur_fx: RefCell<Option<ID2D1Effect>>,
+        shadow_cache: RefCell<Option<ShadowCache>>,
+    }
+
+    struct ShadowCache {
+        key: [f32; 8],
+        effect: ID2D1Effect,
+    }
+
+    /// Visual transform applied to a group of draw calls by [`NativeCompositor::with_layer`].
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct LayerFx {
+        pub opacity: f32,
+        /// Uniform scale about `pivot`.
+        pub scale: f32,
+        pub dx: f32,
+        pub dy: f32,
+        /// Gaussian blur radius in logical px (applied only when > 0.5).
+        pub blur_px: f32,
+        /// Scale pivot in logical canvas coordinates (usually the shell center).
+        pub pivot: (f32, f32),
+    }
+
+    impl LayerFx {
+        pub fn new(opacity: f32, scale: f32, offset: (f32, f32), blur_px: f32, pivot: (f32, f32)) -> Self {
+            Self { opacity, scale, dx: offset.0, dy: offset.1, blur_px, pivot }
+        }
+
+        /// Opacity-only layer.
+        pub fn fade(opacity: f32) -> Self {
+            Self::new(opacity, 1.0, (0.0, 0.0), 0.0, (0.0, 0.0))
+        }
+
+        /// True when drawing directly (no layer) is visually identical.
+        pub fn is_identity(&self) -> bool {
+            self.opacity >= 0.995
+                && (self.scale - 1.0).abs() < 0.002
+                && self.dx.abs() < 0.05
+                && self.dy.abs() < 0.05
+                && self.blur_px < 0.5
+        }
+
+        /// Affine matrix: scale about the pivot, then translate by (dx, dy).
+        pub fn matrix(&self) -> [f32; 6] {
+            let s = self.scale;
+            [s, 0.0, 0.0, s, self.pivot.0 * (1.0 - s) + self.dx, self.pivot.1 * (1.0 - s) + self.dy]
+        }
     }
 
     impl NativeCompositor {
@@ -494,6 +774,27 @@ mod win_impl {
                 let wic_factory: Option<IWICImagingFactory2> =
                     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
 
+                // 8. Shared text brush, round stroke style, icon font detection (once).
+                let text_brush = d2d_ctx
+                    .CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)
+                    .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
+                let round_stroke = d2d_factory
+                    .CreateStrokeStyle(
+                        &D2D1_STROKE_STYLE_PROPERTIES1 {
+                            startCap: D2D1_CAP_STYLE_ROUND,
+                            endCap: D2D1_CAP_STYLE_ROUND,
+                            dashCap: D2D1_CAP_STYLE_ROUND,
+                            lineJoin: D2D1_LINE_JOIN_ROUND,
+                            miterLimit: 10.0,
+                            dashStyle: D2D1_DASH_STYLE_SOLID,
+                            dashOffset: 0.0,
+                            transformType: windows::Win32::Graphics::Direct2D::D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+                        },
+                        None,
+                    )
+                    .map_err(|e| format!("CreateStrokeStyle failed: {e}"))?;
+                let icon_fluent = family_exists(&dwrite_factory, crate::render::icons::FONT_FLUENT);
+
                 Ok(Self {
                     hwnd,
                     width_px: w,
@@ -516,6 +817,14 @@ mod win_impl {
                     cached_art_bitmap: None,
                     icon_bitmaps: std::collections::HashMap::new(),
                     last_rgn: None,
+                    text_brush,
+                    round_stroke: round_stroke.cast::<ID2D1StrokeStyle>().map_err(|e| format!("cast stroke: {e}"))?,
+                    icon_fluent,
+                    icon_formats: RefCell::new(std::collections::HashMap::new()),
+                    reduced_motion: Cell::new(false),
+                    blur_used: Cell::new(false),
+                    blur_fx: RefCell::new(None),
+                    shadow_cache: RefCell::new(None),
                 })
             }
         }
@@ -643,8 +952,8 @@ mod win_impl {
             }
         }
 
-        /// Build the Classic top-attached concave-ear pill geometry (`y = 0` flush with smooth Bezier ears).
-        pub fn build_classic_notch_geometry(&self, pill: &PillRect) -> Result<ID2D1PathGeometry, String> {
+        /// Closed Direct2D geometry from plain-data path segments.
+        pub fn path_geometry(&self, segs: &[Seg]) -> Result<ID2D1PathGeometry, String> {
             unsafe {
                 let geom = self
                     .d2d_factory
@@ -653,110 +962,123 @@ mod win_impl {
                 let sink = geom
                     .Open()
                     .map_err(|e| format!("PathGeometry::Open failed: {e}"))?;
-
-                let ear = CLASSIC_EAR_RADIUS.min(pill.height * 0.45);
-                let r = pill.corner_radius.min(pill.height * 0.5).min(pill.width * 0.35);
-                let l = pill.left;
-                let rt = pill.right();
-                let b = pill.bottom();
-
-                // Start at top-left outer ear point (l - ear, 0)
-                sink.BeginFigure(D2D_POINT_2F { x: l - ear, y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
-                // Top-left concave ear curve into left wall
-                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: D2D_POINT_2F { x: l - ear * 0.25, y: 0.0 },
-                    point2: D2D_POINT_2F { x: l, y: ear * 0.25 },
-                    point3: D2D_POINT_2F { x: l, y: ear },
-                });
-                // Left wall down to bottom-left corner
-                sink.AddLine(D2D_POINT_2F { x: l, y: b - r });
-                // Bottom-left rounded corner
-                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: D2D_POINT_2F { x: l, y: b - r * 0.45 },
-                    point2: D2D_POINT_2F { x: l + r * 0.45, y: b },
-                    point3: D2D_POINT_2F { x: l + r, y: b },
-                });
-                // Bottom edge
-                sink.AddLine(D2D_POINT_2F { x: rt - r, y: b });
-                // Bottom-right rounded corner
-                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: D2D_POINT_2F { x: rt - r * 0.45, y: b },
-                    point2: D2D_POINT_2F { x: rt, y: b - r * 0.45 },
-                    point3: D2D_POINT_2F { x: rt, y: b - r },
-                });
-                // Right wall up to top-right ear
-                sink.AddLine(D2D_POINT_2F { x: rt, y: ear });
-                // Top-right concave ear curve out to (rt + ear, 0)
-                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                    point1: D2D_POINT_2F { x: rt, y: ear * 0.25 },
-                    point2: D2D_POINT_2F { x: rt + ear * 0.25, y: 0.0 },
-                    point3: D2D_POINT_2F { x: rt + ear, y: 0.0 },
-                });
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                let pt = |p: (f32, f32)| D2D_POINT_2F { x: p.0, y: p.1 };
+                let mut open = false;
+                for s in segs {
+                    match *s {
+                        Seg::Move(p) => {
+                            if open {
+                                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            }
+                            sink.BeginFigure(pt(p), D2D1_FIGURE_BEGIN_FILLED);
+                            open = true;
+                        }
+                        Seg::Line(p) => sink.AddLine(pt(p)),
+                        Seg::Cubic(a, b, c) => sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                            point1: pt(a),
+                            point2: pt(b),
+                            point3: pt(c),
+                        }),
+                    }
+                }
+                if open {
+                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                }
                 sink.Close().map_err(|e| format!("sink Close failed: {e}"))?;
                 Ok(geom.into())
             }
         }
 
-        /// Draw the pill background (obsidian or glass-tinted) + crisp 1px specular hairline border.
+        /// Draw the island shell: pure black, continuous corners, **no stroke**. Notch style = flush
+        /// top + concave ears + squircle bottom corners; Pill style = floating squircle capsule.
+        /// Glass (when active) is the host backdrop tinted black at `glass_tint_pct`, never gray.
         pub fn draw_pill_shell(&self, pill: &PillRect, glass_active: bool, glass_tint_pct: u8) {
+            let Ok(geom) = self.path_geometry(&pill.outline()) else {
+                return;
+            };
+            if let Some(sh) = pill.shadow {
+                self.draw_shadow(pill, &geom, sh);
+            }
+            let fill = if glass_active {
+                colors::GLASS_TINT_BASE
+                    .with_alpha((glass_tint_pct as f32 / 100.0).clamp(0.3, 1.0))
+            } else {
+                colors::ISLAND_BG
+            };
             unsafe {
-                let fill_color = if glass_active {
-                    let alpha = (glass_tint_pct as f32 / 100.0).clamp(0.25, 0.92) * 0.78;
-                    colors::GLASS_TINT_BASE.with_alpha(alpha).to_d2d()
-                } else {
-                    colors::OBSIDIAN_SOLID.to_d2d()
-                };
+                self.text_brush.SetColor(&fill.to_d2d());
+                self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
+            }
+        }
 
-                let Ok(fill_brush) = self.create_brush(fill_color) else {
-                    return;
-                };
-                let Ok(border_brush) = self.create_brush(colors::BORDER_HAIRLINE.to_d2d()) else {
-                    return;
-                };
-
-                if pill.classic_attached {
-                    if let Ok(geom) = self.build_classic_notch_geometry(pill) {
-                        self.d2d_ctx.FillGeometry(&geom, &fill_brush, None);
-                        self.d2d_ctx.DrawGeometry(&geom, &border_brush, 1.0, None);
-                    }
-                } else {
-                    let rrect = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: pill.left,
-                            top: pill.top,
-                            right: pill.right(),
-                            bottom: pill.bottom(),
-                        },
-                        radiusX: pill.corner_radius,
-                        radiusY: pill.corner_radius,
-                    };
-                    self.d2d_ctx.FillRoundedRectangle(&rrect, &fill_brush);
-                    self.d2d_ctx
-                        .DrawRoundedRectangle(&rrect, &border_brush, 1.0, None);
-
-                    // Subtle top-edge specular hairline highlight for Apple Liquid Glass depth.
-                    if let Ok(spec_brush) = self.create_brush(colors::BORDER_SPECULAR_TOP.to_d2d()) {
-                        let inset = pill.corner_radius.min(pill.width * 0.3);
-                        self.d2d_ctx.DrawLine(
-                            D2D_POINT_2F {
-                                x: pill.left + inset,
-                                y: pill.top + 0.75,
-                            },
-                            D2D_POINT_2F {
-                                x: pill.right() - inset,
-                                y: pill.top + 0.75,
-                            },
-                            &spec_brush,
-                            0.75,
+        /// Blurred drop shadow of `geom`. The recorded command list + Shadow effect are cached and
+        /// rebuilt only when the shape (or shadow spec) changes.
+        fn draw_shadow(&self, pill: &PillRect, geom: &ID2D1PathGeometry, sh: crate::render::tokens::ShadowSpec) {
+            let key = [
+                pill.left, pill.top, pill.width, pill.height, pill.corner_radius,
+                sh.blur, sh.alpha, if pill.classic_attached { 1.0 } else { 0.0 },
+            ];
+            let mut cache = self.shadow_cache.borrow_mut();
+            let stale = cache.as_ref().map_or(true, |c| {
+                c.key.iter().zip(key.iter()).any(|(a, b)| (a - b).abs() > 0.01)
+            });
+            if stale {
+                *cache = self.build_shadow(geom, sh, key);
+            }
+            if let Some(c) = cache.as_ref() {
+                unsafe {
+                    if let Ok(img) = c.effect.GetOutput() {
+                        self.d2d_ctx.DrawImage(
+                            &img,
+                            Some(&D2D_POINT_2F { x: 0.0, y: sh.dy }),
                             None,
+                            D2D1_INTERPOLATION_MODE_LINEAR,
+                            D2D1_COMPOSITE_MODE_SOURCE_OVER,
                         );
                     }
                 }
             }
         }
 
+        fn build_shadow(
+            &self,
+            geom: &ID2D1PathGeometry,
+            sh: crate::render::tokens::ShadowSpec,
+            key: [f32; 8],
+        ) -> Option<ShadowCache> {
+            unsafe {
+                let ctx = &self.d2d_ctx;
+                let cl = ctx.CreateCommandList().ok()?;
+                let prev = self.current_target();
+                let mut old = MATRIX_IDENTITY;
+                ctx.GetTransform(&mut old);
+                ctx.SetTarget(&cl);
+                ctx.SetTransform(&MATRIX_IDENTITY);
+                self.text_brush.SetColor(&Rgba::hex(0, 1.0).to_d2d());
+                ctx.FillGeometry(geom, &self.text_brush, None);
+                ctx.SetTarget(prev.as_ref());
+                ctx.SetTransform(&old);
+                cl.Close().ok()?;
+                let effect = ctx.CreateEffect(&CLSID_D2D1Shadow).ok()?;
+                effect.SetInput(0, &cl, true);
+                // D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION = 0, D2D1_SHADOW_PROP_COLOR = 1 (vec4).
+                let sd = (sh.blur * 0.5).max(0.1);
+                effect.SetValue(0, D2D1_PROPERTY_TYPE_UNKNOWN, &sd.to_le_bytes()).ok()?;
+                let mut col = [0u8; 16];
+                for (i, v) in [0.0f32, 0.0, 0.0, sh.alpha].iter().enumerate() {
+                    col[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                }
+                effect.SetValue(1, D2D1_PROPERTY_TYPE_UNKNOWN, &col).ok()?;
+                Some(ShadowCache { key, effect })
+            }
+        }
+
+        fn current_target(&self) -> Option<ID2D1Image> {
+            unsafe { self.d2d_ctx.GetTarget().ok() }
+        }
+
         pub fn begin_frame(&self) {
+            self.blur_used.set(false);
             unsafe {
                 self.d2d_ctx.BeginDraw();
                 self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
@@ -765,6 +1087,277 @@ mod win_impl {
                     b: 0.0,
                     a: 0.0,
                 }));
+            }
+        }
+
+        // ---------------------------------------------------------------- text
+
+        /// Draw `s` with a type-ramp style inside `rect` (vertically centered, single line,
+        /// trailing-ellipsis trimmed). Tabular figures follow the style (`Display` only).
+        /// Colour alpha is honoured; layer opacity multiplies on top.
+        pub fn text(&self, s: &str, style: TextStyle, rect: D2D_RECT_F, color: Rgba, align: Align) {
+            self.draw_text_impl(s, style, rect, color, align, style.token().tnum);
+        }
+
+        /// Like [`Self::text`] but with tabular figures (`tnum`) forced on: clocks, timers,
+        /// countdowns, percentages, anything whose digits change.
+        pub fn text_tnum(&self, s: &str, style: TextStyle, rect: D2D_RECT_F, color: Rgba, align: Align) {
+            self.draw_text_impl(s, style, rect, color, align, true);
+        }
+
+        fn draw_text_impl(
+            &self,
+            s: &str,
+            style: TextStyle,
+            rect: D2D_RECT_F,
+            color: Rgba,
+            align: Align,
+            tnum: bool,
+        ) {
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            if s.is_empty() || color.a <= 0.003 || w <= 1.0 || h <= 1.0 {
+                return;
+            }
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let i = TextFormats::idx(style, align);
+            unsafe {
+                let Ok(layout) = self._dwrite_factory.CreateTextLayout(&wide, &self.formats.ramp[i], w, h)
+                else {
+                    return;
+                };
+                let _ = layout.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    },
+                    &self.formats.ellipsis[i],
+                );
+                if tnum {
+                    let _ = layout.SetTypography(
+                        &self.formats.tnum,
+                        DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 },
+                    );
+                }
+                self.text_brush.SetColor(&color.to_d2d());
+                self.d2d_ctx.DrawTextLayout(
+                    D2D_POINT_2F { x: rect.left, y: rect.top },
+                    &layout,
+                    &self.text_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+        }
+
+        /// Laid-out width (logical px) of `s` in a ramp style (for right-aligned / inline layouts).
+        pub fn measure_text(&self, s: &str, style: TextStyle, tnum: bool) -> f32 {
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let i = TextFormats::idx(style, Align::Leading);
+            unsafe {
+                let Ok(layout) =
+                    self._dwrite_factory.CreateTextLayout(&wide, &self.formats.ramp[i], 4096.0, 64.0)
+                else {
+                    return 0.0;
+                };
+                if tnum {
+                    let _ = layout.SetTypography(
+                        &self.formats.tnum,
+                        DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 },
+                    );
+                }
+                let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+                if layout.GetMetrics(&mut m).is_ok() {
+                    m.widthIncludingTrailingWhitespace
+                } else {
+                    0.0
+                }
+            }
+        }
+
+        /// Shared text format for the icon font at `size` px (cached per size).
+        pub fn icon_format(&self, size: f32) -> Option<IDWriteTextFormat> {
+            let key = size.to_bits();
+            if let Some(f) = self.icon_formats.borrow().get(&key) {
+                return Some(f.clone());
+            }
+            let family = if self.icon_fluent {
+                crate::render::icons::FONT_FLUENT
+            } else {
+                crate::render::icons::FONT_MDL2
+            };
+            let f = make_format(&self._dwrite_factory, family, size, 400, DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
+            self.icon_formats.borrow_mut().insert(key, f.clone());
+            Some(f)
+        }
+
+        /// Draw one glyph (UTF-16 units) centered on `(cx, cy)` with the icon font.
+        pub fn draw_glyph(&self, glyph: &[u16], cx: f32, cy: f32, size: f32, color: Rgba) {
+            if color.a <= 0.003 {
+                return;
+            }
+            let Some(fmt) = self.icon_format(size) else {
+                return;
+            };
+            let half = size * 1.0;
+            let rect = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
+            unsafe {
+                self.text_brush.SetColor(&color.to_d2d());
+                self.d2d_ctx.DrawText(
+                    glyph,
+                    &fmt,
+                    &rect,
+                    &self.text_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
+
+        // ---------------------------------------------------------------- vector helpers
+
+        /// Stroke an open/closed polyline with round caps and joins.
+        pub fn stroke_polyline(&self, pts: &[(f32, f32)], width: f32, color: Rgba, closed: bool) {
+            if pts.len() < 2 || color.a <= 0.003 {
+                return;
+            }
+            unsafe {
+                let Ok(geom) = self.d2d_factory.CreatePathGeometry() else { return };
+                let Ok(sink) = geom.Open() else { return };
+                let pt = |p: (f32, f32)| D2D_POINT_2F { x: p.0, y: p.1 };
+                sink.BeginFigure(pt(pts[0]), D2D1_FIGURE_BEGIN_FILLED);
+                for p in &pts[1..] {
+                    sink.AddLine(pt(*p));
+                }
+                sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+                if sink.Close().is_err() {
+                    return;
+                }
+                self.text_brush.SetColor(&color.to_d2d());
+                self.d2d_ctx
+                    .DrawGeometry(&geom, &self.text_brush, width, &self.round_stroke);
+            }
+        }
+
+        /// Fill (and round off with a thin same-color stroke) a closed polygon.
+        pub fn fill_polygon(&self, pts: &[(f32, f32)], color: Rgba, round: f32) {
+            if pts.len() < 3 || color.a <= 0.003 {
+                return;
+            }
+            unsafe {
+                let Ok(geom) = self.d2d_factory.CreatePathGeometry() else { return };
+                let Ok(sink) = geom.Open() else { return };
+                let pt = |p: (f32, f32)| D2D_POINT_2F { x: p.0, y: p.1 };
+                sink.BeginFigure(pt(pts[0]), D2D1_FIGURE_BEGIN_FILLED);
+                for p in &pts[1..] {
+                    sink.AddLine(pt(*p));
+                }
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                if sink.Close().is_err() {
+                    return;
+                }
+                self.text_brush.SetColor(&color.to_d2d());
+                self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
+                if round > 0.0 {
+                    self.d2d_ctx
+                        .DrawGeometry(&geom, &self.text_brush, round, &self.round_stroke);
+                }
+            }
+        }
+
+        /// Fill a squircle (continuous-corner) rectangle: buttons, tiles, art, hover rows.
+        pub fn fill_squircle(&self, rect: (f32, f32, f32, f32), radius: f32, color: Rgba) {
+            if color.a <= 0.003 {
+                return;
+            }
+            if let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) {
+                unsafe {
+                    self.text_brush.SetColor(&color.to_d2d());
+                    self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- layers
+
+        fn push_opacity(&self, opacity: f32) {
+            unsafe {
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: D2D_RECT_F { left: -1.0e6, top: -1.0e6, right: 1.0e6, bottom: 1.0e6 },
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: MATRIX_IDENTITY,
+                    opacity: opacity.clamp(0.0, 1.0),
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
+                };
+                self.d2d_ctx.PushLayer(&params, None::<&ID2D1Layer>);
+            }
+        }
+
+        /// Run `f` with its draw calls transformed by `fx` (opacity, scale about a pivot, offset,
+        /// optional Gaussian blur). When `fx` is the identity nothing extra is done; blur uses a
+        /// command list + `GaussianBlur` effect and is applied to at most one layer per frame.
+        /// Under `reducedMotion` only the opacity is honoured.
+        pub fn with_layer<R>(&self, fx: LayerFx, f: impl FnOnce(&Self) -> R) -> R {
+            let fx = if self.reduced_motion.get() {
+                LayerFx { scale: 1.0, dx: 0.0, dy: 0.0, blur_px: 0.0, ..fx }
+            } else {
+                fx
+            };
+            if fx.is_identity() {
+                return f(self);
+            }
+            let ctx = &self.d2d_ctx;
+            unsafe {
+                let mut old = MATRIX_IDENTITY;
+                ctx.GetTransform(&mut old);
+                let m = mat_mul(fx.matrix(), old);
+                let blur = fx.blur_px > 0.5 && !self.blur_used.get();
+                let cl = if blur { ctx.CreateCommandList().ok() } else { None };
+                let Some(cl) = cl else {
+                    ctx.SetTransform(&m);
+                    let layered = fx.opacity < 0.995;
+                    if layered {
+                        self.push_opacity(fx.opacity);
+                    }
+                    let r = f(self);
+                    if layered {
+                        ctx.PopLayer();
+                    }
+                    ctx.SetTransform(&old);
+                    return r;
+                };
+                self.blur_used.set(true);
+                let prev = self.current_target();
+                ctx.SetTarget(&cl);
+                ctx.SetTransform(&MATRIX_IDENTITY);
+                let r = f(self);
+                ctx.SetTarget(prev.as_ref());
+                ctx.SetTransform(&old);
+                let _ = cl.Close();
+
+                let mut slot = self.blur_fx.borrow_mut();
+                if slot.is_none() {
+                    *slot = ctx.CreateEffect(&CLSID_D2D1GaussianBlur).ok();
+                }
+                if let Some(effect) = slot.as_ref() {
+                    effect.SetInput(0, &cl, true);
+                    let sd = fx.blur_px * 0.5;
+                    let _ = effect.SetValue(0, D2D1_PROPERTY_TYPE_UNKNOWN, &sd.to_le_bytes());
+                    ctx.SetTransform(&m);
+                    let layered = fx.opacity < 0.995;
+                    if layered {
+                        self.push_opacity(fx.opacity);
+                    }
+                    if let Ok(img) = effect.GetOutput() {
+                        ctx.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                    }
+                    if layered {
+                        ctx.PopLayer();
+                    }
+                    ctx.SetTransform(&old);
+                }
+                r
             }
         }
 
@@ -781,6 +1374,26 @@ mod win_impl {
             }
             Ok(())
         }
+    }
+
+    const MATRIX_IDENTITY: Matrix3x2 =
+        Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 };
+
+    /// `a * b` for row-vector convention (apply `a` first, then `b`).
+    fn mat_mul(a: [f32; 6], b: Matrix3x2) -> Matrix3x2 {
+        Matrix3x2 {
+            M11: a[0] * b.M11 + a[1] * b.M21,
+            M12: a[0] * b.M12 + a[1] * b.M22,
+            M21: a[2] * b.M11 + a[3] * b.M21,
+            M22: a[2] * b.M12 + a[3] * b.M22,
+            M31: a[4] * b.M11 + a[5] * b.M21 + b.M31,
+            M32: a[4] * b.M12 + a[5] * b.M22 + b.M32,
+        }
+    }
+
+    /// `D2D_RECT_F` from `(left, top, right, bottom)`.
+    pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+        D2D_RECT_F { left: l, top: t, right: r, bottom: b }
     }
 
     unsafe fn create_target_bitmap(
@@ -844,7 +1457,7 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use win_impl::{windows_transparency_enabled, NativeCompositor, TextFormats};
+pub use win_impl::{rect, windows_transparency_enabled, Align, LayerFx, NativeCompositor, TextFormats};
 
 #[cfg(test)]
 mod tests {

@@ -9,13 +9,17 @@ pub const CANVAS_LOGICAL_H: f32 = 320.0;
 pub const MAX_ACTIVE_LOGICAL_W: f32 = 704.0;
 pub const MAX_ACTIVE_LOGICAL_H: f32 = 318.0;
 
-/// Floating style top margin in logical px (verified from Nusa 1.3.4).
-pub const FLOATING_TOP_OFFSET: f32 = 10.0;
+/// Floating (Pill) style top margin in logical px (design-spec §2).
+pub const FLOATING_TOP_OFFSET: f32 = 8.0;
 
-/// Classic style concave ear curve radius in logical px.
-pub const CLASSIC_EAR_RADIUS: f32 = 12.0;
+/// Notch style concave "ear" radius in logical px (design-spec §2).
+pub const CLASSIC_EAR_RADIUS: f32 = 10.0;
 
-/// Pill dimensions by state (logical px).
+/// Continuous-corner smoothing (0 = circular arc, 1 = maximal); design-spec §2 says ~0.6.
+pub const CORNER_SMOOTHING: f32 = 0.6;
+
+/// Pill dimensions by state (logical px). `corner_radius` is the **Notch** (classic) bottom radius;
+/// use [`PillGeometry::for_style`] to obtain the Pill (floating) variant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PillGeometry {
     pub width: f32,
@@ -23,64 +27,178 @@ pub struct PillGeometry {
     pub corner_radius: f32,
 }
 
+impl PillGeometry {
+    /// Adapt a size-table entry to the active shape style. Notch compact is 32 px tall with bottom
+    /// radius 12; Pill compact is 36 px (full capsule). Expanded: radius 28 (Notch) / 36 (Pill).
+    pub fn for_style(self, classic: bool) -> Self {
+        let expanded = self.height >= 200.0;
+        let height = if !classic && (self.height - 32.0).abs() < 0.01 {
+            36.0
+        } else {
+            self.height
+        };
+        let corner_radius = if expanded {
+            if classic {
+                28.0
+            } else {
+                36.0
+            }
+        } else if classic {
+            if height >= 56.0 {
+                16.0
+            } else {
+                self.corner_radius
+            }
+        } else {
+            height * 0.5
+        };
+        Self {
+            width: self.width,
+            height,
+            corner_radius,
+        }
+    }
+}
+
+// ---- Size table (design-spec §2) ----
 pub const PILL_MINIMAL: PillGeometry = PillGeometry {
-    width: 124.0,
-    height: 28.0,
-    corner_radius: 14.0,
+    width: 140.0,
+    height: 24.0,
+    corner_radius: 12.0,
 };
 
+/// Idle compact (clock / date).
 pub const PILL_COMPACT_IDLE: PillGeometry = PillGeometry {
-    width: 214.0,
-    height: 36.0,
-    corner_radius: 18.0,
+    width: 196.0,
+    height: 32.0,
+    corner_radius: 12.0,
 };
 
+/// Live activity compact (music, timer, ...).
 pub const PILL_COMPACT_MEDIA: PillGeometry = PillGeometry {
-    width: 268.0,
-    height: 36.0,
-    corner_radius: 18.0,
+    width: 300.0,
+    height: 32.0,
+    corner_radius: 12.0,
 };
 
 pub const PILL_COMPACT_LYRICS: PillGeometry = PillGeometry {
-    width: 344.0,
-    height: 36.0,
-    corner_radius: 18.0,
+    width: 300.0,
+    height: 32.0,
+    corner_radius: 12.0,
 };
 
 pub const PILL_HUD: PillGeometry = PillGeometry {
-    width: 248.0,
-    height: 44.0,
-    corner_radius: 22.0,
+    width: 280.0,
+    height: 40.0,
+    corner_radius: 14.0,
 };
 
 /// System popup pill (Battery / Wi-Fi / Bluetooth): title left, subtitle right.
 pub const PILL_POPUP: PillGeometry = PillGeometry {
     width: 304.0,
     height: 44.0,
-    corner_radius: 22.0,
+    corner_radius: 14.0,
 };
 
 /// Rubber-band overshoot: initial width velocity (px/s) kicked into the HUD bounce spring.
 pub const HUD_BOUNCE_VELOCITY: f32 = 260.0;
 
 pub const PILL_PEEK: PillGeometry = PillGeometry {
-    width: 320.0,
-    height: 52.0,
-    corner_radius: 24.0,
+    width: 340.0,
+    height: 56.0,
+    corner_radius: 16.0,
 };
 
 pub const PILL_EXPANDED: PillGeometry = PillGeometry {
-    width: 440.0,
-    height: 276.0,
+    width: 640.0,
+    height: 236.0,
     corner_radius: 28.0,
 };
 
 /// Reminder peek (task / water): title line + action buttons.
-pub const PILL_REMINDER: PillGeometry = PillGeometry {
-    width: 400.0,
-    height: 66.0,
-    corner_radius: 26.0,
+pub const PILL_REMINDER: PillGeometry = PILL_PEEK;
+
+/// Hover "bump" on compact: extra width / height at full hover (design-spec §7).
+pub const BUMP_DW: f32 = 6.0;
+pub const BUMP_DH: f32 = 2.0;
+
+/// Drop shadow of the island shell (offset y, blur extent in px, alpha).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowSpec {
+    pub dy: f32,
+    pub blur: f32,
+    pub alpha: f32,
+}
+
+impl ShadowSpec {
+    pub fn lerp(self, o: ShadowSpec, t: f32) -> ShadowSpec {
+        let t = t.clamp(0.0, 1.0);
+        let l = |a: f32, b: f32| a + (b - a) * t;
+        ShadowSpec {
+            dy: l(self.dy, o.dy),
+            blur: l(self.blur, o.blur),
+            alpha: l(self.alpha, o.alpha),
+        }
+    }
+}
+
+/// Shape tokens for one island style (design-spec §2 table).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeTokens {
+    /// Distance from the screen top edge.
+    pub top_offset: f32,
+    pub compact_h: f32,
+    pub compact_radius: f32,
+    pub expanded_radius: f32,
+    /// Concave ear radius (0 = none).
+    pub ear_radius: f32,
+    /// Shadow at compact (None = no shadow).
+    pub shadow_compact: Option<ShadowSpec>,
+    pub shadow_expanded: ShadowSpec,
+}
+
+pub const SHAPE_NOTCH: ShapeTokens = ShapeTokens {
+    top_offset: 0.0,
+    compact_h: 32.0,
+    compact_radius: 12.0,
+    expanded_radius: 28.0,
+    ear_radius: CLASSIC_EAR_RADIUS,
+    shadow_compact: None,
+    shadow_expanded: ShadowSpec { dy: 10.0, blur: 30.0, alpha: 0.45 },
 };
+
+pub const SHAPE_PILL: ShapeTokens = ShapeTokens {
+    top_offset: FLOATING_TOP_OFFSET,
+    compact_h: 36.0,
+    compact_radius: 18.0,
+    expanded_radius: 36.0,
+    ear_radius: 0.0,
+    shadow_compact: Some(ShadowSpec { dy: 6.0, blur: 20.0, alpha: 0.35 }),
+    shadow_expanded: ShadowSpec { dy: 12.0, blur: 36.0, alpha: 0.5 },
+};
+
+pub const fn shape_tokens(classic: bool) -> ShapeTokens {
+    if classic {
+        SHAPE_NOTCH
+    } else {
+        SHAPE_PILL
+    }
+}
+
+impl ShapeTokens {
+    /// Shadow for expansion progress `expand_t` (0 = compact, 1 = expanded); None = no shadow.
+    pub fn shadow(&self, expand_t: f32) -> Option<ShadowSpec> {
+        let t = expand_t.clamp(0.0, 1.0);
+        match self.shadow_compact {
+            Some(c) => Some(c.lerp(self.shadow_expanded, t)),
+            None if t > 0.01 => Some(ShadowSpec {
+                alpha: self.shadow_expanded.alpha * t,
+                ..self.shadow_expanded
+            }),
+            None => None,
+        }
+    }
+}
 
 /// Shared page chrome (logical px).
 pub mod page_layout {
@@ -195,6 +313,11 @@ impl Rgba {
         Self { a, ..self }
     }
 
+    /// Multiply the alpha channel (e.g. `TEXT_SECONDARY.fade(0.5)`).
+    pub const fn fade(self, f: f32) -> Self {
+        Self { a: self.a * f, ..self }
+    }
+
     #[cfg(windows)]
     pub fn to_d2d(self) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
         windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
@@ -210,72 +333,186 @@ impl Rgba {
 pub mod colors {
     use super::Rgba;
 
-    /// Solid obsidian fallback background (#0B0C10).
-    pub const OBSIDIAN_SOLID: Rgba = Rgba::hex(0x0B0C10, 0.96);
-    /// Frosted glass tint overlay over WinRT HostBackdropBrush.
-    pub const GLASS_TINT_BASE: Rgba = Rgba::hex(0x0E1016, 0.62);
-    /// Subtle inner surface card for expanded controls.
+    /// The island shell: pure opaque black (design-spec §3). Never stroked.
+    pub const ISLAND_BG: Rgba = Rgba::hex(0x000000, 1.0);
+    /// Legacy alias of [`ISLAND_BG`].
+    pub const OBSIDIAN_SOLID: Rgba = ISLAND_BG;
+    /// Glass tint base (black); alpha comes from `appearance.glass_tint`.
+    pub const GLASS_TINT_BASE: Rgba = Rgba::hex(0x000000, 0.85);
+
+    // ---- Text: white at 100 / 62 / 38 % ----
+    pub const TEXT_PRIMARY: Rgba = Rgba::hex(0xFFFFFF, 1.0);
+    pub const TEXT_SECONDARY: Rgba = Rgba::hex(0xFFFFFF, 0.62);
+    pub const TEXT_TERTIARY: Rgba = Rgba::hex(0xFFFFFF, 0.38);
+    /// Legacy alias of [`TEXT_TERTIARY`].
+    pub const TEXT_MUTED: Rgba = TEXT_TERTIARY;
+
+    // ---- Control fills (buttons / hover rows only; never card backgrounds) ----
+    pub const FILL: Rgba = Rgba::hex(0xFFFFFF, 0.10);
+    pub const FILL_HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.16);
+    pub const FILL_PRESSED: Rgba = Rgba::hex(0xFFFFFF, 0.22);
+    pub const SEPARATOR: Rgba = Rgba::hex(0xFFFFFF, 0.08);
+    /// Legacy aliases.
     pub const SURFACE_ELEVATED: Rgba = Rgba::hex(0xFFFFFF, 0.075);
-    pub const SURFACE_ELEVATED_HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.13);
+    pub const SURFACE_ELEVATED_HOVER: Rgba = FILL_HOVER;
 
-    /// Crisp 1px specular hairline border (top-edge brighter for Apple Liquid Glass craft).
-    pub const BORDER_HAIRLINE: Rgba = Rgba::hex(0xFFFFFF, 0.11);
-    pub const BORDER_SPECULAR_TOP: Rgba = Rgba::hex(0xFFFFFF, 0.22);
+    // ---- Accents (dark-mode system palette, design-spec §3) ----
+    pub const GREEN: Rgba = Rgba::hex(0x30D158, 1.0);
+    pub const ORANGE: Rgba = Rgba::hex(0xFF9F0A, 1.0);
+    pub const BLUE: Rgba = Rgba::hex(0x0A84FF, 1.0);
+    pub const CYAN: Rgba = Rgba::hex(0x64D2FF, 1.0);
+    pub const RED: Rgba = Rgba::hex(0xFF453A, 1.0);
+    pub const YELLOW: Rgba = Rgba::hex(0xFFD60A, 1.0);
+    pub const PURPLE: Rgba = Rgba::hex(0xBF5AF2, 1.0);
+    pub const PINK: Rgba = Rgba::hex(0xFF375F, 1.0);
 
-    /// Primary & secondary text (high contrast on obsidian).
-    pub const TEXT_PRIMARY: Rgba = Rgba::hex(0xF8FAFC, 0.96);
-    pub const TEXT_SECONDARY: Rgba = Rgba::hex(0xCBD5E1, 0.72);
-    pub const TEXT_MUTED: Rgba = Rgba::hex(0x94A3B8, 0.56);
+    /// Legacy accent names (now mapped onto the new palette).
+    pub const ACCENT_BLUE: Rgba = BLUE;
+    pub const ACCENT_GREEN: Rgba = GREEN;
+    pub const ACCENT_AMBER: Rgba = ORANGE;
+    pub const ACCENT_ROSE: Rgba = PINK;
 
-    /// Accent & semantic colors.
-    pub const ACCENT_BLUE: Rgba = Rgba::hex(0x60A5FA, 1.0);
-    pub const ACCENT_GREEN: Rgba = Rgba::hex(0x34D399, 1.0);
-    pub const ACCENT_AMBER: Rgba = Rgba::hex(0xFBBF24, 1.0);
-    pub const ACCENT_ROSE: Rgba = Rgba::hex(0xFB7185, 1.0);
+    /// Equalizer bar color (music accent default = pink).
+    pub const EQ_BAR_ACTIVE: Rgba = PINK;
+    pub const EQ_BAR_IDLE: Rgba = TEXT_TERTIARY;
 
-    /// Equalizer bar color.
-    pub const EQ_BAR_ACTIVE: Rgba = Rgba::hex(0x60A5FA, 0.95);
-    pub const EQ_BAR_IDLE: Rgba = Rgba::hex(0x94A3B8, 0.45);
-
-    /// Page dots.
-    pub const DOT_ACTIVE: Rgba = Rgba::hex(0xF8FAFC, 0.95);
-    pub const DOT_INACTIVE: Rgba = Rgba::hex(0xFFFFFF, 0.28);
+    /// Page indicator.
+    pub const DOT_ACTIVE: Rgba = Rgba::hex(0xFFFFFF, 1.0);
+    pub const DOT_INACTIVE: Rgba = Rgba::hex(0xFFFFFF, 0.55);
 
     /// Segmented-toggle selected segment and drop-zone glow.
-    pub const SEGMENT_ACTIVE: Rgba = Rgba::hex(0xFFFFFF, 0.22);
-    pub const DROP_ZONE_FILL: Rgba = Rgba::hex(0x60A5FA, 0.14);
-    pub const DROP_ZONE_STROKE: Rgba = Rgba::hex(0x60A5FA, 0.85);
+    pub const SEGMENT_ACTIVE: Rgba = FILL_PRESSED;
+    pub const DROP_ZONE_FILL: Rgba = Rgba::hex(0x0A84FF, 0.14);
+    pub const DROP_ZONE_STROKE: Rgba = Rgba::hex(0x0A84FF, 0.85);
 
     /// Progress track & fill.
-    pub const TRACK_BG: Rgba = Rgba::hex(0xFFFFFF, 0.14);
-    pub const TRACK_FILL: Rgba = Rgba::hex(0xF8FAFC, 0.92);
+    pub const TRACK_BG: Rgba = Rgba::hex(0xFFFFFF, 0.16);
+    pub const TRACK_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.95);
 
     /// Page accents: focus phases, break, water.
-    pub const FOCUS_RING: Rgba = Rgba::hex(0xFB7185, 1.0);
-    pub const BREAK_RING: Rgba = Rgba::hex(0x34D399, 1.0);
-    pub const WATER_FILL: Rgba = Rgba::hex(0x38BDF8, 1.0);
+    pub const FOCUS_RING: Rgba = ORANGE;
+    pub const BREAK_RING: Rgba = GREEN;
+    pub const WATER_FILL: Rgba = CYAN;
     /// Text field surface + focus outline + caret.
-    pub const FIELD_BG: Rgba = Rgba::hex(0xFFFFFF, 0.10);
-    pub const FIELD_FOCUS_STROKE: Rgba = Rgba::hex(0x60A5FA, 0.9);
-    pub const CARET: Rgba = Rgba::hex(0xF8FAFC, 0.95);
+    pub const FIELD_BG: Rgba = FILL;
+    pub const FIELD_FOCUS_STROKE: Rgba = Rgba::hex(0x0A84FF, 0.9);
+    pub const CARET: Rgba = Rgba::hex(0xFFFFFF, 0.95);
     /// Calendar highlights.
-    pub const CAL_TODAY: Rgba = Rgba::hex(0x60A5FA, 0.9);
-    pub const CAL_SELECTED: Rgba = Rgba::hex(0xFFFFFF, 0.2);
+    pub const CAL_TODAY: Rgba = Rgba::hex(0x0A84FF, 0.9);
+    pub const CAL_SELECTED: Rgba = FILL_PRESSED;
 }
 
-/// DirectWrite typography scale (logical px / DIPs).
+/// Activities that have an accent color (design-spec §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Music,
+    Focus,
+    Water,
+    Todo,
+    Prayer,
+    BatteryLow,
+    BatteryCharging,
+    CapsLock,
+    Volume,
+    Brightness,
+    Generic,
+}
+
+/// Per-activity accent. `art` is the album-art dominant color for `Activity::Music`
+/// (falls back to pink).
+pub fn accent_for(activity: Activity, art: Option<Rgba>) -> Rgba {
+    use colors::*;
+    match activity {
+        Activity::Music => art.unwrap_or(PINK),
+        Activity::Focus => ORANGE,
+        Activity::Water => CYAN,
+        Activity::Todo => BLUE,
+        Activity::Prayer => GREEN,
+        Activity::BatteryLow => RED,
+        Activity::BatteryCharging => GREEN,
+        Activity::CapsLock => GREEN,
+        Activity::Volume => TEXT_PRIMARY,
+        Activity::Brightness => YELLOW,
+        Activity::Generic => BLUE,
+    }
+}
+
+/// One entry of the type ramp (design-spec §4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypeToken {
+    pub size: f32,
+    /// DirectWrite weight (400 regular .. 700 bold).
+    pub weight: u16,
+    /// Use tabular figures (`tnum`) by default.
+    pub tnum: bool,
+}
+
+pub const COMPACT: TypeToken = TypeToken { size: 13.0, weight: 600, tnum: false };
+pub const CAPTION: TypeToken = TypeToken { size: 11.0, weight: 500, tnum: false };
+pub const BODY: TypeToken = TypeToken { size: 13.0, weight: 400, tnum: false };
+pub const TITLE: TypeToken = TypeToken { size: 15.0, weight: 600, tnum: false };
+pub const LARGE: TypeToken = TypeToken { size: 22.0, weight: 600, tnum: false };
+pub const DISPLAY: TypeToken = TypeToken { size: 34.0, weight: 600, tnum: true };
+
+/// Type-ramp selector used by `NativeCompositor::text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextStyle {
+    Compact,
+    Caption,
+    Body,
+    Title,
+    Large,
+    Display,
+}
+
+impl TextStyle {
+    pub const ALL: [TextStyle; 6] = [
+        TextStyle::Compact,
+        TextStyle::Caption,
+        TextStyle::Body,
+        TextStyle::Title,
+        TextStyle::Large,
+        TextStyle::Display,
+    ];
+
+    pub const fn token(self) -> TypeToken {
+        match self {
+            TextStyle::Compact => COMPACT,
+            TextStyle::Caption => CAPTION,
+            TextStyle::Body => BODY,
+            TextStyle::Title => TITLE,
+            TextStyle::Large => LARGE,
+            TextStyle::Display => DISPLAY,
+        }
+    }
+}
+
+/// Icon pixel sizes (design-spec §5).
+pub mod icon_size {
+    pub const INLINE: f32 = 14.0;
+    pub const COMPACT: f32 = 17.0;
+    pub const BUTTON: f32 = 20.0;
+    pub const LEADING: f32 = 28.0;
+}
+
+/// DirectWrite typography scale (logical px / DIPs). Legacy names map onto the type ramp.
 pub mod typography {
+    use super::{BODY, CAPTION, COMPACT, DISPLAY, TITLE};
+
+    /// Legacy single family; the compositor resolves "Segoe UI Variable" with this as fallback.
     pub const FONT_FAMILY: &str = "Segoe UI";
-    pub const CLOCK_SIZE: f32 = 13.0;
-    pub const DATE_SIZE: f32 = 11.5;
-    pub const COMPACT_TITLE_SIZE: f32 = 12.0;
-    pub const COMPACT_LYRICS_SIZE: f32 = 12.0;
-    pub const EXPANDED_TITLE_SIZE: f32 = 15.0;
-    pub const EXPANDED_SUBTITLE_SIZE: f32 = 12.5;
-    pub const CAPTION_SIZE: f32 = 11.0;
-    pub const HUD_LABEL_SIZE: f32 = 12.5;
+    pub const FAMILY_TEXT: &str = "Segoe UI Variable Text";
+    pub const FAMILY_DISPLAY: &str = "Segoe UI Variable Display";
+    pub const CLOCK_SIZE: f32 = COMPACT.size;
+    pub const DATE_SIZE: f32 = CAPTION.size;
+    pub const COMPACT_TITLE_SIZE: f32 = COMPACT.size;
+    pub const COMPACT_LYRICS_SIZE: f32 = CAPTION.size + 1.0;
+    pub const EXPANDED_TITLE_SIZE: f32 = TITLE.size;
+    pub const EXPANDED_SUBTITLE_SIZE: f32 = BODY.size;
+    pub const CAPTION_SIZE: f32 = CAPTION.size;
+    pub const HUD_LABEL_SIZE: f32 = COMPACT.size;
     /// Big numerals (Pomodoro mm:ss, water litres).
-    pub const DISPLAY_SIZE: f32 = 30.0;
+    pub const DISPLAY_SIZE: f32 = DISPLAY.size;
 }
 
 // ---- Milestone C2 (Pages 6-8): Today / Widgets Hub / Prayer layouts ----
