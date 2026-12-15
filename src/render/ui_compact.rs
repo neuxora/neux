@@ -839,8 +839,37 @@ mod win {
             "privacy" if p.state == "cam" => Icon::Camera,
             _ => Icon::Bell,
         };
+        if crate::platform::system_hud::is_bluetooth_card(p) {
+            // G1 device card: large glyph (spring pop, overshoot unless reduced motion), name +
+            // "Connected", optional battery ring with NN%.
+            let gc = (left + 16.0, cy);
+            comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
+                cc.fill_squircle((gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0), 18.0, accent.with_alpha(0.16).fade(alpha));
+                icons::draw(cc, icon, gc, 24.0, accent, alpha)
+            });
+            let mut r_edge = right;
+            if let Some(b) = p.level {
+                let rr = 11.0;
+                let col = if b <= 10 { colors::RED } else if b <= 20 { colors::ORANGE } else { colors::GREEN };
+                unsafe {
+                    crate::render::pages::common::draw_arc_ring(comp, right - rr, cy, rr - 1.5, 3.0, b as f32 / 100.0, col, alpha);
+                }
+                let t = format!("{b}%");
+                let w = comp.measure_text(&t, TextStyle::Compact, true).ceil() + 2.0;
+                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, colors::TEXT_PRIMARY, alpha, Align::Trailing, true);
+                r_edge = right - rr * 2.0 - cl::GAP - w - cl::GAP;
+            }
+            let x = gc.0 + 18.0 + cl::GAP + 2.0;
+            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
+            return;
+        }
         pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), fx.popup_pop, accent, alpha);
         let x = left + cl::LEADING + cl::GAP;
+        if p.subtitle.is_empty() {
+            put(comp, &p.title, TextStyle::Compact, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+            return;
+        }
         let split = pill.left + pill.width * 0.58;
         put(comp, &p.title, TextStyle::Compact, (x, split), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
         put(comp, &p.subtitle, TextStyle::Caption, (split + cl::GAP, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);

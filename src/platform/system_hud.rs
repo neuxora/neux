@@ -197,15 +197,97 @@ pub fn wifi_popup(connectivity: &str, ssid: &str) -> PopupEventPayload {
     popup("wifi", title, subtitle.to_string(), None, state)
 }
 
-/// Bluetooth popup from device-count change. The enumerated ids are raw PnP paths (no friendly
-/// name available here), so the title stays generic.
-pub fn bluetooth_popup(prev_count: usize, count: usize) -> Option<PopupEventPayload> {
-    let (sub, state) = match count.cmp(&prev_count) {
-        std::cmp::Ordering::Greater => ("Connected", "connected"),
-        std::cmp::Ordering::Less => ("Disconnected", "disconnected"),
-        std::cmp::Ordering::Equal => return None,
+/// Bluetooth popup from device-count change (G1). Connect -> device card payload (title = name,
+/// subtitle "Connected", `level` = battery when known); disconnect -> small popup titled
+/// "<name> · Disconnected" with an empty subtitle. `name` falls back to "Bluetooth audio".
+pub fn bluetooth_popup(
+    prev_count: usize,
+    count: usize,
+    name: Option<&str>,
+    battery: Option<u8>,
+) -> Option<PopupEventPayload> {
+    let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Bluetooth audio");
+    match count.cmp(&prev_count) {
+        std::cmp::Ordering::Greater => {
+            Some(popup("bluetooth", name, "Connected".to_string(), battery.map(|b| b.min(100)), "connected"))
+        }
+        std::cmp::Ordering::Less => {
+            Some(popup("bluetooth", &format!("{name} · Disconnected"), String::new(), None, "disconnected"))
+        }
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// True for the taller "device card" popup variant (Bluetooth connect).
+pub fn is_bluetooth_card(p: &PopupEventPayload) -> bool {
+    p.kind == "bluetooth" && p.state == "connected"
+}
+
+/// `BTHENUM\{profile-uuid}_...\7&x&0&AABBCCDDEEFF_C00000000` -> `BTHENUM\DEV_AABBCCDDEEFF`, the
+/// device node that carries the real friendly name and battery property.
+pub fn bt_device_node_id(instance_id: &str) -> Option<String> {
+    let tail = instance_id.rsplit('\\').next()?;
+    let mac = tail.rsplit('&').next()?.split('_').next()?;
+    (mac.len() == 12 && mac.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("BTHENUM\\DEV_{}", mac.to_ascii_uppercase()))
+}
+
+/// Resolve `(friendly name, battery %)` for a BTHENUM instance id. Never fails; battery is `None`
+/// when the device does not report `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`.
+#[cfg(windows)]
+fn resolve_bt_device(instance_id: &str) -> (Option<String>, Option<u8>) {
+    use windows::core::{GUID, PCWSTR};
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_DevNode_PropertyW, CM_Locate_DevNodeW, CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
     };
-    Some(popup("bluetooth", "Bluetooth audio", sub.to_string(), None, state))
+    use windows::Win32::Devices::Properties::DEVPROPKEY;
+
+    let locate = |id: &str| -> Option<u32> {
+        let w: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+        let mut dn = 0u32;
+        unsafe { (CM_Locate_DevNodeW(&mut dn, PCWSTR(w.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS).then_some(dn) }
+    };
+    let prop = |dn: u32, key: &DEVPROPKEY| -> Option<Vec<u8>> {
+        unsafe {
+            let mut ty = Default::default();
+            let mut size = 0u32;
+            let _ = CM_Get_DevNode_PropertyW(dn, key, &mut ty, None, &mut size, 0);
+            if size == 0 || size > 1024 {
+                return None;
+            }
+            let mut buf = vec![0u8; size as usize];
+            if CM_Get_DevNode_PropertyW(dn, key, &mut ty, Some(buf.as_mut_ptr()), &mut size, 0) != CR_SUCCESS {
+                return None;
+            }
+            buf.truncate(size as usize);
+            Some(buf)
+        }
+    };
+    let utf16 = |b: Vec<u8>| -> Option<String> {
+        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        let s = String::from_utf16_lossy(&u);
+        (!s.trim().is_empty()).then_some(s)
+    };
+    // DEVPKEY_Device_FriendlyName, DEVPKEY_NAME, battery.
+    let friendly = DEVPROPKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+    let dev_name = DEVPROPKEY { fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac), pid: 10 };
+    let battery = DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
+
+    let nodes = [bt_device_node_id(instance_id), Some(instance_id.to_string())];
+    let mut name = None;
+    let mut bat = None;
+    for dn in nodes.iter().flatten().filter_map(|id| locate(id)) {
+        name = name
+            .or_else(|| prop(dn, &friendly).and_then(utf16))
+            .or_else(|| prop(dn, &dev_name).and_then(utf16));
+        bat = bat.or_else(|| prop(dn, &battery).and_then(|b| b.first().copied()).filter(|&b| b <= 100));
+    }
+    (name, bat)
+}
+
+#[cfg(not(windows))]
+fn resolve_bt_device(_instance_id: &str) -> (Option<String>, Option<u8>) {
+    (None, None)
 }
 
 pub fn emit_volume_hud(bus: &EventBus, settings: &SettingsState, key_dir: Option<i8>) {
@@ -288,6 +370,11 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
 
             let mut prev_net = query_network_state();
             let mut prev_bt = query_connected_bt_devices();
+            // Instance id -> friendly name, so a disconnect (node gone) can still be named.
+            let mut bt_names: std::collections::HashMap<String, String> = prev_bt
+                .iter()
+                .filter_map(|id| resolve_bt_device(id).0.map(|n| (id.clone(), n)))
+                .collect();
             let mut tick: u64 = 0;
 
             loop {
@@ -320,8 +407,19 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
                 if tick % 2 == 0 {
                     let bt = query_connected_bt_devices();
                     if bt != prev_bt {
+                        let added = bt.iter().find(|id| !prev_bt.contains(id));
+                        let (mut name, mut battery) = (None, None);
+                        if let Some(id) = added {
+                            let (n, b) = resolve_bt_device(id);
+                            if let Some(n) = &n {
+                                bt_names.insert(id.clone(), n.clone());
+                            }
+                            (name, battery) = (n, b);
+                        } else if let Some(id) = prev_bt.iter().find(|id| !bt.contains(id)) {
+                            name = bt_names.get(id).cloned();
+                        }
                         if popup_enabled(&settings, "bluetooth") {
-                            if let Some(p) = bluetooth_popup(prev_bt.len(), bt.len()) {
+                            if let Some(p) = bluetooth_popup(prev_bt.len(), bt.len(), name.as_deref(), battery) {
                                 bus.emit(AppEvent::Popup(p));
                             }
                         }
@@ -589,8 +687,30 @@ mod tests {
         assert_eq!((p.title.as_str(), p.subtitle.as_str()), ("Wi-Fi connected", "HomeNet"));
         let p = wifi_popup("disconnected", "");
         assert_eq!((p.title.as_str(), p.subtitle.as_str(), p.state.as_str()), ("Wi-Fi disconnected", "Not connected", "disconnected"));
-        assert_eq!(bluetooth_popup(0, 1).unwrap().subtitle, "Connected");
-        assert_eq!(bluetooth_popup(2, 1).unwrap().state, "disconnected");
-        assert!(bluetooth_popup(1, 1).is_none());
+        assert_eq!(bluetooth_popup(0, 1, None, None).unwrap().subtitle, "Connected");
+        assert_eq!(bluetooth_popup(2, 1, None, None).unwrap().state, "disconnected");
+        assert!(bluetooth_popup(1, 1, Some("X"), Some(5)).is_none());
+    }
+
+    #[test]
+    fn bluetooth_card_payload() {
+        let p = bluetooth_popup(0, 2, Some(" AirPods Pro "), Some(82)).unwrap();
+        assert_eq!((p.title.as_str(), p.level, p.state.as_str()), ("AirPods Pro", Some(82), "connected"));
+        assert!(is_bluetooth_card(&p));
+        // Missing battery is omitted; out-of-range clamps; blank name falls back.
+        let p = bluetooth_popup(0, 1, Some("  "), None).unwrap();
+        assert_eq!((p.title.as_str(), p.level), ("Bluetooth audio", None));
+        assert_eq!(bluetooth_popup(0, 1, Some("A"), Some(200)).unwrap().level, Some(100));
+        // Disconnect stays a small popup.
+        let p = bluetooth_popup(1, 0, Some("Buds"), Some(50)).unwrap();
+        assert_eq!((p.title.as_str(), p.subtitle.as_str(), p.level), ("Buds · Disconnected", "", None));
+        assert!(!is_bluetooth_card(&p));
+    }
+
+    #[test]
+    fn bt_node_id_from_instance() {
+        let id = r"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_LOCALMFG&006F\7&2A3F4B5&0&aabbccddeeff_C00000000";
+        assert_eq!(bt_device_node_id(id).as_deref(), Some(r"BTHENUM\DEV_AABBCCDDEEFF"));
+        assert!(bt_device_node_id(r"BTHENUM\garbage").is_none());
     }
 }

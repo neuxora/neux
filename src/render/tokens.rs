@@ -118,6 +118,13 @@ pub const PILL_POPUP: PillGeometry = PillGeometry {
     corner_radius: 12.0,
 };
 
+/// Taller Bluetooth "device card" popup (glyph + name + Connected + battery ring).
+pub const PILL_POPUP_CARD: PillGeometry = PillGeometry {
+    width: 268.0,
+    height: 68.0,
+    corner_radius: 20.0,
+};
+
 /// Rubber-band overshoot: initial width velocity (px/s) kicked into the HUD bounce spring.
 pub const HUD_BOUNCE_VELOCITY: f32 = 220.0;
 
