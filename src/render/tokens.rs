@@ -54,10 +54,10 @@ impl PillGeometry {
 }
 
 /// Compact island heights (logical px): Notch / Pill capsule.
-pub const NOTCH_COMPACT_H: f32 = 30.0;
-pub const PILL_COMPACT_H: f32 = 32.0;
+pub const NOTCH_COMPACT_H: f32 = 32.0;
+pub const PILL_COMPACT_H: f32 = 34.0;
 
-// ---- Size table (design-spec §2, scaled ~0.8 in D5, compact slides in D8) ----
+// ---- Size table (design-spec §2, scaled ~0.8 in D5, compact slides in D8, natural notch in D10) ----
 pub const PILL_MINIMAL: PillGeometry = PillGeometry {
     width: 112.0,
     height: 22.0,
@@ -66,14 +66,14 @@ pub const PILL_MINIMAL: PillGeometry = PillGeometry {
 
 /// Idle compact (ring + clock + mascot).
 pub const PILL_COMPACT_IDLE: PillGeometry = PillGeometry {
-    width: 168.0,
+    width: 196.0,
     height: NOTCH_COMPACT_H,
     corner_radius: 10.0,
 };
 
-/// Live activity compact (music: art + equalizer only, tight capsule when compact lyrics are off).
+/// Live activity compact (music: art + equalizer only when compact lyrics are off).
 pub const PILL_COMPACT_MEDIA: PillGeometry = PillGeometry {
-    width: 124.0,
+    width: 208.0,
     height: NOTCH_COMPACT_H,
     corner_radius: 10.0,
 };
@@ -86,7 +86,7 @@ pub const PILL_COMPACT_LYRICS: PillGeometry = PillGeometry {
 };
 
 /// Lyric-mode compact width limits and quantization step (logical px).
-pub const LYRIC_W_MIN: f32 = 192.0;
+pub const LYRIC_W_MIN: f32 = 240.0;
 pub const LYRIC_W_MAX: f32 = 480.0;
 pub const LYRIC_W_STEP: f32 = 24.0;
 
@@ -223,7 +223,7 @@ pub const SHAPE_NOTCH: ShapeTokens = ShapeTokens {
 pub const SHAPE_PILL: ShapeTokens = ShapeTokens {
     top_offset: FLOATING_TOP_OFFSET,
     compact_h: PILL_COMPACT_H,
-    compact_radius: 16.0,
+    compact_radius: 17.0,
     expanded_radius: 30.0,
     ear_radius: 0.0,
     shadow_compact: Some(ShadowSpec { dy: 6.0, blur: 20.0, alpha: 0.35 }),
@@ -858,7 +858,7 @@ mod tests {
         assert_eq!(page_height("widgets"), 172.0);
         assert_eq!(page_height("prayer"), 174.0);
         assert_eq!(page_height("unknown"), PILL_EXPANDED.height);
-        assert_eq!(PILL_COMPACT_MEDIA.width, 124.0);
+        assert_eq!(PILL_COMPACT_MEDIA.width, 208.0);
         assert!(PILL_EXPANDED_LYRICS_W <= MAX_ACTIVE_LOGICAL_W);
         assert!(page_height("music") + MUSIC_LYRIC_EXTRA + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
         assert!(ASK_PANEL_H + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
@@ -874,16 +874,16 @@ mod tests {
     #[test]
     fn pill_compact_stays_full_capsule_and_expanded_is_compact_452_wide() {
         let notch_idle = PILL_COMPACT_IDLE.for_style(true);
-        assert_eq!((notch_idle.width, notch_idle.height), (168.0, 30.0));
+        assert_eq!((notch_idle.width, notch_idle.height), (196.0, 32.0));
         let pill_idle = PILL_COMPACT_IDLE.for_style(false);
-        assert_eq!((pill_idle.width, pill_idle.height), (168.0, 32.0));
+        assert_eq!((pill_idle.width, pill_idle.height), (196.0, 34.0));
         assert!((pill_idle.corner_radius - pill_idle.height * 0.5).abs() < 0.01);
         assert_eq!(PILL_EXPANDED.width, 452.0);
     }
 
     #[test]
     fn lyric_mode_width_quantizes_and_clamps() {
-        // Short / zero / negative widths clamp to LYRIC_W_MIN (192).
+        // Short / zero / negative widths clamp to LYRIC_W_MIN (240).
         assert_eq!(lyric_mode_width(0.0, 80.0), LYRIC_W_MIN);
         assert_eq!(lyric_mode_width(-20.0, 0.0), LYRIC_W_MIN);
         assert_eq!(lyric_mode_width(100.0, 80.0), LYRIC_W_MIN);
