@@ -199,6 +199,12 @@ impl PagesRuntime {
             PageAction::WaterDrink => self.water.drink(&s.water, now, hour),
             PageAction::WaterRefill => self.water.refill(),
             PageAction::WaterSnooze => self.water.snooze(now),
+            PageAction::NoteSelect(_)
+            | PageAction::NoteDelete(_)
+            | PageAction::NoteCopy(_)
+            | PageAction::NoteAsk(_)
+            | PageAction::NoteField
+            | PageAction::NoteAdd => {}
         }
         PageEffect::None
     }

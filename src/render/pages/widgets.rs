@@ -12,6 +12,7 @@ use crate::render::ui_expanded::HitRect;
 use crate::services::agenda::AgendaLine;
 use crate::services::prayer_runtime::{fmt_countdown, NextPrayer, PRAYER_NAMES};
 use crate::services::store::WidgetsSettings;
+use crate::services::sys_pulse::{format_rate, SystemPulse};
 use crate::services::weather::WeatherResult;
 use crate::services::widgets::{
     city_label, countdown_label, countdown_target, moon_info, widget_label, zone_time,
@@ -32,6 +33,8 @@ pub struct WidgetCtx<'a> {
     pub water_ml: (u32, u32),
     /// Today's focus (minutes, completed sessions) from the Pomodoro store.
     pub focus: (u64, u32),
+    /// Live CPU / RAM / network telemetry.
+    pub sys_pulse: &'a SystemPulse,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +49,7 @@ pub struct WidgetContent {
 
 pub struct WidgetsView {
     pub slots: [WidgetContent; 2],
+    pub sys_pulse: SystemPulse,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -59,6 +63,7 @@ pub fn build_view(ctx: &WidgetCtx<'_>) -> WidgetsView {
             widget_content(&ctx.settings.left, ctx),
             widget_content(&ctx.settings.right, ctx),
         ],
+        sys_pulse: ctx.sys_pulse.clone(),
     }
 }
 
@@ -158,6 +163,21 @@ pub fn widget_content(id: &str, c: &WidgetCtx<'_>) -> WidgetContent {
             };
             plain(big, format!("{}\n{}", countdown_label(ev), target.format("%d %b %Y")))
         }
+        "system_pulse" => {
+            let p = c.sys_pulse;
+            WidgetContent {
+                title: "System Pulse",
+                big: format!("CPU {:.0}%", p.cpu_pct),
+                sub: format!(
+                    "RAM {:.0}%\n\u{2193} {} \u{00B7} \u{2191} {}",
+                    p.ram_pct,
+                    format_rate(p.net_down_kbps),
+                    format_rate(p.net_up_kbps)
+                ),
+                glow: None,
+                icon: widget_icon(id),
+            }
+        }
         "weather" => match c.weather {
             Some(w) => {
                 let hour = chrono::Timelike::hour(&c.now);
@@ -186,6 +206,7 @@ pub fn widget_icon(id: &str) -> Icon {
         "battery" => Icon::Battery(10),
         "moon" => Icon::Night,
         "countdown" => Icon::Clock,
+        "system_pulse" => Icon::Sparkle,
         _ => Icon::Cloud,
     }
 }
@@ -334,6 +355,86 @@ fn draw_next_prayer_card(
 }
 
 #[cfg(windows)]
+fn draw_system_pulse_card(
+    comp: &crate::render::compositor::NativeCompositor,
+    r: HitRect,
+    p: &SystemPulse,
+    alpha: f32,
+) {
+    use crate::render::compositor::{rect, Align};
+    use crate::render::pages::common::progress_bar;
+    use crate::render::tokens::{colors, TextStyle};
+
+    let il = r.left + 12.0;
+    let ir = r.right - 12.0;
+
+    comp.text(
+        "SYSTEM PULSE",
+        TextStyle::Caption,
+        rect(il, r.top + 8.0, ir, r.top + 20.0),
+        colors::TEXT_TERTIARY.fade(alpha),
+        Align::Leading,
+    );
+
+    // CPU row + bar
+    let cpu_y = r.top + 24.0;
+    let cpu_col = if p.cpu_pct >= 80.0 { colors::ORANGE } else { colors::CYAN };
+    comp.text(
+        "CPU",
+        TextStyle::Caption,
+        rect(il, cpu_y, il + 44.0, cpu_y + 14.0),
+        colors::TEXT_SECONDARY.fade(alpha),
+        Align::Leading,
+    );
+    comp.text_tnum(
+        &format!("{:.0}%", p.cpu_pct.clamp(0.0, 100.0)),
+        TextStyle::Compact,
+        rect(il + 44.0, cpu_y, ir, cpu_y + 14.0),
+        colors::TEXT_PRIMARY.fade(alpha),
+        Align::Trailing,
+    );
+    progress_bar(comp, il, ir, cpu_y + 16.0, (p.cpu_pct / 100.0).clamp(0.0, 1.0), cpu_col, alpha);
+
+    // RAM row + bar
+    let ram_y = r.top + 48.0;
+    let ram_col = if p.ram_pct >= 85.0 { colors::ORANGE } else { colors::PURPLE };
+    comp.text(
+        "RAM",
+        TextStyle::Caption,
+        rect(il, ram_y, il + 40.0, ram_y + 14.0),
+        colors::TEXT_SECONDARY.fade(alpha),
+        Align::Leading,
+    );
+    let ram_lbl = if p.ram_total_gb > 0.1 {
+        format!("{:.0}%  {:.1}/{:.0} GB", p.ram_pct.clamp(0.0, 100.0), p.ram_used_gb, p.ram_total_gb)
+    } else {
+        format!("{:.0}%", p.ram_pct.clamp(0.0, 100.0))
+    };
+    comp.text_tnum(
+        &ram_lbl,
+        TextStyle::Caption,
+        rect(il + 40.0, ram_y, ir, ram_y + 14.0),
+        colors::TEXT_PRIMARY.fade(alpha),
+        Align::Trailing,
+    );
+    progress_bar(comp, il, ir, ram_y + 16.0, (p.ram_pct / 100.0).clamp(0.0, 1.0), ram_col, alpha);
+
+    // Network throughput footer
+    let net_lbl = format!(
+        "\u{2193} {} \u{00B7} \u{2191} {}",
+        format_rate(p.net_down_kbps),
+        format_rate(p.net_up_kbps)
+    );
+    comp.text_tnum(
+        &net_lbl,
+        TextStyle::Caption,
+        rect(il, r.bottom - 20.0, ir, r.bottom - 6.0),
+        colors::TEXT_SECONDARY.fade(alpha),
+        Align::Leading,
+    );
+}
+
+#[cfg(windows)]
 pub fn draw(
     comp: &crate::render::compositor::NativeCompositor,
     pill: &crate::render::compositor::PillRect,
@@ -381,6 +482,8 @@ pub fn draw(
             draw_this_week_card(comp, r, content, alpha);
         } else if content.title == "Next Prayer" {
             draw_next_prayer_card(comp, r, content, alpha);
+        } else if content.title == "System Pulse" {
+            draw_system_pulse_card(comp, r, &view.sys_pulse, alpha);
         } else {
             let inner_l = r.left + 12.0;
             let inner_r = r.right - 12.0;
@@ -444,6 +547,7 @@ mod tests {
         week: &'a [AgendaLine],
         bat: &'a BatteryStatus,
         weather: Option<&'a WeatherResult>,
+        pulse: &'a SystemPulse,
     ) -> WidgetCtx<'a> {
         let now_utc = Utc.with_ymd_and_hms(2026, 12, 15, 9, 0, 0).unwrap();
         let now = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap().and_hms_opt(16, 0, 0).unwrap();
@@ -458,6 +562,7 @@ mod tests {
             weather,
             water_ml: (750, 2000),
             focus: (50, 2),
+            sys_pulse: pulse,
         }
     }
 
@@ -465,7 +570,8 @@ mod tests {
     fn widget_contents() {
         let s = WidgetsSettings::default();
         let bat = BatteryStatus { percent: 87, charging: true, has_battery: true, ..BatteryStatus::default() };
-        let c = ctx(&s, &[], &bat, None);
+        let pulse = SystemPulse { cpu_pct: 42.0, ram_pct: 61.0, ram_used_gb: 9.8, ram_total_gb: 16.0, net_down_kbps: 320.0, net_up_kbps: 45.0 };
+        let c = ctx(&s, &[], &bat, None, &pulse);
         let p = widget_content("next_prayer", &c);
         assert_eq!((p.big.as_str(), p.sub.as_str()), ("Ashar 17:15", "in 1h 15m"));
         assert_eq!(widget_content("battery", &c).big, "87%");
@@ -473,9 +579,10 @@ mod tests {
         assert!(widget_content("world_clock", &c).big.starts_with("New York  04:00"));
         assert!(widget_content("moon", &c).sub.contains("lit"));
         assert!(widget_content("weather", &c).glow.is_none());
+        assert_eq!(widget_content("system_pulse", &c).big, "CPU 42%");
         let line = AgendaLine { day: "Today".into(), time: "09:00".into(), title: "Standup".into() };
         let week = [line];
-        let c = ctx(&s, &week, &bat, None);
+        let c = ctx(&s, &week, &bat, None, &pulse);
         assert_eq!(widget_content("this_week", &c).big, "1 upcoming");
     }
 
@@ -488,7 +595,8 @@ mod tests {
         assert_eq!(sky_icon("storm", 12), Icon::Storm);
         let s = WidgetsSettings::default();
         let bat = BatteryStatus { percent: 40, charging: true, has_battery: true, ..BatteryStatus::default() };
-        let c = ctx(&s, &[], &bat, None);
+        let pulse = SystemPulse::default();
+        let c = ctx(&s, &[], &bat, None, &pulse);
         assert_eq!(widget_content("battery", &c).icon, Icon::battery(40, true));
     }
 

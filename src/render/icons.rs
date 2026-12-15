@@ -80,6 +80,8 @@ pub enum Icon {
     Grid,
     /// Lyrics quote-bubble toggle.
     Lyrics,
+    /// Quick Notes page (Edit/Note glyph).
+    Notes,
 }
 
 impl Icon {
@@ -94,7 +96,7 @@ impl Icon {
     }
 
     /// One of every variant (batteries at a few levels) - used by tests and icon galleries.
-    pub const SAMPLES: [Icon; 58] = [
+    pub const SAMPLES: [Icon; 59] = [
         Icon::Play, Icon::Pause, Icon::Previous, Icon::Next, Icon::Volume, Icon::VolumeMute,
         Icon::Brightness, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth, Icon::Battery(0),
         Icon::Battery(5), Icon::Battery(10), Icon::BatteryCharging(0), Icon::BatteryCharging(4),
@@ -105,7 +107,7 @@ impl Icon {
         Icon::Rain, Icon::Snow, Icon::Storm, Icon::Fog, Icon::Night, Icon::Bell, Icon::Sparkle,
         Icon::Search, Icon::Settings, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown,
         Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Scan, Icon::Copy, Icon::External,
-        Icon::Battery(7), Icon::Grid, Icon::Lyrics,
+        Icon::Battery(7), Icon::Grid, Icon::Lyrics, Icon::Notes,
     ];
 
     /// `(Segoe Fluent Icons, Segoe MDL2 Assets)` code points. Both fonts are private-use glyphs;
@@ -170,6 +172,7 @@ impl Icon {
             Icon::External => (0xE8A7, 0xE8A7),
             Icon::Grid => (0xE80A, 0xE80A),
             Icon::Lyrics => (0xE90A, 0xE90A),
+            Icon::Notes => (0xE70B, 0xE70B),
         }
     }
 

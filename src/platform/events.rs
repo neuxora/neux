@@ -109,6 +109,8 @@ pub enum AppEvent {
     DataRefreshed,
     /// Ask Xarr background job finished (`id` matches the request the UI issued).
     AskReply { id: u64, result: Result<String, String> },
+    /// Live system telemetry snapshot (CPU / RAM / Network).
+    SysPulseUpdated(crate::services::sys_pulse::SystemPulse),
     RequestExit,
 }
 
