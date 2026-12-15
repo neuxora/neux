@@ -14,6 +14,7 @@ pub mod notes;
 pub mod smart_clip;
 pub mod prayer_calc;
 pub mod prayer_runtime;
+pub mod qr_share;
 pub mod store;
 pub mod sys_pulse;
 pub mod todo;
