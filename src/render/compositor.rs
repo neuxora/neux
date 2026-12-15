@@ -292,14 +292,15 @@ mod win_impl {
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1Shadow, D2D1CreateFactory,
         ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
-        ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
-        ID2D1StrokeStyle, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
-        D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
-        D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
-        D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-        D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_UNKNOWN,
-        D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_STROKE_STYLE_PROPERTIES1,
+        ID2D1GradientStopCollection, ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget,
+        ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
+        D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+        D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE,
+        D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+        D2D1_PROPERTY_TYPE_UNKNOWN, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+        D2D1_STROKE_STYLE_PROPERTIES1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -325,8 +326,9 @@ mod win_impl {
         DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
     };
     use windows::Win32::Graphics::Dxgi::{
-        IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_SCALING_STRETCH,
-        DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+        DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        DXGI_USAGE_RENDER_TARGET_OUTPUT,
     };
     use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
     use windows::Win32::Graphics::Imaging::D2D::IWICImagingFactory2;
@@ -757,8 +759,10 @@ mod win_impl {
         wic_factory: Option<IWICImagingFactory2>,
         cached_art_hash: Option<String>,
         cached_art_bitmap: Option<ID2D1Bitmap>,
-        /// Shelf shell-icon GPU bitmaps keyed by `ShelfItem::icon_hash`.
+        /// Shelf shell-icon GPU bitmaps keyed by `ShelfItem::icon_hash` (capped at 32).
         pub icon_bitmaps: std::collections::HashMap<String, ID2D1Bitmap>,
+        /// Notification app-logo GPU bitmaps keyed by `app_name` (capped at 32).
+        notif_bitmaps: RefCell<std::collections::HashMap<String, Option<ID2D1Bitmap>>>,
         last_rgn: Option<(i32, i32, i32, i32)>,
         /// Shared scratch brush for `text` (color set per call).
         text_brush: ID2D1SolidColorBrush,
@@ -773,11 +777,24 @@ mod win_impl {
         blur_used: Cell<bool>,
         blur_fx: RefCell<Option<ID2D1Effect>>,
         shadow_cache: RefCell<Option<ShadowCache>>,
+        /// Cached squircle `ID2D1PathGeometry` for the current pill dimensions.
+        shell_geom_cache: RefCell<Option<([f32; 6], ID2D1PathGeometry)>>,
+        /// Pre-built Liquid Glass gradient stop collections per `GlassStyle`.
+        glass_stops_cache: RefCell<Option<GlassStopsCache>>,
     }
 
     struct ShadowCache {
         key: [f32; 8],
         effect: ID2D1Effect,
+    }
+
+    struct GlassStopsCache {
+        style: GlassStyle,
+        gloss: ID2D1GradientStopCollection,
+        bevel: ID2D1GradientStopCollection,
+        rim: ID2D1GradientStopCollection,
+        sheen_inner: ID2D1GradientStopCollection,
+        sheen_rim: ID2D1GradientStopCollection,
     }
 
     /// Visual transform applied to a group of draw calls by [`NativeCompositor::with_layer`].
@@ -975,6 +992,7 @@ mod win_impl {
                     cached_art_hash: None,
                     cached_art_bitmap: None,
                     icon_bitmaps: std::collections::HashMap::new(),
+                    notif_bitmaps: RefCell::new(std::collections::HashMap::new()),
                     last_rgn: None,
                     text_brush,
                     round_stroke: round_stroke.cast::<ID2D1StrokeStyle>().map_err(|e| format!("cast stroke: {e}"))?,
@@ -984,6 +1002,8 @@ mod win_impl {
                     blur_used: Cell::new(false),
                     blur_fx: RefCell::new(None),
                     shadow_cache: RefCell::new(None),
+                    shell_geom_cache: RefCell::new(None),
+                    glass_stops_cache: RefCell::new(None),
                 })
             }
         }
@@ -1059,10 +1079,88 @@ mod win_impl {
             Some(bmp)
         }
 
+        /// Release temporary DXGI/D3D11 scratch memory when the overlay settles to idle.
+        pub fn trim_gpu(&self) {
+            if let Ok(dxgi3) = self._d3d_device.cast::<IDXGIDevice3>() {
+                unsafe {
+                    dxgi3.Trim();
+                }
+            }
+        }
+
+        /// Decode & cache a Windows notification app logo (`AppInfo.DisplayInfo.GetLogo`) into a GPU bitmap.
+        pub fn resolve_notif_icon(&self, app_name: &str) -> Option<ID2D1Bitmap> {
+            if app_name.is_empty() {
+                return None;
+            }
+            if let Some(entry) = self.notif_bitmaps.borrow().get(app_name) {
+                return entry.clone();
+            }
+            let bytes = crate::platform::notifications::get_app_logo_bytes(app_name);
+            let bmp = match (bytes.as_deref(), self.wic_factory.as_ref()) {
+                (Some(raw), Some(wic)) => unsafe { decode_wic_to_d2d(wic, &self.d2d_ctx, raw) }.ok(),
+                _ => None,
+            };
+            let mut map = self.notif_bitmaps.borrow_mut();
+            if map.len() >= 32 {
+                map.clear();
+            }
+            map.insert(app_name.to_string(), bmp.clone());
+            bmp
+        }
+
+        /// Draw a GPU bitmap clipped cleanly inside a continuous-corner rounded squircle.
+        pub fn draw_bitmap_rounded(
+            &self,
+            bmp: &ID2D1Bitmap,
+            r: (f32, f32, f32, f32),
+            radius: f32,
+            opacity: f32,
+        ) {
+            if opacity <= 0.004 || r.2 <= r.0 || r.3 <= r.1 {
+                return;
+            }
+            let Ok(mask) = self.path_geometry(&squircle_path(r, [radius; 4], 0.0)) else {
+                return;
+            };
+            let dst = D2D_RECT_F {
+                left: r.0,
+                top: r.1,
+                right: r.2,
+                bottom: r.3,
+            };
+            unsafe {
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: dst,
+                    geometricMask: std::mem::ManuallyDrop::new(Some(mask.into())),
+                    maskAntialiasMode:
+                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                self.d2d_ctx.PushLayer(&params, None);
+                self.d2d_ctx.DrawBitmap(
+                    bmp,
+                    Some(&dst),
+                    opacity.clamp(0.0, 1.0),
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    None,
+                    None,
+                );
+                self.d2d_ctx.PopLayer();
+                let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
+            }
+        }
+
         /// Upload the cached shell-icon BMP (`icon/<hash>`) as a D2D bitmap, once per hash.
         pub fn resolve_icon(&mut self, hash: &str, cache: &crate::platform::media::ArtCache) {
             if self.icon_bitmaps.contains_key(hash) {
                 return;
+            }
+            if self.icon_bitmaps.len() >= 32 {
+                self.icon_bitmaps.clear();
             }
             let Some(asset) = cache.get(&format!("icon/{hash}")) else {
                 return;
@@ -1180,6 +1278,94 @@ mod win_impl {
             }
         }
 
+        fn cached_shell_geometry(&self, pill: &PillRect) -> Result<ID2D1PathGeometry, String> {
+            let key = [
+                pill.left,
+                pill.top,
+                pill.width,
+                pill.height,
+                pill.corner_radius,
+                if pill.classic_attached { 1.0 } else { 0.0 },
+            ];
+            if let Some((k, ref g)) = *self.shell_geom_cache.borrow() {
+                if k == key {
+                    return Ok(g.clone());
+                }
+            }
+            let geom = self.path_geometry(&pill.outline())?;
+            *self.shell_geom_cache.borrow_mut() = Some((key, geom.clone()));
+            Ok(geom)
+        }
+
+        fn ensure_glass_stops(&self, style: GlassStyle) -> bool {
+            if self
+                .glass_stops_cache
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| c.style == style)
+            {
+                return true;
+            }
+            let gloss_a = style.gloss_top_alpha();
+            let gloss_stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(gloss_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.45, color: colors::GLASS_SPECULAR.with_alpha(gloss_a * liquid_glass::GLOSS_MID_ALPHA_FACTOR).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d() },
+            ];
+            let (bevel_top, bevel_bot) = match style {
+                GlassStyle::Regular => (liquid_glass::BEVEL_TOP_ALPHA_REGULAR, liquid_glass::BEVEL_BOT_ALPHA_REGULAR),
+                GlassStyle::Clear => (liquid_glass::BEVEL_TOP_ALPHA_CLEAR, liquid_glass::BEVEL_BOT_ALPHA_CLEAR),
+            };
+            let bevel_stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(bevel_top).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.45, color: colors::GLASS_SPECULAR.with_alpha(bevel_top * 0.18).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bevel_bot).to_d2d() },
+            ];
+            let (top_a, mid_a, bot_a) = style.rim_alphas();
+            let rim_stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(top_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.48, color: colors::GLASS_SPECULAR.with_alpha(mid_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bot_a).to_d2d() },
+            ];
+            let peak_a = style.sheen_alpha();
+            let sheen_inner_stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(peak_a * liquid_glass::SHEEN_INNER_ALPHA_FACTOR).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d() },
+            ];
+            let sheen_rim_stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(peak_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.45, color: colors::GLASS_SPECULAR.with_alpha(peak_a * liquid_glass::SHEEN_MID_ALPHA_FACTOR).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d() },
+            ];
+            let mk = |stops: &[D2D1_GRADIENT_STOP]| unsafe {
+                ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )
+                .ok()
+            };
+            let (Some(gloss), Some(bevel), Some(rim), Some(sheen_inner), Some(sheen_rim)) = (
+                mk(&gloss_stops),
+                mk(&bevel_stops),
+                mk(&rim_stops),
+                mk(&sheen_inner_stops),
+                mk(&sheen_rim_stops),
+            ) else {
+                return false;
+            };
+            *self.glass_stops_cache.borrow_mut() = Some(GlassStopsCache {
+                style,
+                gloss,
+                bevel,
+                rim,
+                sheen_inner,
+                sheen_rim,
+            });
+            true
+        }
+
         /// Draw the island shell: continuous corners (Notch or Pill).
         /// When `glass_active` is true, renders iOS 26 Liquid Glass over the WinRT HostBackdropBrush:
         /// Regular/Clear dark tint fill + top inner glass gloss gradient + dual specular rim stroke
@@ -1195,7 +1381,7 @@ mod win_impl {
             hover_logical: Option<(f32, f32)>,
             reduced_motion: bool,
         ) {
-            let Ok(geom) = self.path_geometry(&pill.outline()) else {
+            let Ok(geom) = self.cached_shell_geometry(pill) else {
                 return;
             };
             if let Some(sh) = pill.shadow {
@@ -1206,9 +1392,13 @@ mod win_impl {
                 self.text_brush.SetColor(&fill.to_d2d());
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
             }
-            if !glass_active {
+            if !glass_active || !self.ensure_glass_stops(glass_style) {
                 return;
             }
+            let stops_guard = self.glass_stops_cache.borrow();
+            let Some(stops) = stops_guard.as_ref() else {
+                return;
+            };
 
             // 0. Luminous frosted-glass milk tint (gives physical glass thickness over dark desktops).
             let frost_a = match glass_style {
@@ -1223,23 +1413,6 @@ mod win_impl {
 
             let cx = pill.left + pill.width * 0.5;
             // 1. Top inner curved glass gloss gradient (clipped cleanly to the squircle outline).
-            let gloss_a = glass_style.gloss_top_alpha();
-            let gloss_stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: colors::GLASS_SPECULAR.with_alpha(gloss_a).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.45,
-                    color: colors::GLASS_SPECULAR
-                        .with_alpha(gloss_a * liquid_glass::GLOSS_MID_ALPHA_FACTOR)
-                        .to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d(),
-                },
-            ];
             let gloss_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F { x: cx, y: pill.top },
                 endPoint: D2D_POINT_2F {
@@ -1248,118 +1421,54 @@ mod win_impl {
                 },
             };
             unsafe {
-                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                    &self.d2d_ctx,
-                    &gloss_stops,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                ) {
-                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&gloss_props, None, &coll) {
-                        self.d2d_ctx.FillGeometry(&geom, &brush, None);
-                    }
+                if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&gloss_props, None, &stops.gloss) {
+                    self.d2d_ctx.FillGeometry(&geom, &brush, None);
                 }
             }
 
             // 2. Curved inner lens refraction bevel (thick luminous band clipped strictly inside the squircle).
-            let (bevel_top, bevel_bot) = match glass_style {
-                GlassStyle::Regular => (
-                    liquid_glass::BEVEL_TOP_ALPHA_REGULAR,
-                    liquid_glass::BEVEL_BOT_ALPHA_REGULAR,
-                ),
-                GlassStyle::Clear => (
-                    liquid_glass::BEVEL_TOP_ALPHA_CLEAR,
-                    liquid_glass::BEVEL_BOT_ALPHA_CLEAR,
-                ),
-            };
-            let bevel_stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: colors::GLASS_SPECULAR.with_alpha(bevel_top).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.45,
-                    color: colors::GLASS_SPECULAR.with_alpha(bevel_top * 0.18).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bevel_bot).to_d2d(),
-                },
-            ];
-            let bevel_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            let diag_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F { x: pill.left, y: pill.top },
                 endPoint: D2D_POINT_2F { x: pill.right(), y: pill.bottom() },
             };
             unsafe {
-                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                    &self.d2d_ctx,
-                    &bevel_stops,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                ) {
-                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&bevel_props, None, &coll) {
-                        let params = D2D1_LAYER_PARAMETERS1 {
-                            contentBounds: D2D_RECT_F {
-                                left: pill.left - 2.0,
-                                top: pill.top - 2.0,
-                                right: pill.right() + 2.0,
-                                bottom: pill.bottom() + 2.0,
-                            },
-                            geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
-                            maskAntialiasMode:
-                                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                            maskTransform: Matrix3x2::identity(),
-                            opacity: 1.0,
-                            opacityBrush: std::mem::ManuallyDrop::new(None),
-                            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                        };
-                        self.d2d_ctx.PushLayer(&params, None);
-                        self.d2d_ctx.DrawGeometry(
-                            &geom,
-                            &brush,
-                            liquid_glass::BEVEL_STROKE_W,
-                            &self.round_stroke,
-                        );
-                        self.d2d_ctx.PopLayer();
-                        let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
-                    }
+                if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&diag_props, None, &stops.bevel) {
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: D2D_RECT_F {
+                            left: pill.left - 2.0,
+                            top: pill.top - 2.0,
+                            right: pill.right() + 2.0,
+                            bottom: pill.bottom() + 2.0,
+                        },
+                        geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                        maskAntialiasMode:
+                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: 1.0,
+                        opacityBrush: std::mem::ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    self.d2d_ctx.PushLayer(&params, None);
+                    self.d2d_ctx.DrawGeometry(
+                        &geom,
+                        &brush,
+                        liquid_glass::BEVEL_STROKE_W,
+                        &self.round_stroke,
+                    );
+                    self.d2d_ctx.PopLayer();
+                    let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
                 }
             }
 
             // 3. Diagonal 135-deg outer specular rim: crisp top-left light catch -> soft mid -> cool-ice bottom-right bounce.
-            let (top_a, mid_a, bot_a) = glass_style.rim_alphas();
-            let rim_stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: colors::GLASS_SPECULAR.with_alpha(top_a).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.48,
-                    color: colors::GLASS_SPECULAR.with_alpha(mid_a).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bot_a).to_d2d(),
-                },
-            ];
-            let rim_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: D2D_POINT_2F { x: pill.left, y: pill.top },
-                endPoint: D2D_POINT_2F { x: pill.right(), y: pill.bottom() },
-            };
             unsafe {
-                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                    &self.d2d_ctx,
-                    &rim_stops,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                ) {
-                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&rim_props, None, &coll) {
-                        self.d2d_ctx.DrawGeometry(
-                            &geom,
-                            &brush,
-                            liquid_glass::RIM_STROKE_W,
-                            &self.round_stroke,
-                        );
-                    }
+                if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&diag_props, None, &stops.rim) {
+                    self.d2d_ctx.DrawGeometry(
+                        &geom,
+                        &brush,
+                        liquid_glass::RIM_STROKE_W,
+                        &self.round_stroke,
+                    );
                 }
             }
 
@@ -1372,35 +1481,6 @@ mod win_impl {
                         && hy >= pill.top - r
                         && hy <= pill.bottom() + r
                     {
-                        let peak_a = glass_style.sheen_alpha();
-                        let sheen_stops = [
-                            D2D1_GRADIENT_STOP {
-                                position: 0.0,
-                                color: colors::GLASS_SPECULAR.with_alpha(peak_a).to_d2d(),
-                            },
-                            D2D1_GRADIENT_STOP {
-                                position: 0.45,
-                                color: colors::GLASS_SPECULAR
-                                    .with_alpha(peak_a * liquid_glass::SHEEN_MID_ALPHA_FACTOR)
-                                    .to_d2d(),
-                            },
-                            D2D1_GRADIENT_STOP {
-                                position: 1.0,
-                                color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d(),
-                            },
-                        ];
-                        let inner_stops = [
-                            D2D1_GRADIENT_STOP {
-                                position: 0.0,
-                                color: colors::GLASS_SPECULAR
-                                    .with_alpha(peak_a * liquid_glass::SHEEN_INNER_ALPHA_FACTOR)
-                                    .to_d2d(),
-                            },
-                            D2D1_GRADIENT_STOP {
-                                position: 1.0,
-                                color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d(),
-                            },
-                        ];
                         let sheen_props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
                             center: D2D_POINT_2F { x: hx, y: hy },
                             gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
@@ -1408,34 +1488,20 @@ mod win_impl {
                             radiusY: r,
                         };
                         unsafe {
-                            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                                &self.d2d_ctx,
-                                &inner_stops,
-                                D2D1_GAMMA_2_2,
-                                D2D1_EXTEND_MODE_CLAMP,
-                            ) {
-                                if let Ok(brush) =
-                                    self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &coll)
-                                {
-                                    self.d2d_ctx.FillGeometry(&geom, &brush, None);
-                                }
+                            if let Ok(brush) =
+                                self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &stops.sheen_inner)
+                            {
+                                self.d2d_ctx.FillGeometry(&geom, &brush, None);
                             }
-                            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                                &self.d2d_ctx,
-                                &sheen_stops,
-                                D2D1_GAMMA_2_2,
-                                D2D1_EXTEND_MODE_CLAMP,
-                            ) {
-                                if let Ok(brush) =
-                                    self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &coll)
-                                {
-                                    self.d2d_ctx.DrawGeometry(
-                                        &geom,
-                                        &brush,
-                                        liquid_glass::SHEEN_STROKE_W,
-                                        &self.round_stroke,
-                                    );
-                                }
+                            if let Ok(brush) =
+                                self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &stops.sheen_rim)
+                            {
+                                self.d2d_ctx.DrawGeometry(
+                                    &geom,
+                                    &brush,
+                                    liquid_glass::SHEEN_STROKE_W,
+                                    &self.round_stroke,
+                                );
                             }
                         }
                     }

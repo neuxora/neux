@@ -248,14 +248,19 @@ pub fn draw(
             list_row_bg(comp, r, ui.hover_t(&format!("today.row{i}"), r), i + 1 < shown, alpha);
             let cy = (r.top + r.bottom) * 0.5;
             let tile = (r.left + 6.0, cy - 9.0, r.left + 24.0, cy + 9.0);
-            comp.fill_squircle(tile, 6.0, app_accent(&n.app_name).fade(0.9 * alpha));
-            comp.text(
-                &app_initial(&n.app_name),
-                TextStyle::Caption,
-                rect(tile.0, tile.1, tile.2, tile.3),
-                colors::ISLAND_BG.fade(alpha),
-                Align::Center,
-            );
+            if let Some(bmp) = comp.resolve_notif_icon(&n.app_name) {
+                comp.draw_bitmap_rounded(&bmp, tile, 5.0, alpha);
+            } else {
+                comp.fill_squircle(tile, 6.0, app_accent(&n.app_name).fade(0.9 * alpha));
+                crate::render::icons::draw(
+                    comp,
+                    crate::render::icons::Icon::Bell,
+                    ((tile.0 + tile.2) * 0.5, cy),
+                    11.0,
+                    colors::TEXT_PRIMARY,
+                    alpha,
+                );
+            }
             let (a, b) = notif_lines(n);
             let tx = r.left + 32.0;
             comp.text(

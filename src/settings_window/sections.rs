@@ -580,8 +580,8 @@ pub fn card_inner_right() -> f32 {
     inner_right() - CARD_PAD_X
 }
 /// Top translation offset for right-pane scrolled content so row 0's group header rests cleanly
-/// below the sticky 60 px header at scroll = 0 while scrolled cards pass underneath the header.
-pub const CONTENT_TOP_OFFSET: f32 = 22.0;
+/// below the sticky 60 px header at scroll = 0 with comfortable breathing room.
+pub const CONTENT_TOP_OFFSET: f32 = 30.0;
 
 pub fn view_height() -> f32 {
     L::WIN_H - CONTENT_TOP_OFFSET
@@ -679,6 +679,19 @@ fn seg_width(n: usize) -> f32 {
     (max_w / n.max(1) as f32).min(88.0) * n as f32
 }
 
+/// Compact inline picker pill width: value text width + 20 px chevron space + 24 px horizontal
+/// padding, clamped to `72..=190` logical px.
+pub fn dropdown_pill_width(text_w: f32) -> f32 {
+    (text_w + 20.0 + 24.0).clamp(72.0, 190.0)
+}
+
+/// Compact inline picker pill rectangle right-aligned to the card's inner right edge.
+pub fn dropdown_rect(lay: RowLayout, pill_w: f32) -> Rect {
+    let r = card_inner_right();
+    let w = pill_w.clamp(72.0, 190.0);
+    Rect::new(r - w, lay.y + (lay.h - L::DROP_H) * 0.5, w, L::DROP_H)
+}
+
 /// Main interactive rectangle of a row's control (inset inside card padding).
 pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
     let r = card_inner_right();
@@ -694,10 +707,7 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
             let w = seg_width(n_opts);
             Rect::new(r - w, cy(L::SEG_H), w, L::SEG_H)
         }
-        Ctl::Drop(..) | Ctl::Monitor => {
-            let dw = L::DROP_W - 10.0;
-            Rect::new(r - dw, cy(L::DROP_H), dw, L::DROP_H)
-        }
+        Ctl::Drop(..) | Ctl::Monitor => dropdown_rect(lay, 190.0),
         Ctl::Text(..) => {
             let tw = L::TEXT_W - 20.0;
             Rect::new(r - tw, cy(L::TEXT_H), tw, L::TEXT_H)
@@ -745,8 +755,9 @@ pub enum Hit {
     Button(usize),
 }
 
-/// Hit-test content-space point (`cx`, `cy`). `open` = (row, option count) of the open dropdown,
+/// Hit-test content-space point (`cx`, `cy`). `open` = row index of the open dropdown,
 /// which takes precedence; `view_bottom` is the visible bottom in content space (popup flipping).
+#[cfg(test)]
 pub fn hit_test(
     rows: &[Row],
     lay: &[RowLayout],
@@ -756,8 +767,22 @@ pub fn hit_test(
     cy: f32,
     view_bottom: f32,
 ) -> Option<Hit> {
+    hit_test_with_drop_w(rows, lay, n_opts, &|_| 190.0, open, cx, cy, view_bottom)
+}
+
+/// Hit-test content-space point (`cx`, `cy`) using per-row measured compact dropdown pill widths.
+pub fn hit_test_with_drop_w(
+    rows: &[Row],
+    lay: &[RowLayout],
+    n_opts: &dyn Fn(usize) -> usize,
+    drop_w: &dyn Fn(usize) -> f32,
+    open: Option<usize>,
+    cx: f32,
+    cy: f32,
+    view_bottom: f32,
+) -> Option<Hit> {
     if let Some(i) = open {
-        let btn = control_rect(&rows[i].ctl, n_opts(i), lay[i]);
+        let btn = dropdown_rect(lay[i], drop_w(i));
         let popup = popup_rect(btn, n_opts(i), view_bottom);
         if let Some(o) = popup_option_at(popup, cx, cy) {
             return Some(Hit::DropOpt(i, o));
@@ -768,7 +793,10 @@ pub fn hit_test(
             continue;
         }
         let n = n_opts(i);
-        let rect = control_rect(&r.ctl, n, *l);
+        let rect = match r.ctl {
+            Ctl::Drop(..) | Ctl::Monitor => dropdown_rect(*l, drop_w(i)),
+            _ => control_rect(&r.ctl, n, *l),
+        };
         match r.ctl {
             Ctl::Toggle(_) if rect.contains(cx, cy) => return Some(Hit::Toggle(i)),
             Ctl::Slider { .. } => {
@@ -1037,5 +1065,34 @@ mod tests {
         let (lay, _) = layout_rows(&sound_rows);
         let cards = layout_cards(&sound_rows, &lay);
         assert!(cards.len() >= 2);
+    }
+
+    #[test]
+    fn compact_dropdown_pill_and_right_aligned_popup() {
+        assert_eq!(dropdown_pill_width(10.0), 72.0); // min clamp
+        assert_eq!(dropdown_pill_width(30.0), 74.0); // 30 + 20 + 24
+        assert_eq!(dropdown_pill_width(250.0), 190.0); // max clamp
+
+        let rs = rows(Section::General);
+        let (lay, _) = layout_rows(&rs);
+        let pill = dropdown_rect(lay[1], dropdown_pill_width(30.0));
+        assert_eq!(pill.w, 74.0);
+        assert!((pill.right() - card_inner_right()).abs() < 1e-4);
+
+        let pop = popup_rect(pill, SIZE_OPTS.len(), 1000.0);
+        assert_eq!(pop.w, L::DROP_W);
+        assert!((pop.right() - pill.right()).abs() < 1e-4);
+
+        let nd = |i: usize| if i == 1 { SIZE_OPTS.len() } else { 0 };
+        let dw = |_i: usize| 74.0;
+        // Left of compact pill does not hit
+        assert_eq!(hit_test_with_drop_w(&rs, &lay, &nd, &dw, None, pill.x - 10.0, pill.y + 5.0, 600.0), None);
+        // Inside compact pill hits Drop(1)
+        assert_eq!(hit_test_with_drop_w(&rs, &lay, &nd, &dw, None, pill.x + 10.0, pill.y + 5.0, 600.0), Some(Hit::Drop(1)));
+        // Open popup option hits DropOpt(1, 0)
+        assert_eq!(
+            hit_test_with_drop_w(&rs, &lay, &nd, &dw, Some(1), pop.x + 10.0, pop.y + 6.0, 1000.0),
+            Some(Hit::DropOpt(1, 0))
+        );
     }
 }

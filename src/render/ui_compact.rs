@@ -924,7 +924,26 @@ mod win {
             put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
             return;
         }
-        pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), fx.popup_pop, accent, alpha, popup_effect, popup_t);
+        let icon_center = (left + cl::LEADING * 0.5, cy);
+        if p.kind == "notification" {
+            if let Some(bmp) = comp.resolve_notif_icon(&p.state) {
+                let half = 10.0;
+                comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, icon_center), |cc| {
+                    cc.draw_bitmap_rounded(
+                        &bmp,
+                        (icon_center.0 - half, cy - half, icon_center.0 + half, cy + half),
+                        5.5,
+                        alpha,
+                    );
+                });
+            } else {
+                let badge = (icon_center.0 - 10.0, cy - 10.0, icon_center.0 + 10.0, cy + 10.0);
+                comp.fill_squircle(badge, 6.0, accent.with_alpha(0.22).fade(alpha));
+                pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, popup_effect, popup_t);
+            }
+        } else {
+            pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, popup_effect, popup_t);
+        }
         let x = left + cl::LEADING + cl::GAP;
         if p.subtitle.is_empty() {
             put(comp, &p.title, TextStyle::Compact, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);

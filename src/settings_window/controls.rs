@@ -138,7 +138,8 @@ pub fn popup_rect(btn: Rect, n: usize, limit_bottom: f32) -> Rect {
     } else {
         below
     };
-    Rect::new(btn.x, y, btn.w.max(L::DROP_W), h)
+    let w = btn.w.max(L::DROP_W);
+    Rect::new(btn.right() - w, y, w, h)
 }
 
 pub fn popup_option_at(popup: Rect, x: f32, y: f32) -> Option<usize> {
@@ -366,7 +367,7 @@ impl Painter<'_> {
 
     // ---- iOS 26 Liquid Glass capsule controls ----
 
-    /// iOS 26 Toggle Switch: 48x28 px capsule, `#30D158` on / `#39393F` off, 24x24 white thumb
+    /// iOS 26 Toggle Switch: 48x28 px capsule, `#30D158` on / `#39393D` off, 24x24 white thumb
     /// that elongates horizontally into a glossy glass pill during press/transition.
     pub fn toggle(&self, r: Rect, t: f32, hover: bool) {
         let pill = Rect::new(
@@ -376,13 +377,12 @@ impl Painter<'_> {
             L::TOGGLE_H,
         );
         let pill_r = L::TOGGLE_H * 0.5;
-        let track_col = mix(L::TOGGLE_OFF, D4::TOGGLE_ON, t);
+        let off_fill = Rgba::hex(0x39393D, 1.0);
+        let track_col = mix(off_fill, D4::TOGGLE_ON, t);
         self.fill_rr(pill, pill_r, track_col);
         if hover {
-            self.fill_rr(pill, pill_r, Rgba::hex(0xFFFFFF, 0.08));
+            self.fill_rr(pill, pill_r, Rgba::hex(0xFFFFFF, 0.07));
         }
-        let rim_alpha = lerp(0.10, 0.20, t.clamp(0.0, 1.0));
-        self.stroke_rr(pill, pill_r, Rgba::hex(0xFFFFFF, rim_alpha), 1.0);
 
         // White thumb (24x24) that elongates horizontally into a glossy glass pill during motion.
         let thumb_d = 24.0;
@@ -435,7 +435,7 @@ impl Painter<'_> {
     pub fn segmented(&self, area: Rect, labels: &[String], sel: Option<usize>, pos: f32, hover: Option<usize>) {
         let track_r = L::CTL_RADIUS;
         self.fill_rr(area, track_r, Rgba::hex(0x2C2C32, 1.0));
-        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.08), 1.0);
+        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.06), 1.0);
         let segs = seg_rects(area, labels.len());
         let pill_r = (track_r - 2.0).max(4.0);
         for (i, r) in segs.iter().enumerate() {
@@ -455,7 +455,7 @@ impl Painter<'_> {
                 Rgba::hex(0x000000, 0.30),
             );
             self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.19));
-            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.28), 1.0);
+            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.12), 1.0);
         }
         for (i, r) in segs.iter().enumerate() {
             let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
@@ -464,40 +464,40 @@ impl Painter<'_> {
         }
     }
 
-    /// iOS 26 Inline Picker Pill: clean translucent value pill + subtle SF `Icon::ChevronDown`.
+    /// iOS 26 Compact Inline Picker Pill: content-hugging translucent pill + subtle SF `Icon::ChevronDown`.
     pub fn dropdown(&self, r: Rect, text: &str, open: bool, hover: bool, dim: bool) {
         let rad = r.h * 0.5;
         let bg = if open {
-            Rgba::hex(0x0A84FF, 0.20)
+            Rgba::hex(0x0A84FF, 0.22)
         } else if hover {
-            Rgba::hex(0xFFFFFF, 0.11)
-        } else {
-            Rgba::hex(0xFFFFFF, 0.055)
-        };
-        self.fill_rr(r, rad, bg);
-        let border = if open {
-            L::ACCENT.with_alpha(0.65)
-        } else if hover {
-            Rgba::hex(0xFFFFFF, 0.16)
+            Rgba::hex(0xFFFFFF, 0.13)
         } else {
             Rgba::hex(0xFFFFFF, 0.08)
         };
-        self.stroke_rr(r, rad, border, 1.0);
+        self.fill_rr(r, rad, bg);
+        if open {
+            self.stroke_rr(r, rad, L::ACCENT.with_alpha(0.55), 1.0);
+        }
         let col = if dim {
             L::TEXT_FAINT
         } else if open {
             Rgba::hex(0xFFFFFF, 1.0)
         } else {
-            Rgba::hex(0xD1D1D6, 1.0)
+            Rgba::hex(0xE5E5EA, 1.0)
         };
-        self.text(text, Rect::new(r.x + 12.0, r.y, r.w - 34.0, r.h), &self.f.label_right, col);
+        self.text(
+            text,
+            Rect::new(r.x + 10.0, r.y, (r.w - 32.0).max(0.0), r.h),
+            &self.f.label_right,
+            col,
+        );
         let chevron_col = if open { L::ACCENT } else { L::TEXT_DIM };
         crate::render::icons::draw_icon_on_ctx(
             self.ctx,
             self.factory,
             Icon::ChevronDown,
-            (r.right() - 14.0, r.y + r.h * 0.5),
-            11.0,
+            (r.right() - 13.0, r.y + r.h * 0.5),
+            10.5,
             chevron_col,
             1.0,
         );
@@ -542,19 +542,20 @@ impl Painter<'_> {
     }
 
     pub fn text_field(&self, r: Rect, text: &str, placeholder: &str, focused: bool) {
+        let rad = r.h * 0.5;
         let bg = if focused {
-            Rgba::hex(0x323236, 1.0)
-        } else {
-            Rgba::hex(0x2C2C2E, 1.0)
-        };
-        self.fill_rr(r, L::CTL_RADIUS, bg);
-        let border = if focused {
-            L::ACCENT.with_alpha(0.85)
+            Rgba::hex(0xFFFFFF, 0.12)
         } else {
             Rgba::hex(0xFFFFFF, 0.08)
         };
-        self.stroke_rr(r, L::CTL_RADIUS, border, 1.0);
-        let inner = Rect::new(r.x + 10.0, r.y, r.w - 20.0, r.h);
+        self.fill_rr(r, rad, bg);
+        let border = if focused {
+            L::ACCENT.with_alpha(0.75)
+        } else {
+            Rgba::hex(0xFFFFFF, 0.07)
+        };
+        self.stroke_rr(r, rad, border, 1.0);
+        let inner = Rect::new(r.x + 12.0, r.y, (r.w - 24.0).max(0.0), r.h);
         if text.is_empty() && !focused {
             self.text(placeholder, inner, &self.f.label, L::TEXT_FAINT);
         } else if focused {
@@ -572,13 +573,13 @@ impl Painter<'_> {
         let rad = r.h * 0.5;
         let (bg, border, col) = if primary {
             let bg = if hover { Rgba::hex(0x2693FF, 1.0) } else { L::ACCENT };
-            (bg, Rgba::hex(0xFFFFFF, 0.24), Rgba::hex(0xFFFFFF, 1.0))
+            (bg, Rgba::hex(0xFFFFFF, 0.12), Rgba::hex(0xFFFFFF, 1.0))
         } else if danger {
             let bg = if hover { Rgba::hex(0xFF453A, 0.24) } else { Rgba::hex(0xFF453A, 0.15) };
-            (bg, Rgba::hex(0xFF453A, 0.30), L::DANGER)
+            (bg, Rgba::hex(0xFF453A, 0.24), L::DANGER)
         } else {
-            let bg = if hover { Rgba::hex(0xFFFFFF, 0.16) } else { Rgba::hex(0xFFFFFF, 0.10) };
-            (bg, Rgba::hex(0xFFFFFF, 0.14), L::TEXT)
+            let bg = if hover { Rgba::hex(0xFFFFFF, 0.15) } else { Rgba::hex(0xFFFFFF, 0.09) };
+            (bg, Rgba::hex(0xFFFFFF, 0.07), L::TEXT)
         };
         self.fill_rr(r, rad, bg);
         self.stroke_rr(r, rad, border, 1.0);
@@ -587,14 +588,18 @@ impl Painter<'_> {
 
     pub fn page_row(&self, r: Rect, name: &str, visible: bool, on_t: f32, hover: bool, dragging: bool, toggle: Rect) {
         let bg = if dragging {
-            Rgba::hex(0xFFFFFF, 0.12)
+            Rgba::hex(0xFFFFFF, 0.11)
         } else if hover {
-            Rgba::hex(0xFFFFFF, 0.05)
+            Rgba::hex(0xFFFFFF, 0.06)
         } else {
             Rgba::hex(0, 0.0)
         };
         if bg.a > 0.0 {
-            self.fill_rr(Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0), 10.0, bg);
+            let pill = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
+            self.fill_rr(pill, 10.0, bg);
+            if dragging {
+                self.stroke_rr(pill, 10.0, Rgba::hex(0xFFFFFF, 0.07), 1.0);
+            }
         }
         // Grip (six dots)
         for col in 0..2 {

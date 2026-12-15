@@ -217,6 +217,7 @@ mod win_app {
         notif_svc: Arc<NotificationService>,
         /// Raw (unredacted) Windows notifications; privacy is applied at render time.
         notifications: Vec<NotificationItem>,
+        notifs_initialized: bool,
         agenda: Arc<AgendaStore>,
         weather: Arc<WeatherStore>,
         prayer_rt: PrayerRuntime,
@@ -1580,14 +1581,24 @@ mod win_app {
                     let _ = KillTimer(self.hwnd, TIMER_ANIM);
                 }
                 self.anim_timer_active = false;
+                self.compositor.trim_gpu();
             }
         }
 
-        fn refresh_clock(&mut self) {
+        fn refresh_clock(&mut self) -> bool {
             let now = Local::now();
-            self.clock_text = now.format("%H:%M").to_string();
-            self.date_text = now.format("%a %d").to_string();
-            self.header_date = now.format("%a %d %b %Y").to_string();
+            let new_clock = now.format("%H:%M").to_string();
+            let new_date = now.format("%a %d").to_string();
+            let new_header = now.format("%a %d %b %Y").to_string();
+            let changed = new_clock != self.clock_text
+                || new_date != self.date_text
+                || new_header != self.header_date;
+            if changed {
+                self.clock_text = new_clock;
+                self.date_text = new_date;
+                self.header_date = new_header;
+            }
+            changed
         }
 
         fn reposition_and_resize(&mut self) {
@@ -2368,13 +2379,45 @@ mod win_app {
                         }
                     }
                     AppEvent::NotificationsUpdated(items) => {
+                        let new_items: Vec<&NotificationItem> = items
+                            .iter()
+                            .filter(|i| !self.notifications.iter().any(|o| o.id == i.id))
+                            .collect();
                         if self.in_flow_mute() {
-                            let new = items
-                                .iter()
-                                .filter(|i| !self.notifications.iter().any(|o| o.id == i.id))
-                                .count();
-                            self.focus_summary.record_notifications(new as u32);
+                            self.focus_summary.record_notifications(new_items.len() as u32);
+                        } else if self.notifs_initialized
+                            && self.settings.today.notifications
+                            && !self.overlay_state.is_expanded()
+                        {
+                            if let Some(latest) = new_items.first() {
+                                let redacted = crate::platform::notifications::redact(
+                                    latest,
+                                    self.settings.today.notification_preview,
+                                );
+                                let subtitle = if redacted.body.is_empty() {
+                                    if redacted.title == redacted.app_name {
+                                        "New notification".to_string()
+                                    } else {
+                                        redacted.title
+                                    }
+                                } else {
+                                    redacted.body
+                                };
+                                self.active_popup = Some(PopupEventPayload {
+                                    kind: "notification".to_string(),
+                                    title: redacted.app_name,
+                                    subtitle,
+                                    level: None,
+                                    state: latest.app_name.clone(),
+                                });
+                                self.active_hud = None;
+                                unsafe {
+                                    let _ = SetTimer(self.hwnd, TIMER_POPUP_DISMISS, 3200, None);
+                                }
+                                self.sync_target_springs();
+                            }
                         }
+                        self.notifs_initialized = true;
                         self.notifications = items;
                         need_render = true;
                     }
@@ -2928,6 +2971,7 @@ mod win_app {
                 pending_focus: None,
                 notif_svc: Arc::clone(&notif_svc),
                 notifications: Vec::new(),
+                notifs_initialized: false,
                 agenda: Arc::new(AgendaStore::new()),
                 weather: Arc::new(WeatherStore::new()),
                 prayer_rt: PrayerRuntime::new(&settings.prayer, Local::now().naive_local()),
@@ -3123,22 +3167,51 @@ mod win_app {
                             app.render_frame();
                         }
                         TIMER_CLOCK => {
-                            app.refresh_clock();
-                            if !app.activities.tick_timers(Instant::now()).is_empty() {
+                            let clock_changed = app.refresh_clock();
+                            let had_timer = app
+                                .activities
+                                .primary(app.settings.general.live_activities)
+                                .is_some();
+                            let timer_fired = !app.activities.tick_timers(Instant::now()).is_empty();
+                            if timer_fired {
                                 app.chime();
                             }
-                            if app.activities.prune(Instant::now()) {
+                            let pruned = app.activities.prune(Instant::now());
+                            if pruned {
                                 app.sync_target_springs();
                             }
+                            let peek_before = app.pages.peeks.len();
+                            let quick_before = (
+                                app.ocr_toast.is_some(),
+                                app.clip_pill.is_some(),
+                                app.shot_pill.is_some(),
+                            );
                             app.tick_pages();
                             app.tick_c2();
                             app.tick_quick();
                             app.tick_sys_pulse();
+                            let prev_trans = app.win_transparency;
                             app.win_transparency = windows_transparency_enabled();
                             if app.settings.display.monitor_mode == "follow_cursor" {
                                 app.reposition_and_resize();
                             }
-                            if !app.anim_timer_active {
+                            let quick_after = (
+                                app.ocr_toast.is_some(),
+                                app.clip_pill.is_some(),
+                                app.shot_pill.is_some(),
+                            );
+                            let needs_redraw = clock_changed
+                                || had_timer
+                                || timer_fired
+                                || pruned
+                                || app.pages.peeks.len() != peek_before
+                                || quick_after != quick_before
+                                || app.win_transparency != prev_trans
+                                || app.pages.focus.timer.running
+                                || app.media.playing
+                                || app.overlay_state.is_expanded()
+                                || app.settings.general.compact_sys_pulse;
+                            if !app.anim_timer_active && needs_redraw {
                                 app.render_frame();
                             }
                         }

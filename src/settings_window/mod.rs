@@ -37,8 +37,9 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
@@ -48,8 +49,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, ValidateRect, MONITORINFO,
@@ -112,10 +114,11 @@ const CARD_BG: Rgba = D4::CARD_FILL;
 const CARD_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.08);
 const GROUP_HEADER_COL: Rgba = Rgba::hex(0x98989F, 1.0);
 const SIDEBAR_OPAQUE_BG: Rgba = Rgba::hex(0x18181E, 0.96);
-const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.16);
-const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.28);
-const BADGE_SIZE: f32 = 24.0;
-const SIDEBAR_LIST_TOP: f32 = 148.0;
+const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.14);
+const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.08);
+const BADGE_SIZE: f32 = 22.0;
+const SIDEBAR_ITEM_H: f32 = 32.0;
+const SIDEBAR_LIST_TOP: f32 = 132.0;
 
 /// Post-v1 hook: a GitHub Releases updater plugs in here. v1 performs no network I/O.
 pub fn check_for_updates() -> String {
@@ -138,6 +141,7 @@ struct Gfx {
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
     factory: ID2D1Factory1,
+    dw: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
     _fonts: ResolvedFonts,
     fmts: Fmts,
@@ -269,12 +273,42 @@ impl Gfx {
                 _dcomp_target: dcomp_target,
                 _dcomp_visual: visual,
                 factory: d2d_factory,
+                dw,
                 brush,
                 _fonts: fonts,
                 fmts,
                 w_px: w,
                 h_px: h,
             })
+        }
+    }
+
+    fn measure_text(&self, s: &str, fmt: &IDWriteTextFormat) -> f32 {
+        if s.is_empty() {
+            return 0.0;
+        }
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let Ok(layout) = self.dw.CreateTextLayout(&wide, fmt, 1000.0, 100.0) else {
+                return s.chars().count() as f32 * 7.5;
+            };
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_ok() {
+                metrics.widthIncludingTrailingWhitespace
+            } else {
+                s.chars().count() as f32 * 7.5
+            }
+        }
+    }
+
+    fn trim_on_close(&mut self) {
+        unsafe {
+            self.ctx.SetTarget(None);
+            self.target = None;
+            let _ = self.dcomp.Commit();
+            if let Ok(dxgi3) = self._d3d.cast::<IDXGIDevice3>() {
+                dxgi3.Trim();
+            }
         }
     }
 
@@ -376,20 +410,20 @@ fn floating_sidebar_rect() -> Rect {
     )
 }
 
-/// macOS / iPadOS circular 12 px Close traffic-light button at top-left inside the floating sidebar (center x=26, y=24).
+/// macOS / iPadOS circular 12 px Close traffic-light button at top-left inside the floating sidebar.
 fn close_rect() -> Rect {
-    Rect::new(20.0, 18.0, L::CLOSE_BTN, L::CLOSE_BTN)
+    Rect::new(20.0, 20.0, L::CLOSE_BTN, L::CLOSE_BTN)
 }
 
-/// macOS / iPadOS circular 12 px Minimize traffic-light button next to Close (center x=46, y=24).
+/// macOS / iPadOS circular 12 px Minimize traffic-light button next to Close.
 fn min_rect() -> Rect {
-    Rect::new(40.0, 18.0, L::CLOSE_BTN, L::CLOSE_BTN)
+    Rect::new(40.0, 20.0, L::CLOSE_BTN, L::CLOSE_BTN)
 }
 
 /// Pill-shaped iOS Search Bar inside the floating sidebar directly below the traffic lights.
 fn search_rect() -> Rect {
     let sb = floating_sidebar_rect();
-    Rect::new(sb.x + 10.0, 44.0, sb.w - 20.0, 30.0)
+    Rect::new(sb.x + 10.0, 38.0, sb.w - 20.0, 30.0)
 }
 
 /// Clear `×` hit rect inside the right side of the search capsule.
@@ -401,7 +435,7 @@ fn search_clear_rect() -> Rect {
 /// Apple-ID-style XarrIsland Identity Header Card directly below the search bar.
 fn identity_card_rect() -> Rect {
     let sb = floating_sidebar_rect();
-    Rect::new(sb.x + 10.0, 84.0, sb.w - 20.0, 54.0)
+    Rect::new(sb.x + 10.0, 76.0, sb.w - 20.0, 48.0)
 }
 
 /// Scrollable viewport for sidebar category items below the identity card.
@@ -411,16 +445,16 @@ fn sidebar_list_rect() -> Rect {
 }
 
 fn sidebar_content_h() -> f32 {
-    SECTIONS.len() as f32 * L::SIDEBAR_ITEM_H + 8.0
+    SECTIONS.len() as f32 * SIDEBAR_ITEM_H + 8.0
 }
 
 fn sidebar_item_rect(i: usize, side_scroll: f32) -> Rect {
     let sb = floating_sidebar_rect();
     Rect::new(
         sb.x + 8.0,
-        SIDEBAR_LIST_TOP + i as f32 * L::SIDEBAR_ITEM_H - side_scroll,
+        SIDEBAR_LIST_TOP + i as f32 * SIDEBAR_ITEM_H - side_scroll,
         sb.w - 16.0,
-        L::SIDEBAR_ITEM_H,
+        SIDEBAR_ITEM_H,
     )
 }
 
@@ -448,8 +482,8 @@ impl Win {
     fn ensure_section_visible_in_sidebar(&mut self, s: Section) {
         let Some(idx) = SECTIONS.iter().position(|x| *x == s) else { return };
         let list = sidebar_list_rect();
-        let item_top = idx as f32 * L::SIDEBAR_ITEM_H;
-        let item_bot = item_top + L::SIDEBAR_ITEM_H;
+        let item_top = idx as f32 * SIDEBAR_ITEM_H;
+        let item_bot = item_top + SIDEBAR_ITEM_H;
         if item_top < self.side_scroll {
             self.side_scroll = item_top;
         } else if item_bot > self.side_scroll + list.h {
@@ -711,16 +745,39 @@ impl Win {
 
     // ---- hit testing ----
 
+    fn dropdown_label(&self, i: usize) -> String {
+        let labels = self.option_labels(i);
+        match self.selected_option(i) {
+            Some(k) => labels[k].clone(),
+            None => match self.rows[i].ctl {
+                Ctl::Monitor => "Choose a display".to_string(),
+                Ctl::Drop(path, _) => self
+                    .cur(path)
+                    .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                    .unwrap_or_default(),
+                _ => String::new(),
+            },
+        }
+    }
+
+    fn dropdown_pill_w(&self, i: usize) -> f32 {
+        let label = self.dropdown_label(i);
+        let tw = self.gfx.measure_text(&label, &self.gfx.fmts.label);
+        sections::dropdown_pill_width(tw)
+    }
+
     fn hit_at(&self, lx: f32, ly: f32) -> Option<Hit> {
         if lx < L::SIDEBAR_W || ly < L::HEADER_H {
             return None;
         }
         let cy = ly - sections::CONTENT_TOP_OFFSET + self.scroll;
         let n = |i: usize| self.opts_len(i);
-        sections::hit_test(
+        let dw = |i: usize| self.dropdown_pill_w(i);
+        sections::hit_test_with_drop_w(
             &self.rows,
             &self.lay,
             &n,
+            &dw,
             self.open_dd,
             lx,
             cy,
@@ -1114,9 +1171,9 @@ impl Win {
             radiusY: (radius - half).max(0.0),
         };
         let stops = [
-            D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.20).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 0.35, color: Rgba::hex(0xFFFFFF, 0.09).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xFFFFFF, 0.05).to_d2d() },
+            D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.09).to_d2d() },
+            D2D1_GRADIENT_STOP { position: 0.35, color: Rgba::hex(0xFFFFFF, 0.06).to_d2d() },
+            D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xFFFFFF, 0.04).to_d2d() },
         ];
         unsafe {
             if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
@@ -1135,7 +1192,7 @@ impl Win {
                 }
             }
         }
-        p.stroke_rr(r, radius, Rgba::hex(0xFFFFFF, 0.12), 1.0);
+        p.stroke_rr(r, radius, Rgba::hex(0xFFFFFF, 0.07), 1.0);
     }
 
     /// Floating Inset Liquid Glass Sidebar (macOS Tahoe / iPadOS 26 style):
@@ -1228,16 +1285,16 @@ impl Win {
         let sr = search_rect();
         let sr_rad = sr.h * 0.5;
         let sr_bg = if self.search_focus {
-            Rgba::hex(0xFFFFFF, 0.13)
+            Rgba::hex(0xFFFFFF, 0.12)
         } else if self.hover_search {
             Rgba::hex(0xFFFFFF, 0.10)
         } else {
-            Rgba::hex(0xFFFFFF, 0.075)
+            Rgba::hex(0xFFFFFF, 0.08)
         };
         let sr_border = if self.search_focus {
-            L::ACCENT.with_alpha(0.75)
+            L::ACCENT.with_alpha(0.65)
         } else {
-            Rgba::hex(0xFFFFFF, 0.11)
+            Rgba::hex(0xFFFFFF, 0.06)
         };
         p.fill_rr(sr, sr_rad, sr_bg);
         p.stroke_rr(sr, sr_rad, sr_border, 1.0);
@@ -1275,42 +1332,42 @@ impl Win {
         let id_bg = if id_active {
             SIDEBAR_SEL_FILL
         } else if self.hover_identity {
-            Rgba::hex(0xFFFFFF, 0.10)
+            Rgba::hex(0xFFFFFF, 0.09)
         } else {
-            Rgba::hex(0xFFFFFF, 0.055)
+            Rgba::hex(0xFFFFFF, 0.06)
         };
         let id_border = if id_active {
             SIDEBAR_SEL_RIM
         } else {
-            Rgba::hex(0xFFFFFF, 0.12)
+            Rgba::hex(0xFFFFFF, 0.06)
         };
         p.fill_rr(id_r, 12.0, id_bg);
         p.stroke_rr(id_r, 12.0, id_border, 1.0);
 
         // Mini glowing Dynamic Island squircle badge on the left of the identity card.
-        let badge_r = Rect::new(id_r.x + 9.0, id_r.y + 9.0, 36.0, 36.0);
+        let badge_r = Rect::new(id_r.x + 8.0, id_r.y + 8.0, 32.0, 32.0);
         let badge_bounds = (badge_r.x, badge_r.y, badge_r.right(), badge_r.bottom());
-        p.squircle(badge_bounds, [10.0; 4], 0.0, Rgba::hex(0x1D2848, 1.0));
+        p.squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0x1D2848, 1.0));
         // Soft ambient blue/violet glow inside the mini icon tile.
-        p.fill_circle(badge_r.x + 12.0, badge_r.y + 11.0, 12.0, Rgba::hex(0x0A84FF, 0.34));
-        p.fill_circle(badge_r.x + 25.0, badge_r.y + 25.0, 11.0, Rgba::hex(0xBF5AF2, 0.30));
-        p.stroke_squircle(badge_bounds, [10.0; 4], 0.0, Rgba::hex(0xFFFFFF, 0.28), 0.9);
+        p.fill_circle(badge_r.x + 11.0, badge_r.y + 10.0, 11.0, Rgba::hex(0x0A84FF, 0.34));
+        p.fill_circle(badge_r.x + 22.0, badge_r.y + 22.0, 10.0, Rgba::hex(0xBF5AF2, 0.30));
+        p.stroke_squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
         // Mini obsidian Dynamic Island pill centered inside the badge.
-        let pill_r = Rect::new(badge_r.x + 5.5, badge_r.y + 13.0, 25.0, 10.0);
-        p.fill_rr(pill_r, 5.0, Rgba::hex(0x050507, 1.0));
-        p.stroke_rr(pill_r, 5.0, Rgba::hex(0xFFFFFF, 0.34), 0.75);
-        p.fill_circle(pill_r.right() - 5.5, pill_r.y + 5.0, 1.8, D4::TOGGLE_ON);
+        let pill_r = Rect::new(badge_r.x + 4.5, badge_r.y + 11.5, 23.0, 9.0);
+        p.fill_rr(pill_r, 4.5, Rgba::hex(0x050507, 1.0));
+        p.stroke_rr(pill_r, 4.5, Rgba::hex(0xFFFFFF, 0.28), 0.75);
+        p.fill_circle(pill_r.right() - 5.0, pill_r.y + 4.5, 1.6, D4::TOGGLE_ON);
 
         // Identity text: bold "XarrIsland" + muted "Dynamic Island · v1.0".
         p.text(
             "XarrIsland",
-            Rect::new(id_r.x + 53.0, id_r.y + 10.0, id_r.w - 60.0, 18.0),
+            Rect::new(id_r.x + 48.0, id_r.y + 7.0, id_r.w - 54.0, 18.0),
             &p.f.label_bold,
             Rgba::hex(0xFFFFFF, 1.0),
         );
         p.text(
             "Dynamic Island \u{00B7} v1.0",
-            Rect::new(id_r.x + 53.0, id_r.y + 28.0, id_r.w - 60.0, 16.0),
+            Rect::new(id_r.x + 48.0, id_r.y + 24.0, id_r.w - 54.0, 16.0),
             &p.f.small,
             Rgba::hex(0xFFFFFF, 0.56),
         );
@@ -1321,10 +1378,10 @@ impl Win {
             p.ctx.PushAxisAlignedClip(&list_vp.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
 
-        // Spring-sliding translucent glass selection capsule with specular rim.
+        // Spring-sliding translucent glass selection capsule with ultra-subtle hairline.
         if !self.is_searching() {
             let top = sidebar_item_rect(0, self.side_scroll);
-            let sel_rect = Rect::new(top.x, top.y + self.side_pos * L::SIDEBAR_ITEM_H, top.w, top.h);
+            let sel_rect = Rect::new(top.x, top.y + self.side_pos * SIDEBAR_ITEM_H, top.w, top.h);
             p.fill_rr(sel_rect, 10.0, SIDEBAR_SEL_FILL);
             p.stroke_rr(sel_rect, 10.0, SIDEBAR_SEL_RIM, 1.0);
         }
@@ -1352,10 +1409,45 @@ impl Win {
             };
             p.text(
                 s.title(),
-                Rect::new(r.x + 40.0, r.y, r.w - 44.0, r.h),
+                Rect::new(r.x + 38.0, r.y, r.w - 42.0, r.h),
                 if selected { &p.f.label_bold } else { &p.f.label },
                 col,
             );
+        }
+
+        // Subtle 18 px bottom fade mask inside the floating sidebar when categories overflow.
+        let sb_content_h = sidebar_content_h();
+        if sb_content_h > list_vp.h && self.side_scroll + list_vp.h < sb_content_h - 1.0 {
+            let fade_h = 18.0;
+            let fade_col = if self.backdrop_active {
+                Rgba::hex(0x13141A, 0.84)
+            } else {
+                SIDEBAR_OPAQUE_BG
+            };
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: fade_col.with_alpha(0.0).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: fade_col.to_d2d() },
+            ];
+            unsafe {
+                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    p.ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) {
+                    let y0 = list_vp.bottom() - fade_h;
+                    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F { x: list_vp.x, y: y0 },
+                        endPoint: D2D_POINT_2F { x: list_vp.x, y: list_vp.bottom() },
+                    };
+                    if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                        p.ctx.FillRectangle(
+                            &Rect::new(list_vp.x + 2.0, y0, list_vp.w - 4.0, fade_h).to_d2d(),
+                            &grad,
+                        );
+                    }
+                }
+            }
         }
 
         unsafe {
@@ -1363,36 +1455,19 @@ impl Win {
         }
     }
 
-    /// Sticky translucent right-pane header (HEADER_H = 60) with Large Bold 26 px Page Title
-    /// and a subtle top scroll-edge fade gradient where scrolled cards pass underneath.
+    /// Sticky right-pane header (HEADER_H = 60) with Large Bold 26 px Page Title.
+    /// Shares the exact unified right-pane background (zero seam at scroll = 0) and draws a
+    /// soft 14 px bottom scroll-edge fade gradient only when scrolled (`self.scroll > 1.0`).
     fn draw_sticky_header(&self, p: &Painter) {
         let hx = L::SIDEBAR_W;
         let hw = L::WIN_W - L::SIDEBAR_W;
-        let scrolled = self.scroll > 1.0;
 
-        let hdr_bg = if self.backdrop_active {
-            if scrolled {
-                Rgba::hex(0x0A0B10, 0.82)
-            } else {
-                Rgba::hex(0x0A0B10, 0.52)
-            }
-        } else {
-            CANVAS_BG
-        };
-        p.fill_rr(Rect::new(hx, 0.0, hw, L::HEADER_H), 0.0, hdr_bg);
-
-        // Subtle top scroll-edge fade gradient below the sticky header where scrolled cards pass under.
-        let fade_h = 18.0;
-        let fade_alpha = if scrolled {
-            if self.backdrop_active { 0.72 } else { 0.92 }
-        } else {
-            0.0
-        };
-        if fade_alpha > 0.01 {
+        if self.scroll > 1.0 {
+            let fade_h = 14.0;
             let base = if self.backdrop_active {
-                Rgba::hex(0x0A0B10, fade_alpha)
+                CANVAS_GLASS_BG
             } else {
-                CANVAS_BG.with_alpha(fade_alpha)
+                CANVAS_BG
             };
             let stops = [
                 D2D1_GRADIENT_STOP { position: 0.0, color: base.to_d2d() },
@@ -1414,7 +1489,6 @@ impl Win {
                     }
                 }
             }
-            p.line(hx + L::PAD, L::HEADER_H, L::WIN_W - L::PAD, L::HEADER_H, Rgba::hex(0xFFFFFF, 0.08), 1.0);
         }
 
         // Large Bold iOS Page Title (26 px Bold).
@@ -1469,8 +1543,8 @@ impl Win {
         // Left: Floating Inset Liquid Glass Sidebar.
         self.draw_floating_sidebar(&p);
 
-        // Right: Scrolling Inset Grouped List content (passes underneath the sticky header).
-        let view = Rect::new(L::SIDEBAR_W, 0.0, L::WIN_W - L::SIDEBAR_W, L::WIN_H);
+        // Right: Scrolling Inset Grouped List content clipped cleanly below the sticky header.
+        let view = Rect::new(L::SIDEBAR_W, L::HEADER_H, L::WIN_W - L::SIDEBAR_W, L::WIN_H - L::HEADER_H);
         unsafe {
             p.ctx.PushAxisAlignedClip(&view.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             p.ctx.SetTransform(&Matrix3x2::translation(0.0, sections::CONTENT_TOP_OFFSET - self.scroll));
@@ -1672,7 +1746,7 @@ impl Win {
         if clipped {
             unsafe { p.ctx.PopLayer() };
         }
-        p.stroke_rr(area, sections::CARD_RADIUS, Rgba::hex(0xFFFFFF, 0.14), 1.0);
+        p.stroke_rr(area, sections::CARD_RADIUS, Rgba::hex(0xFFFFFF, 0.07), 1.0);
     }
 
     fn draw_content(&self, p: &Painter) {
@@ -1712,7 +1786,10 @@ impl Win {
         for (i, row) in self.rows.iter().enumerate() {
             let lay = self.lay[i];
             let n = self.opts_len(i);
-            let rect = sections::control_rect(&row.ctl, n, lay);
+            let rect = match row.ctl {
+                Ctl::Drop(..) | Ctl::Monitor => sections::dropdown_rect(lay, self.dropdown_pill_w(i)),
+                _ => sections::control_rect(&row.ctl, n, lay),
+            };
             let hover = self.hover;
             let label_w = (rect.x - cl - 12.0).max(80.0);
             let label_rect = Rect::new(cl, lay.y, label_w, lay.h);
@@ -1790,18 +1867,7 @@ impl Win {
                     p.segmented(rect, &labels, self.selected_option(i), pos, hs);
                 }
                 Ctl::Drop(..) | Ctl::Monitor => {
-                    let labels = self.option_labels(i);
-                    let text = match self.selected_option(i) {
-                        Some(k) => labels[k].clone(),
-                        None => match row.ctl {
-                            Ctl::Monitor => "Choose a display".to_string(),
-                            Ctl::Drop(path, _) => self
-                                .cur(path)
-                                .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
-                                .unwrap_or_default(),
-                            _ => String::new(),
-                        },
-                    };
+                    let text = self.dropdown_label(i);
                     let dim = matches!(row.ctl, Ctl::Monitor)
                         && self.cur("/display/monitorMode").and_then(|v| v.as_str()) != Some("specific");
                     let hov = matches!(hover, Some(Hit::Drop(h)) if h == i);
@@ -1826,7 +1892,7 @@ impl Win {
         // Open dropdown popup is drawn last so it overlays rows below.
         if let Some(i) = self.open_dd {
             let n = self.opts_len(i);
-            let btn = sections::control_rect(&self.rows[i].ctl, n, self.lay[i]);
+            let btn = sections::dropdown_rect(self.lay[i], self.dropdown_pill_w(i));
             let popup = popup_rect(btn, n, self.scroll + sections::view_height());
             let hov = match self.hover {
                 Some(Hit::DropOpt(h, o)) if h == i => Some(o),
@@ -2049,11 +2115,13 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_DESTROY {
+        let _ = KillTimer(hwnd, TIMER_ANIM);
         // Not borrowed here: DestroyWindow is only ever called after the handler borrow is released.
         WIN.with(|c| {
             if let Ok(mut b) = c.try_borrow_mut() {
                 if let Some(w) = b.as_mut() {
                     w.commit_text();
+                    w.gfx.trim_on_close();
                 }
                 *b = None;
             }
@@ -2087,7 +2155,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let (lx, ly) = (pt.x as f32 / s, pt.y as f32 / s);
                 let on_btn = close_rect().contains(lx, ly) || min_rect().contains(lx, ly);
                 let in_right_header = lx >= L::SIDEBAR_W && ly >= 0.0 && ly < L::HEADER_H;
-                let in_sidebar_top = lx < L::SIDEBAR_W && ly >= 0.0 && ly < 40.0;
+                let in_sidebar_top = lx < L::SIDEBAR_W && ly >= 0.0 && ly < 36.0;
                 // HTCAPTION = 2 (drag by top bar), HTCLIENT = 1.
                 result = Some(LRESULT(if (in_right_header || in_sidebar_top) && !on_btn { 2 } else { 1 }));
             }

@@ -1,9 +1,80 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use crate::platform::events::{AppEvent, EventBus};
+
+const MAX_LOGO_CACHE: usize = 32;
+
+fn app_logo_cache() -> &'static Mutex<HashMap<String, Option<Vec<u8>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Vec<u8>>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Return cached PNG/BMP logo bytes for a Windows notification app, if available.
+pub fn get_app_logo_bytes(app_name: &str) -> Option<Vec<u8>> {
+    app_logo_cache()
+        .lock()
+        .ok()
+        .and_then(|g| g.get(app_name).cloned().flatten())
+}
+
+#[cfg(windows)]
+fn cache_app_logo_from_notif(app_name: &str, notif: &windows::UI::Notifications::UserNotification) {
+    if app_name.is_empty() {
+        return;
+    }
+    if let Ok(g) = app_logo_cache().lock() {
+        if g.contains_key(app_name) {
+            return;
+        }
+    }
+    let bytes = read_notif_logo_bytes(notif);
+    if let Ok(mut g) = app_logo_cache().lock() {
+        if g.len() >= MAX_LOGO_CACHE {
+            g.clear();
+        }
+        g.insert(app_name.to_string(), bytes);
+    }
+}
+
+#[cfg(windows)]
+fn read_notif_logo_bytes(notif: &windows::UI::Notifications::UserNotification) -> Option<Vec<u8>> {
+    use windows::Foundation::Size;
+    use windows::Storage::Streams::DataReader;
+
+    let stream_ref = notif
+        .AppInfo()
+        .ok()?
+        .DisplayInfo()
+        .ok()?
+        .GetLogo(Size {
+            Width: 48.0,
+            Height: 48.0,
+        })
+        .ok()?;
+    let stream = stream_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = stream.Size().ok()? as usize;
+    if size == 0 || size > 512 * 1024 {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    let mut loaded = 0usize;
+    while loaded < size {
+        let chunk = reader.LoadAsync((size - loaded) as u32).ok()?.get().ok()? as usize;
+        if chunk == 0 {
+            break;
+        }
+        loaded += chunk;
+    }
+    if loaded == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; loaded];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(buf)
+}
 
 use crate::services::store::SettingsState;
 use crate::services::WidgetService;
@@ -208,6 +279,7 @@ fn watch_notifications_loop(
                         .and_then(|d| d.DisplayName())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|_| "Windows".to_string());
+                    cache_app_logo_from_notif(&app_name, &notif);
 
                     let mut title = String::new();
                     let mut body = String::new();
