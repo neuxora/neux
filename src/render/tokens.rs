@@ -644,3 +644,33 @@ pub mod ask_layout {
     pub const HISTORY_MAX: usize = 12;
     pub const CONTEXT_PREVIEW_CHARS: usize = 70;
 }
+
+// ---- D2 ---- compact island + transient overlays (design-spec §6/§7)
+pub mod compact_layout {
+    /// Side inset of compact content.
+    pub const INSET: f32 = 12.0;
+    /// Leading visual box (album art / activity icon).
+    pub const LEADING: f32 = 22.0;
+    pub const ART_RADIUS: f32 = 6.0;
+    pub const GAP: f32 = 8.0;
+    pub const RING_R: f32 = 7.0;
+    pub const RING_W: f32 = 2.0;
+    pub const HUD_BAR_H: f32 = 5.0;
+    /// HUD/popup icon pop starts at this scale and springs to 1 with overshoot.
+    pub const POP_FROM: f32 = 0.6;
+    /// Cross-dissolve: incoming/outgoing compact content scales from/to this.
+    pub const DISSOLVE_SCALE: f32 = 0.9;
+    pub const EQ_MAX_H: f32 = 14.0;
+    /// Equalizer bars pick a new pseudo-random target this often (seconds).
+    pub const EQ_STEP_SECS: f32 = 0.12;
+    pub const EQ_MIN_LEVEL: f32 = 0.2;
+    pub const LYRIC_SLIDE: f32 = 10.0;
+    pub const LYRIC_PREV_ALPHA: f32 = 0.35;
+    /// Round control (peek / toast) diameter and gap.
+    pub const BTN: f32 = 34.0;
+    pub const BTN_GAP: f32 = 4.0;
+    pub const PRESS_SCALE: f32 = 0.90;
+    /// Album accent: saturation boost and HSV value clamp.
+    pub const ACCENT_SAT_BOOST: f32 = 1.35;
+    pub const ACCENT_VAL_MIN: f32 = 0.70;
+}

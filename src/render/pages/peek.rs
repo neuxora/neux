@@ -1,12 +1,14 @@
-//! Reminder peek pill (task start/end, water): title + subtitle + snooze / action buttons.
+//! Reminder peek pill (task start/end, water): leading icon tile, title + subtitle, round controls
+//! (hover fill springs, press scale 0.90). Same visual language as the compact island.
 
-use crate::render::compositor::{NativeCompositor, PillRect};
+use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
+use crate::render::motion::Motion;
 use crate::render::pages::{Peek, PeekAction, PeekSource};
-use crate::render::tokens::{colors, peek_layout as kl};
-use crate::render::ui_expanded::{draw_label, draw_pill_button, truncate_chars, HitRect};
+use crate::render::icons::{self, Icon};
+use crate::render::tokens::{colors, compact_layout as cl, icon_size, peek_layout as kl, Rgba, TextStyle};
+use crate::render::ui_compact::{control_button, Face};
+use crate::render::ui_expanded::HitRect;
 use crate::services::todo::ReminderKind;
-
-use crate::render::pages::common::fill_circle;
 
 /// Header text for a reminder (spec strings "Task Time!" / "Time's Up!").
 pub fn header_for(source: PeekSource) -> &'static str {
@@ -17,48 +19,57 @@ pub fn header_for(source: PeekSource) -> &'static str {
     }
 }
 
+/// `(leading icon, accent)` of a reminder.
+fn look(source: PeekSource) -> (Icon, Rgba) {
+    match source {
+        PeekSource::Water => (Icon::WaterDrop, colors::WATER_FILL),
+        PeekSource::Task(_, ReminderKind::End) => (Icon::Bell, colors::ORANGE),
+        PeekSource::Task(..) => (Icon::Bell, colors::BLUE),
+    }
+}
+
 /// Draw the peek and return its button hit targets (logical px).
-pub unsafe fn draw(
+pub fn draw(
     comp: &NativeCompositor,
+    motion: &mut Motion,
     pill: &PillRect,
     peek: &Peek,
     hover: Option<(f32, f32)>,
     alpha: f32,
 ) -> Vec<(PeekAction, HitRect)> {
-    let pad = 18.0;
-    let accent = match peek.source {
-        PeekSource::Water => colors::WATER_FILL,
-        PeekSource::Task(_, ReminderKind::End) => colors::ACCENT_AMBER,
-        PeekSource::Task(..) => colors::ACCENT_BLUE,
-    };
-    fill_circle(comp, pill.left + pad + 4.0, pill.top + 19.0, 4.0, accent, alpha);
-    draw_label(
-        comp,
-        &truncate_chars(&peek.title, kl::TITLE_MAX_CHARS),
-        &comp.formats.expanded_title,
-        HitRect::new(pill.left + pad + 16.0, pill.top + 8.0, pill.right() - pad, pill.top + 30.0),
-        colors::TEXT_PRIMARY,
-        alpha,
-    );
+    let cy = pill.top + pill.height * 0.5;
+    let left = pill.left + cl::INSET;
+    let right = pill.right() - cl::INSET;
+    let (icon, accent) = look(peek.source);
 
+    // Leading tile: tinted circle + accent glyph (no gray card).
+    let tile = 28.0;
+    comp.fill_squircle((left, cy - tile * 0.5, left + tile, cy + tile * 0.5), tile * 0.5, accent.fade(0.20 * alpha));
+    icons::draw(comp, icon, (left + tile * 0.5, cy), icon_size::COMPACT, accent, alpha);
+
+    // Round controls, right aligned.
     let buttons = peek.buttons();
-    let by = pill.top + 34.0;
-    let total_w = buttons.len() as f32 * kl::BTN_W + (buttons.len() as f32 - 1.0) * kl::BTN_GAP;
-    let mut x = pill.right() - pad - total_w;
-    draw_label(
-        comp,
-        &peek.subtitle,
-        &comp.formats.caption,
-        HitRect::new(pill.left + pad + 16.0, by, x - 8.0, by + kl::BTN_H),
-        colors::TEXT_SECONDARY,
-        alpha,
-    );
+    let n = buttons.len() as f32;
+    let total = n * cl::BTN + (n - 1.0).max(0.0) * cl::BTN_GAP;
+    let mut x = right - total;
+    let text_l = left + tile + cl::GAP;
+    let text_r = x - cl::GAP;
+
+    let title: String = peek.title.chars().take(kl::TITLE_MAX_CHARS).collect();
+    comp.text(&title, TextStyle::Compact, rect(text_l, cy - 17.0, text_r, cy), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
+    comp.text(&peek.subtitle, TextStyle::Caption, rect(text_l, cy, text_r, cy + 16.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
+
     let mut hits = Vec::with_capacity(buttons.len());
-    for (label, action) in buttons {
-        let r = HitRect::new(x, by, x + kl::BTN_W, by + kl::BTN_H);
-        draw_pill_button(comp, r, label, hover, alpha, action == PeekAction::Drink);
+    for (i, (label, action)) in buttons.into_iter().enumerate() {
+        let r = HitRect::new(x, cy - cl::BTN * 0.5, x + cl::BTN, cy + cl::BTN * 0.5);
+        let (face, primary) = match action {
+            PeekAction::Snooze(_) => (Face::Text(label), None),
+            PeekAction::Dismiss => (Face::Icon(Icon::Check), None),
+            PeekAction::Drink => (Face::Icon(Icon::WaterDrop), Some(accent)),
+        };
+        control_button(comp, motion, &format!("peek.b{i}"), r, face, hover, alpha, primary);
         hits.push((action, r));
-        x += kl::BTN_W + kl::BTN_GAP;
+        x += cl::BTN + cl::BTN_GAP;
     }
     hits
 }
@@ -83,5 +94,11 @@ mod tests {
             .filter_map(|(_, a)| if let PeekAction::Snooze(m) = a { Some(*m) } else { None })
             .collect();
         assert_eq!(snoozes, [5, 10, 15]);
+    }
+
+    #[test]
+    fn every_source_has_a_leading_icon() {
+        assert_eq!(look(PeekSource::Water).0, Icon::WaterDrop);
+        assert_eq!(look(PeekSource::Task(1, ReminderKind::End)).0, Icon::Bell);
     }
 }
