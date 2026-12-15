@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use crate::render::compositor::{rect, Align, LayerFx, NativeCompositor};
-use crate::render::icons::{self, Icon};
+use crate::render::icons::{self, Icon, SymbolEffect};
 use crate::render::motion::{Motion, MotionPreset};
 use crate::render::text_input::TextBuffer;
 use crate::render::tokens::{colors, expanded_layout as el, icon_size, page_layout, Rgba, TextStyle};
@@ -220,10 +220,27 @@ pub fn round_button(
         Some(a) => (mix(a, colors::TEXT_PRIMARY, 0.18 * h), colors::ISLAND_BG),
         None => (mix(colors::FILL, colors::FILL_HOVER, h), colors::TEXT_PRIMARY),
     };
+    let reduced = comp.reduced_motion.get();
     comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
         c.fill_squircle((r.left, r.top, r.right, r.bottom), size * 0.5, fill.fade(alpha));
+        if accent.is_none() && h > 0.02 {
+            c.stroke_squircle(
+                (r.left, r.top, r.right, r.bottom),
+                size * 0.5,
+                1.0,
+                colors::GLASS_SPECULAR.with_alpha(0.16 * h * alpha),
+            );
+        }
         match glyph {
-            Glyph::Icon(ic) => icons::draw(c, ic, center, icon_size::BUTTON, ink, alpha),
+            Glyph::Icon(ic) => {
+                let (eff, t) = match ic {
+                    Icon::Settings | Icon::Sun | Icon::Brightness if h > 0.01 => (SymbolEffect::Rotate, h * 0.25),
+                    _ if p > 0.02 => (SymbolEffect::Bounce, p * 0.14),
+                    _ if h > 0.02 && h < 0.98 => (SymbolEffect::Bounce, h * 0.22),
+                    _ => (SymbolEffect::None, 0.0),
+                };
+                icons::draw_animated(c, ic, center, icon_size::BUTTON, ink, alpha, eff, t, reduced);
+            }
             Glyph::PlayPause(t) => icons::play_pause_morph(c, center, icon_size::BUTTON, t, ink, alpha),
         }
     });
@@ -236,9 +253,25 @@ pub fn icon_button(comp: &NativeCompositor, ui: &Ui<'_>, key: &str, r: HitRect, 
     let p = ui.spring(&format!("{key}.p"), is_hot(ui.press, r) as u8 as f32, MotionPreset::Press);
     let scale = 1.0 - (1.0 - el::PRESS_SCALE) * p.clamp(0.0, 1.2);
     let center = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    let reduced = comp.reduced_motion.get();
+    let (eff, t) = match icon {
+        Icon::Settings | Icon::Sun | Icon::Brightness if h > 0.01 => (SymbolEffect::Rotate, h * 0.25),
+        _ if p > 0.02 => (SymbolEffect::Bounce, p * 0.14),
+        _ if h > 0.02 && h < 0.98 => (SymbolEffect::Bounce, h * 0.22),
+        _ => (SymbolEffect::None, 0.0),
+    };
     comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
-        c.fill_squircle((r.left, r.top, r.right, r.bottom), (r.right - r.left) * 0.5, colors::FILL.fade(alpha * h.clamp(0.0, 1.0)));
-        icons::draw(c, icon, center, px, mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, h), alpha);
+        let rad = (r.right - r.left) * 0.5;
+        c.fill_squircle((r.left, r.top, r.right, r.bottom), rad, colors::FILL.fade(alpha * h.clamp(0.0, 1.0)));
+        if h > 0.02 {
+            c.stroke_squircle(
+                (r.left, r.top, r.right, r.bottom),
+                rad,
+                1.0,
+                colors::GLASS_SPECULAR.with_alpha(0.14 * h.clamp(0.0, 1.0) * alpha),
+            );
+        }
+        icons::draw_animated(c, icon, center, px, mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, h), alpha, eff, t, reduced);
     });
 }
 
@@ -406,7 +439,17 @@ pub unsafe fn checkbox(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, accent
     stroke_circle(comp, cx, cy, r - 0.75, 1.5, colors::TEXT_TERTIARY, alpha * dim * (1.0 - t));
     if t > 0.01 {
         fill_circle(comp, cx, cy, r, accent, alpha * t);
-        icons::check(comp, (cx, cy), r * 1.15, t, colors::TEXT_PRIMARY, alpha);
+        icons::draw_animated(
+            comp,
+            Icon::Check,
+            (cx, cy),
+            r * 1.25,
+            colors::TEXT_PRIMARY,
+            alpha,
+            SymbolEffect::DrawOn(t),
+            0.0,
+            comp.reduced_motion.get(),
+        );
     }
 }
 

@@ -333,7 +333,7 @@ pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, draw_p
 mod win {
     use super::*;
     use crate::render::compositor::{rect, squircle_path, Align, LayerFx, NativeCompositor};
-    use crate::render::icons::{self, Icon};
+    use crate::render::icons::{self, Icon, SymbolEffect};
     use crate::render::tokens::{colors, icon_size, TextStyle};
     use crate::render::ui_expanded::HitRect;
     use windows::core::Interface;
@@ -396,7 +396,7 @@ mod win {
         }
         if fx.w_popup > 0.02 {
             if let Some(p) = LAST_POPUP.with(|c| c.borrow().clone()) {
-                comp.with_layer(layer(fx.w_popup), |c| draw_popup(c, pill, fx, &p, alpha));
+                comp.with_layer(layer(fx.w_popup), |c| draw_popup(c, pill, vm, &p, alpha));
             }
         }
         if fx.w_music > 0.02 {
@@ -462,7 +462,17 @@ mod win {
             crate::render::pages::common::draw_arc_ring(comp, rcx, cy, r, cl::RING_W, frac, col, alpha);
         }
         if done {
-            icons::check(comp, (rcx, cy), cl::RING_R * 1.5 * v.pop, 1.0, col, alpha);
+            icons::draw_animated(
+                comp,
+                Icon::Check,
+                (rcx, cy),
+                cl::RING_R * 1.5,
+                col,
+                alpha,
+                SymbolEffect::DrawOn(v.pop.clamp(0.0, 1.0)),
+                0.0,
+                v.reduced_motion,
+            );
         } else if failed {
             let d = r * 0.42 * v.pop;
             comp.stroke_polyline(&[(rcx - d, cy - d), (rcx + d, cy + d)], 1.6, col.fade(alpha), false);
@@ -699,7 +709,22 @@ mod win {
             Some(bmp) => unsafe { draw_art(comp, bmp, box_, cl::ART_RADIUS, alpha) },
             None => {
                 comp.fill_squircle(box_, cl::ART_RADIUS, colors::FILL.fade(alpha));
-                icons::draw(comp, Icon::MusicNote, (left + cl::LEADING * 0.5, cy), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+                let eff = if vm.media.playing {
+                    SymbolEffect::VariableWave
+                } else {
+                    SymbolEffect::None
+                };
+                icons::draw_animated(
+                    comp,
+                    Icon::MusicNote,
+                    (left + cl::LEADING * 0.5, cy),
+                    icon_size::INLINE,
+                    colors::TEXT_TERTIARY,
+                    alpha,
+                    eff,
+                    vm.anim_time_secs,
+                    comp.reduced_motion.get(),
+                );
             }
         }
 
@@ -773,10 +798,21 @@ mod win {
 
     // ------------------------------------------------------------------ HUD / popup
 
-    /// Draw `icon` popped to `scale` about its own center.
-    fn pop_icon(comp: &NativeCompositor, icon: Icon, c: (f32, f32), scale: f32, color: Rgba, alpha: f32) {
+    /// Draw `icon` popped to `scale` about its own center with an optional [`SymbolEffect`].
+    #[allow(clippy::too_many_arguments)]
+    fn pop_icon(
+        comp: &NativeCompositor,
+        icon: Icon,
+        c: (f32, f32),
+        scale: f32,
+        color: Rgba,
+        alpha: f32,
+        effect: SymbolEffect,
+        t: f32,
+    ) {
+        let reduced = comp.reduced_motion.get();
         comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, c), |cc| {
-            icons::draw(cc, icon, c, icon_size::COMPACT, color, alpha)
+            icons::draw_animated(cc, icon, c, icon_size::COMPACT, color, alpha, effect, t, reduced)
         });
     }
 
@@ -799,7 +835,12 @@ mod win {
             "caps_lock" => (Icon::CapsLock, colors::TEXT_TERTIARY, colors::TEXT_TERTIARY),
             _ => (Icon::Keyboard, colors::TEXT_PRIMARY, colors::TEXT_PRIMARY),
         };
-        pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), vm.fx.hud_pop, tint, alpha);
+        let (hud_effect, hud_t) = match icon {
+            Icon::Volume => (SymbolEffect::VariableWave, vm.anim_time_secs),
+            Icon::Brightness => (SymbolEffect::Rotate, vm.anim_time_secs * 0.35),
+            _ => (SymbolEffect::None, 0.0),
+        };
+        pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), vm.fx.hud_pop, tint, alpha, hud_effect, hud_t);
 
         let x = left + cl::LEADING + cl::GAP;
         if hud.kind == "volume" || hud.kind == "brightness" {
@@ -826,7 +867,14 @@ mod win {
         }
     }
 
-    fn draw_popup(comp: &NativeCompositor, pill: &PillRect, fx: &CompactFx, p: &PopupEventPayload, alpha: f32) {
+    fn draw_popup(
+        comp: &NativeCompositor,
+        pill: &PillRect,
+        vm: &CompactViewModel<'_>,
+        p: &PopupEventPayload,
+        alpha: f32,
+    ) {
+        let fx = vm.fx;
         let cy = cy_of(pill);
         let left = pill.left + cl::INSET;
         let right = pill.right() - cl::INSET;
@@ -845,13 +893,19 @@ mod win {
             "privacy" if p.state == "cam" => Icon::Camera,
             _ => Icon::Bell,
         };
+        let (popup_effect, popup_t) = match icon {
+            Icon::Wifi | Icon::Bluetooth => (SymbolEffect::VariableWave, vm.anim_time_secs),
+            Icon::Bell => (SymbolEffect::Wiggle, vm.anim_time_secs.rem_euclid(1.6)),
+            _ => (SymbolEffect::None, 0.0),
+        };
+        let reduced = comp.reduced_motion.get();
         if crate::platform::system_hud::is_bluetooth_card(p) {
             // G1 device card: large glyph (spring pop, overshoot unless reduced motion), name +
             // "Connected", optional battery ring with NN%.
             let gc = (left + 16.0, cy);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
                 cc.fill_squircle((gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0), 18.0, accent.with_alpha(0.16).fade(alpha));
-                icons::draw(cc, icon, gc, 24.0, accent, alpha)
+                icons::draw_animated(cc, icon, gc, 24.0, accent, alpha, popup_effect, popup_t, reduced)
             });
             let mut r_edge = right;
             if let Some(b) = p.level {
@@ -870,7 +924,7 @@ mod win {
             put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
             return;
         }
-        pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), fx.popup_pop, accent, alpha);
+        pop_icon(comp, icon, (left + cl::LEADING * 0.5, cy), fx.popup_pop, accent, alpha, popup_effect, popup_t);
         let x = left + cl::LEADING + cl::GAP;
         if p.subtitle.is_empty() {
             put(comp, &p.title, TextStyle::Compact, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
@@ -921,8 +975,25 @@ mod win {
                 (colors::TEXT_PRIMARY.with_alpha(a), colors::TEXT_PRIMARY)
             }
         };
+        let reduced = comp.reduced_motion.get();
+        let bounce_t = if press_t > 0.02 {
+            press_t * 0.14
+        } else if h > 0.02 && h < 0.98 {
+            h * 0.22
+        } else {
+            0.0
+        };
         comp.with_layer(LayerFx::new(alpha, s, (0.0, 0.0), 0.0, c), |cc| {
-            cc.fill_squircle((r.left, r.top, r.right, r.bottom), (r.bottom - r.top) * 0.5, fill);
+            let rad = (r.bottom - r.top) * 0.5;
+            cc.fill_squircle((r.left, r.top, r.right, r.bottom), rad, fill);
+            if primary.is_none() && h > 0.02 {
+                cc.stroke_squircle(
+                    (r.left, r.top, r.right, r.bottom),
+                    rad,
+                    1.0,
+                    colors::GLASS_SPECULAR.with_alpha(0.16 * h),
+                );
+            }
             match face {
                 Face::Text(t) => cc.text(
                     t,
@@ -931,7 +1002,10 @@ mod win {
                     ink,
                     Align::Center,
                 ),
-                Face::Icon(i) => icons::draw(cc, i, c, icon_size::COMPACT, ink, 1.0),
+                Face::Icon(i) => {
+                    let eff = if bounce_t > 0.0 { SymbolEffect::Bounce } else { SymbolEffect::None };
+                    icons::draw_animated(cc, i, c, icon_size::COMPACT, ink, 1.0, eff, bounce_t, reduced);
+                }
             }
         });
     }

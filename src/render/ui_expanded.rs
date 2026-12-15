@@ -465,7 +465,7 @@ fn draw_page_indicator(
     hits: &mut ExpandedHitTargets,
 ) {
     use crate::render::compositor::{rect, Align};
-    use crate::render::icons;
+    use crate::render::icons::{self, Icon, SymbolEffect};
     use crate::render::tokens::{colors, icon_size, indicator_layout as il, TextStyle};
 
     let n = vm.visible_pages.len();
@@ -554,6 +554,13 @@ fn draw_page_indicator(
 
         comp.fill_squircle((dl, dt, dr, db), cur_h * 0.5, colors::ISLAND_BG.fade(0.92 * dock_t));
         comp.fill_squircle((dl, dt, dr, db), cur_h * 0.5, colors::FILL.fade(dock_t));
+        // Floating glass capsule specular rim (Apple HIG Liquid Glass control).
+        comp.stroke_squircle(
+            (dl, dt, dr, db),
+            cur_h * 0.5,
+            1.0,
+            colors::GLASS_SPECULAR.with_alpha(0.18 * dock_t),
+        );
 
         let slots_left = pill_cx - (n as f32 * il::DOCK_SLOT) * 0.5;
         let mut hovered_idx: Option<usize> = None;
@@ -571,10 +578,17 @@ fn draw_page_indicator(
                 hovered_idx = Some(i);
             }
             if is_hov && ic_t > 0.05 {
+                let hr = (cur_h - 4.0).max(2.0) * 0.5;
                 comp.fill_squircle(
                     (sl + 2.0, dt + 2.0, sr - 2.0, db - 2.0),
-                    (cur_h - 4.0).max(2.0) * 0.5,
+                    hr,
                     colors::FILL_HOVER.fade(ic_t),
+                );
+                comp.stroke_squircle(
+                    (sl + 2.0, dt + 2.0, sr - 2.0, db - 2.0),
+                    hr,
+                    1.0,
+                    colors::GLASS_SPECULAR.with_alpha(0.16 * ic_t),
                 );
             }
             let scale = if reduced {
@@ -590,13 +604,26 @@ fn draw_page_indicator(
                 il::DOCK_INACTIVE_ALPHA
             };
             let ic = page_icon(vm.visible_pages[i].as_str());
-            icons::draw(
+            let (eff, eff_t) = if is_hov {
+                match ic {
+                    Icon::Settings | Icon::Sun => (SymbolEffect::Rotate, 0.25),
+                    _ => (SymbolEffect::Bounce, 0.125),
+                }
+            } else if ic_t < 0.98 {
+                (SymbolEffect::Bounce, (1.0 - ic_t) * 0.22)
+            } else {
+                (SymbolEffect::None, 0.0)
+            };
+            icons::draw_animated(
                 comp,
                 ic,
                 ((sl + sr) * 0.5, cy),
                 icon_size::DOCK * scale,
                 colors::TEXT_PRIMARY,
                 target_alpha * ic_t,
+                eff,
+                eff_t,
+                reduced,
             );
         }
 
@@ -1008,9 +1035,30 @@ unsafe fn draw_music_page(
         hits.audio_picker_bounds = ov;
         comp.fill_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, colors::ISLAND_BG.fade(0.96 * alpha));
         comp.stroke_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, 1.0, colors::TEXT_PRIMARY.fade(0.14 * alpha));
+        // Subtle 1 px top specular hairline on inner dark card (no glass-on-glass).
+        comp.fill_squircle(
+            (ov.left + 12.0, ov.top + 0.5, ov.right - 12.0, ov.top + 1.5),
+            0.5,
+            colors::GLASS_SPECULAR.with_alpha(0.12 * alpha),
+        );
 
         let hdr_y = ov.top + 6.0;
-        icons::draw(comp, Icon::Volume, (ov.left + 16.0, hdr_y + 9.0), 12.0, colors::TEXT_SECONDARY, alpha);
+        let vol_eff = if vm.music_muted {
+            icons::SymbolEffect::None
+        } else {
+            icons::SymbolEffect::VariableWave
+        };
+        icons::draw_animated(
+            comp,
+            if vm.music_muted { Icon::VolumeMute } else { Icon::Volume },
+            (ov.left + 16.0, hdr_y + 9.0),
+            12.0,
+            colors::TEXT_SECONDARY,
+            alpha,
+            vol_eff,
+            vm.time_secs,
+            comp.reduced_motion.get(),
+        );
         put_text(
             comp,
             "Audio Output",
@@ -1203,6 +1251,12 @@ unsafe fn draw_shelf_page(
                     (r.left, r.top, r.right, r.bottom),
                     el::TILE_RADIUS,
                     mix(colors::FILL, colors::FILL_HOVER, h).fade(alpha),
+                );
+                // Subtle 1 px top specular hairline on inner dark card.
+                comp.fill_squircle(
+                    (r.left + el::TILE_RADIUS, r.top + 0.5, r.right - el::TILE_RADIUS, r.top + 1.5),
+                    0.5,
+                    colors::GLASS_SPECULAR.with_alpha((0.10 + 0.08 * h) * alpha),
                 );
                 let ix = r.left + (el::TILE_W - el::TILE_ICON) * 0.5;
                 let iy = r.top + 14.0;

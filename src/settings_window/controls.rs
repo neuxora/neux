@@ -210,9 +210,6 @@ pub struct Fmts {
     pub small_right: IDWriteTextFormat,
     pub group_header: IDWriteTextFormat,
     pub title: IDWriteTextFormat,
-    /// Icon font ("Segoe Fluent Icons", else "Segoe MDL2 Assets") sized for inside 22x22 iOS squircle badges.
-    pub badge_icon: IDWriteTextFormat,
-    pub icon_fluent: bool,
 }
 
 pub struct Painter<'a> {
@@ -276,24 +273,21 @@ impl Painter<'_> {
         };
     }
 
-    /// iOS Settings colored squircle badge (22x22 px, radius 6 px) with crisp white icon.
+    /// iOS Settings colored squircle badge (22x22 px, radius 6 px) with crisp SF-style Direct2D vector icon.
     pub fn ios_badge(&self, r: Rect, bg: Rgba, ic: Icon) {
         let radii = [6.0; 4];
         let bounds = (r.x, r.y, r.right(), r.bottom());
         self.squircle(bounds, radii, 0.0, bg);
         self.stroke_squircle(bounds, radii, 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
-        let g = [ic.glyph(self.f.icon_fluent)];
-        self.color(Rgba::hex(0xFFFFFF, 1.0));
-        unsafe {
-            self.ctx.DrawText(
-                &g,
-                &self.f.badge_icon,
-                &r.to_d2d(),
-                self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            )
-        };
+        crate::render::icons::draw_icon_on_ctx(
+            self.ctx,
+            self.factory,
+            ic,
+            (r.x + r.w * 0.5, r.y + r.h * 0.5),
+            13.0,
+            Rgba::hex(0xFFFFFF, 1.0),
+            1.0,
+        );
     }
 
     fn path(&self, segs: &[Seg]) -> Option<windows::Win32::Graphics::Direct2D::ID2D1PathGeometry> {

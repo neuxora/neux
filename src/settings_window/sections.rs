@@ -68,7 +68,7 @@ impl Section {
         }
     }
 
-    /// Sidebar glyph (Segoe Fluent Icons).
+    /// Sidebar SF-style Direct2D vector icon.
     pub fn icon(self) -> Icon {
         match self {
             Section::General => Icon::Settings,
@@ -195,6 +195,7 @@ pub const SIZE_OPTS: Opts = &[
 ];
 const RING_OPTS: Opts = &[("Battery", "battery"), ("Water", "water"), ("Tasks", "tasks"), ("None", "none")];
 const STYLE_OPTS: Opts = &[("Notch", "classic"), ("Pill", "floating")];
+const GLASS_STYLE_OPTS: Opts = &[("Regular", "regular"), ("Clear", "clear")];
 const THEME_OPTS: Opts = &[
     ("Obsidian", "obsidian"),
     ("Frost", "frost"),
@@ -306,10 +307,8 @@ pub fn rows(section: Section) -> Vec<Row> {
         Section::Appearance => vec![
             group_row("SHAPE & LIQUID GLASS", "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
             toggle("Glass", "/appearance/glass"),
+            row("Glass style", Ctl::Seg("/appearance/glassStyle", GLASS_STYLE_OPTS)),
             slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
-            // TODO(post-merge): slot in `Glass style` ("Regular" / "Clear") segmented row
-            // (`row("Glass style", Ctl::Seg("/appearance/glassStyle", GLASS_STYLE_OPTS))`)
-            // once `fonts-glass` merges `appearance.glassStyle` into `src/services/store.rs`.
             group_row("", "", Ctl::ShapePreview),
             group_row("THEME & STYLE", "Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
             row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
@@ -923,10 +922,15 @@ mod tests {
             hit_test(&rs, &lay, &n, None, seg.right() - 3.0, seg.y + 3.0, 600.0),
             Some(Hit::Seg(0, 1))
         );
-        let sl = control_rect(&rs[2].ctl, 0, lay[2]);
+        let gs = control_rect(&rs[2].ctl, 2, lay[2]);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, gs.right() - 3.0, gs.y + 3.0, 600.0),
+            Some(Hit::Seg(2, 1))
+        );
+        let sl = control_rect(&rs[3].ctl, 0, lay[3]);
         assert_eq!(
             hit_test(&rs, &lay, &n, None, sl.x + 40.0, sl.y + 10.0, 600.0),
-            Some(Hit::Slider(2))
+            Some(Hit::Slider(3))
         );
     }
 
@@ -935,6 +939,7 @@ mod tests {
         let rs = rows(Section::Appearance);
         assert!(matches!(rs[0].ctl, Ctl::Seg("/appearance/notchStyle", o) if o[0].0 == "Notch" && o[1].0 == "Pill"));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Toggle("/appearance/glass"))));
+        assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Seg("/appearance/glassStyle", o) if o[0].0 == "Regular" && o[1].0 == "Clear")));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Slider { path: "/appearance/glassTint", .. })));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::ShapePreview)));
         for s in SECTIONS {

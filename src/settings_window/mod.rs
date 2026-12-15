@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use windows::core::{w, Interface, HSTRING, PCWSTR};
+use windows::core::{w, Interface};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -37,11 +37,8 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -78,10 +75,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::platform::autostart;
 use crate::platform::events::{AppEvent, EventBus};
 use crate::platform::monitors::{enumerate_monitors, MonitorInfo};
+use crate::render::fonts::{self, ResolvedFonts};
 use crate::render::motion::{Motion, MotionPreset};
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
-use crate::render::tokens::Rgba;
+use crate::render::tokens::{GlassStyle, Rgba};
 use crate::services::dpapi;
 use crate::services::store::SettingsStore;
 use controls::{
@@ -138,60 +136,10 @@ struct Gfx {
     _dcomp_visual: IDCompositionVisual,
     factory: ID2D1Factory1,
     brush: ID2D1SolidColorBrush,
+    _fonts: ResolvedFonts,
     fmts: Fmts,
     w_px: u32,
     h_px: u32,
-}
-
-fn make_format(
-    f: &IDWriteFactory,
-    size: f32,
-    weight: DWRITE_FONT_WEIGHT,
-    align: DWRITE_TEXT_ALIGNMENT,
-) -> Result<IDWriteTextFormat, String> {
-    make_format_family(f, crate::render::tokens::typography::FONT_FAMILY, size, weight, align)
-}
-
-fn make_format_family(
-    f: &IDWriteFactory,
-    family: &str,
-    size: f32,
-    weight: DWRITE_FONT_WEIGHT,
-    align: DWRITE_TEXT_ALIGNMENT,
-) -> Result<IDWriteTextFormat, String> {
-    let family = HSTRING::from(family);
-    let locale = HSTRING::from("en-us");
-    unsafe {
-        let fmt = f
-            .CreateTextFormat(
-                PCWSTR(family.as_ptr()),
-                None,
-                weight,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                PCWSTR(locale.as_ptr()),
-            )
-            .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
-        let _ = fmt.SetTextAlignment(align);
-        let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        Ok(fmt)
-    }
-}
-
-/// True when the installed font collection has `name` (Segoe Fluent Icons is Windows 11 only).
-fn family_exists(f: &IDWriteFactory, name: &str) -> bool {
-    unsafe {
-        let mut coll: Option<IDWriteFontCollection> = None;
-        if f.GetSystemFontCollection(&mut coll, false).is_err() {
-            return false;
-        }
-        let Some(coll) = coll else { return false };
-        let wide = HSTRING::from(name);
-        let (mut idx, mut exists) = (0u32, BOOL(0));
-        coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool()
-    }
 }
 
 unsafe fn create_target_bitmap(
@@ -287,23 +235,15 @@ impl Gfx {
 
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
-            let normal = DWRITE_FONT_WEIGHT_NORMAL;
-            let icon_fluent = family_exists(&dw, crate::render::icons::FONT_FLUENT);
-            let icon_family = if icon_fluent {
-                crate::render::icons::FONT_FLUENT
-            } else {
-                crate::render::icons::FONT_MDL2
-            };
+            let fonts = fonts::load_app_fonts(&dw);
             let fmts = Fmts {
-                badge_icon: make_format_family(&dw, icon_family, 12.0, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                icon_fluent,
-                label: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                label_right: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-                label_center: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                small: make_format(&dw, L::FONT_SMALL, normal, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                small_right: make_format(&dw, L::FONT_SMALL, normal, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-                group_header: make_format(&dw, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                title: make_format(&dw, L::FONT_TITLE, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                label: fonts.create_text_format(&dw, L::FONT_BODY, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                label_right: fonts.create_text_format(&dw, L::FONT_BODY, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                label_center: fonts.create_text_format(&dw, L::FONT_BODY, 400, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                small: fonts.create_text_format(&dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                small_right: fonts.create_text_format(&dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                group_header: fonts.create_text_format(&dw, 11.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                title: fonts.create_text_format(&dw, L::FONT_TITLE, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             };
 
             let dcomp: IDCompositionDevice =
@@ -326,6 +266,7 @@ impl Gfx {
                 _dcomp_visual: visual,
                 factory: d2d_factory,
                 brush,
+                _fonts: fonts,
                 fmts,
                 w_px: w,
                 h_px: h,
@@ -1158,8 +1099,13 @@ impl Win {
 
         // Live Notch / Pill island shell floating over the gradient wallpaper.
         let glass = flag_at(&self.json, "/appearance/glass");
+        let glass_style = GlassStyle::parse(
+            self.cur("/appearance/glassStyle")
+                .and_then(|v| v.as_str())
+                .unwrap_or("regular"),
+        );
         let tint_pct = self.cur("/appearance/glassTint").and_then(|v| v.as_f64()).unwrap_or(85.0) as f32;
-        let tint = (tint_pct / 100.0).clamp(0.0, 1.0);
+        let tint_u8 = tint_pct.round().clamp(0.0, 100.0) as u8;
         let cx = area.x + area.w * 0.5;
         let (rect, radii, ears) = preview_shell(self.preview_t, cx, area.y, 168.0, 28.0, 12.0);
 
@@ -1170,13 +1116,15 @@ impl Win {
         }
 
         if glass {
-            let fill_alpha = (tint * 0.84 + 0.10).clamp(0.10, 0.94);
+            let fill_alpha = glass_style.base_alpha(tint_u8);
             p.squircle(rect, radii, ears, Rgba::hex(0x0A0A0D, fill_alpha));
-            // Subtle frosted white sheen scales inversely with tint darkness.
-            let frost = (0.14 * (1.0 - tint * 0.65)).clamp(0.03, 0.14);
+            // Top inner glass gloss reflects Regular vs Clear translucency.
+            let frost = (glass_style.gloss_top_alpha() * (1.15 - (tint_u8 as f32 / 100.0) * 0.45))
+                .clamp(0.04, 0.24);
             p.squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, frost));
-            // Crisp Liquid Glass specular rim.
-            p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, 0.34), 1.0);
+            // Crisp Liquid Glass specular rim (brighter catch on Clear).
+            let (rim_top, _, _) = glass_style.rim_alphas();
+            p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, rim_top), 1.0);
         } else {
             p.squircle(rect, radii, ears, Rgba::hex(0x000000, 1.0));
             p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, 0.10), 0.75);
@@ -1193,8 +1141,12 @@ impl Win {
 
         // Bottom-left caption badge over subtle dark scrim for WCAG contrast over wallpaper.
         let shape_name = if self.preview_t > 0.5 { "Pill" } else { "Notch" };
+        let style_name = match glass_style {
+            GlassStyle::Regular => "Regular",
+            GlassStyle::Clear => "Clear",
+        };
         let caption = if glass {
-            format!("{shape_name} \u{00B7} Liquid Glass {}%", tint_pct.round() as i32)
+            format!("{shape_name} \u{00B7} {style_name} Glass {}%", tint_u8)
         } else {
             format!("{shape_name} \u{00B7} Solid Obsidian")
         };

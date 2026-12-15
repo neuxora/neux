@@ -4,7 +4,7 @@
 use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
 use crate::render::motion::Motion;
 use crate::render::pages::{Peek, PeekAction, PeekSource};
-use crate::render::icons::{self, Icon};
+use crate::render::icons::{self, Icon, SymbolEffect};
 use crate::render::tokens::{colors, compact_layout as cl, icon_size, peek_layout as kl, Rgba, TextStyle};
 use crate::render::ui_compact::{control_button, Face};
 use crate::render::ui_expanded::HitRect;
@@ -46,10 +46,25 @@ pub fn draw(
     let right = pill.right() - cl::INSET;
     let (icon, accent) = look(peek.source);
 
-    // Leading tile: tinted circle + accent glyph (no gray card).
+    // Leading tile: tinted circle + animated accent glyph (Wiggle for Bell/Timer alerts, Bounce for Water).
     let tile = 28.0;
+    let elapsed = peek.shown_at.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
+    let effect = match peek.source {
+        PeekSource::Task(..) | PeekSource::Focus | PeekSource::FocusSummary => SymbolEffect::Wiggle,
+        PeekSource::Water | PeekSource::Meeting => SymbolEffect::Bounce,
+    };
     comp.fill_squircle((left, cy - tile * 0.5, left + tile, cy + tile * 0.5), tile * 0.5, accent.fade(0.20 * alpha));
-    icons::draw(comp, icon, (left + tile * 0.5, cy), icon_size::COMPACT, accent, alpha);
+    icons::draw_animated(
+        comp,
+        icon,
+        (left + tile * 0.5, cy),
+        icon_size::COMPACT,
+        accent,
+        alpha,
+        effect,
+        elapsed,
+        comp.reduced_motion.get(),
+    );
 
     // Round controls, right aligned.
     let buttons = peek.buttons();

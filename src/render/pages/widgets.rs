@@ -477,6 +477,12 @@ pub fn draw(
                 }
             }
         }
+        // Subtle 1 px top specular hairline on inner dark widget card (Apple HIG dark card).
+        comp.fill_squircle(
+            (sq.0 + wl::CARD_RADIUS, sq.1 + 0.5, sq.2 - wl::CARD_RADIUS, sq.1 + 1.5),
+            0.5,
+            colors::GLASS_SPECULAR.with_alpha((0.12 + 0.08 * h) * alpha),
+        );
 
         if content.title == "This Week" {
             draw_this_week_card(comp, r, content, alpha);
@@ -487,7 +493,26 @@ pub fn draw(
         } else {
             let inner_l = r.left + 12.0;
             let inner_r = r.right - 12.0;
-            icons::draw(comp, content.icon, (inner_l + 6.0, r.top + 14.0), icon_size::INLINE - 1.0, colors::TEXT_TERTIARY, alpha);
+            let (eff, eff_t) = if h > 0.01 {
+                match content.icon {
+                    Icon::Sun | Icon::Brightness | Icon::Settings => (icons::SymbolEffect::Rotate, h * 0.25),
+                    Icon::WaterDrop | Icon::Bell => (icons::SymbolEffect::Bounce, h * 0.18),
+                    _ => (icons::SymbolEffect::None, 0.0),
+                }
+            } else {
+                (icons::SymbolEffect::None, 0.0)
+            };
+            icons::draw_animated(
+                comp,
+                content.icon,
+                (inner_l + 6.0, r.top + 14.0),
+                icon_size::INLINE - 1.0,
+                colors::TEXT_TERTIARY,
+                alpha,
+                eff,
+                eff_t,
+                comp.reduced_motion.get(),
+            );
             comp.text(
                 &content.title.to_uppercase(),
                 TextStyle::Caption,

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 
 use crate::render::compositor::{rect, Align, LayerFx, NativeCompositor, PillRect};
-use crate::render::icons::{self, Icon};
+use crate::render::icons::{self, Icon, SymbolEffect};
 use crate::render::motion::MotionPreset;
 use crate::render::pages::common::{is_hot, mix, Ui};
 use crate::render::text_input::{classify_key, KeyAction, TextBuffer};
@@ -389,15 +389,25 @@ fn draw_body(
     hits.ask_tab = HitRect::new(left, ty, left + ask_w, ty + th);
     hits.translate_tab = HitRect::new(left + ask_w, ty, left + ask_w + tr_w, ty + th);
     comp.fill_squircle((left, ty, left + ask_w + tr_w, ty + th), th * 0.5, colors::FILL);
+    comp.stroke_squircle((left, ty, left + ask_w + tr_w, ty + th), th * 0.5, 1.0, colors::GLASS_SPECULAR.with_alpha(0.12));
     let t = ui.spring("ask.tab", ask.translate as u8 as f32, MotionPreset::Content);
     let (a, b) = (hits.ask_tab, hits.translate_tab);
     let (sl, sr) = (a.left + (b.left - a.left) * t, a.right + (b.right - a.right) * t);
     comp.fill_squircle((sl + 2.0, ty + 2.0, sr - 2.0, ty + th - 2.0), th * 0.5 - 2.0, colors::FILL_PRESSED);
+    comp.stroke_squircle(
+        (sl + 2.0, ty + 2.0, sr - 2.0, ty + th - 2.0),
+        th * 0.5 - 2.0,
+        1.0,
+        colors::GLASS_SPECULAR.with_alpha(0.22),
+    );
+    let reduced = comp.reduced_motion.get();
     for (i, (r, icon, label)) in [(a, Icon::Sparkle, "Ask"), (b, Icon::Globe, "Translate")].into_iter().enumerate() {
         let on = 1.0 - (t - i as f32).abs().min(1.0);
         let h = ui.hover_t(&format!("ask.tab{i}"), r);
         let col = mix(mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY.fade(0.8), h), colors::TEXT_PRIMARY, on);
-        icons::draw(comp, icon, (r.left + 18.0, ty + th * 0.5), icon_size::INLINE, col, 1.0);
+        let bt = if h > 0.02 && h < 0.98 { h * 0.20 } else { 0.0 };
+        let eff = if bt > 0.0 { SymbolEffect::Bounce } else { SymbolEffect::None };
+        icons::draw_animated(comp, icon, (r.left + 18.0, ty + th * 0.5), icon_size::INLINE, col, 1.0, eff, bt, reduced);
         comp.text(label, TextStyle::Caption, rect(r.left + 32.0, r.top, r.right - 6.0, r.bottom), col, Align::Leading);
     }
     hits.close = HitRect::new(right - th, ty, right, ty + th);
@@ -405,6 +415,9 @@ fn draw_body(
     let ch = ui.hover_t("ask.close", c);
     comp.with_layer(press_fx(ui, "ask.close", c), |comp| {
         comp.fill_squircle((c.left, ty, c.right, ty + th), th * 0.5, fill_t(ch));
+        if ch > 0.02 {
+            comp.stroke_squircle((c.left, ty, c.right, ty + th), th * 0.5, 1.0, colors::GLASS_SPECULAR.with_alpha(0.16 * ch));
+        }
         icons::draw(comp, Icon::Close, (right - th * 0.5, ty + th * 0.5), 12.0, colors::TEXT_PRIMARY, 1.0);
     });
 
@@ -460,6 +473,9 @@ fn draw_body(
             let h = ui.hover_t(key, r);
             comp.with_layer(press_fx(ui, key, r), |comp| {
                 comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ASK_CHIP_H * 0.5, fill_t(h));
+                if h > 0.02 {
+                    comp.stroke_squircle((r.left, r.top, r.right, r.bottom), dl::ASK_CHIP_H * 0.5, 1.0, colors::GLASS_SPECULAR.with_alpha(0.16 * h));
+                }
                 icons::draw(comp, Icon::Globe, (r.left + 16.0, r.top + dl::ASK_CHIP_H * 0.5), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
                 comp.text(name, TextStyle::Caption, rect(r.left + 30.0, r.top, r.right - 10.0, r.bottom), colors::TEXT_PRIMARY, Align::Leading);
             });
