@@ -499,11 +499,13 @@ fn draw_page_indicator(
 
     let dock_t = vm.dock_t.clamp(0.0, 1.0);
 
-    // ---- Resting row: inactive dots + active capsule containing a 10 px icon of the current page
+    // ---- Resting row: minimalist muted 4.5 px dots + thin solid white 16x4.5 px active pill
+    // (icons appear only when the pointer rests >= 350 ms and opens the hover-hold dock).
+    let dot_d = 4.5f32;
     let rest_widths: Vec<f32> = (0..n)
         .map(|i| {
-            il::DOT
-                + (il::CAPSULE_W - il::DOT)
+            dot_d
+                + (il::ACTIVE_W - dot_d)
                     * vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.15)
         })
         .collect();
@@ -514,13 +516,8 @@ fn draw_page_indicator(
         let mut x = pill_cx - rest_total * 0.5;
         for (i, w) in rest_widths.iter().enumerate() {
             let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            let h = il::DOT + (il::CAPSULE_H - il::DOT) * stretch;
-            let col = colors::TEXT_PRIMARY.fade(base * (0.48 + 0.52 * stretch));
-            comp.fill_squircle((x, cy - h * 0.5, x + w, cy + h * 0.5), h * 0.5, col);
-            if stretch > 0.25 {
-                let ic = page_icon(vm.visible_pages[i].as_str());
-                icons::draw(comp, ic, (x + w * 0.5, cy), icon_size::CAPSULE, colors::ISLAND_BG, base * stretch);
-            }
+            let col = colors::TEXT_PRIMARY.fade(base * (0.38 + 0.62 * stretch));
+            comp.fill_squircle((x, cy - dot_d * 0.5, x + w, cy + dot_d * 0.5), dot_d * 0.5, col);
             if dock_t <= 0.35 {
                 hits.page_dots.push((
                     i,
@@ -538,7 +535,7 @@ fn draw_page_indicator(
         let cur_h = if reduced {
             il::DOCK_H
         } else {
-            il::CAPSULE_H + (il::DOCK_H - il::CAPSULE_H) * dock_t
+            dot_d + (il::DOCK_H - dot_d) * dock_t
         };
         let dl = pill_cx - cur_w * 0.5;
         let dr = pill_cx + cur_w * 0.5;
