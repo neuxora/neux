@@ -1,16 +1,48 @@
-//! Page 5: hydration tracker (progress bottle, amount, Drink / Refill / Snooze).
+//! Page 5: hydration tracker. Row 1: progress ring + large litres / goal / percentage, Row 2: 4 px
+//! track, Row 3: round Drink / Refill / Snooze controls (design-spec §6).
 
-use crate::render::compositor::{NativeCompositor, PillRect};
+use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
+use crate::render::icons::{self, Icon};
+use crate::render::pages::common::draw_arc_ring;
 use crate::render::pages::PageAction;
-use crate::render::tokens::{colors, page_layout as pl, water_layout as wl};
-use crate::render::ui_expanded::{
-    draw_label, draw_pill_button, fill_rrect, ExpandedHitTargets, ExpandedViewModel, HitRect,
-};
+use crate::render::tokens::{colors, d4_layout as dl, icon_size, Rgba, TextStyle};
+use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::water::{bottle_ml, goal_ml};
 
 /// `1.25 L`
 pub fn fmt_litres(ml: u32) -> String {
     format!("{:.2} L", ml as f32 / 1000.0)
+}
+
+/// Round icon control (`d` px, FILL / FILL_HOVER; `accent` = filled primary). Returns its hit rect.
+pub(crate) fn round_button(
+    comp: &NativeCompositor,
+    c: (f32, f32),
+    d: f32,
+    icon: Icon,
+    hovered: bool,
+    accent: Option<Rgba>,
+    alpha: f32,
+) -> HitRect {
+    let r = d * 0.5;
+    let (fill, fg) = match accent {
+        Some(a) => (if hovered { a } else { a.fade(0.88) }, colors::ISLAND_BG),
+        None => (if hovered { colors::FILL_HOVER } else { colors::FILL }, colors::TEXT_PRIMARY),
+    };
+    comp.fill_squircle((c.0 - r, c.1 - r, c.0 + r, c.1 + r), r, fill.fade(alpha));
+    icons::draw(comp, icon, c, icon_size::BUTTON, fg, alpha);
+    HitRect::new(c.0 - r, c.1 - r, c.0 + r, c.1 + r)
+}
+
+/// Subtitle under the litres value.
+fn sub_line(enabled: bool, intake: u32, goal: u32) -> String {
+    if !enabled {
+        "Reminders off".to_string()
+    } else if intake >= goal {
+        "Goal reached".to_string()
+    } else {
+        format!("of {} goal", fmt_litres(goal))
+    }
 }
 
 pub unsafe fn draw(
@@ -24,87 +56,79 @@ pub unsafe fn draw(
 ) {
     let w = &vm.settings.water;
     let log = &vm.pages.water.log;
-    let left = pill.left + pl::PAD;
-    let right = pill.right() - pl::PAD;
+    let left = pill.left + dl::INSET;
+    let right = pill.right() - dl::INSET;
     let frac = log.fraction(w);
+    let goal = goal_ml(w);
+    let top = content_top + 2.0;
+    let hov = |r: HitRect| vm.hover_logical.is_some_and(|(x, y)| r.contains(x, y));
 
-    // Vertical "bottle" progress bar.
-    let bar_l = left + 24.0;
-    let bar_t = content_top + 18.0;
-    let bar = HitRect::new(bar_l, bar_t, bar_l + wl::BAR_W, bar_t + wl::BAR_H);
-    fill_rrect(comp, bar, 16.0, colors::TRACK_BG, alpha);
-    if frac > 0.01 {
-        let fill_h = (wl::BAR_H * frac).max(14.0);
-        fill_rrect(
-            comp,
-            HitRect::new(bar.left, bar.bottom - fill_h, bar.right, bar.bottom),
-            16.0,
-            colors::WATER_FILL,
-            alpha * 0.9,
-        );
-    }
-    draw_label(
-        comp,
-        &format!("{}%", (frac * 100.0).round() as u32),
-        &comp.formats.caption_center,
-        bar,
-        colors::TEXT_PRIMARY,
-        alpha,
-    );
-
-    // Amount + goal.
-    let col_l = bar.right + 28.0;
-    draw_label(
-        comp,
+    // Row 1: ring with drop, litres / goal / activity window, big percentage.
+    let (cx, cy, ring_r) = (left + 32.0, top + 34.0, 30.0);
+    draw_arc_ring(comp, cx, cy, ring_r - 3.0, dl::RING_W, frac, colors::CYAN, alpha);
+    icons::draw(comp, Icon::WaterDrop, (cx, cy), icon_size::LEADING, colors::CYAN, alpha);
+    let tx = cx + ring_r + 16.0;
+    comp.text_tnum(
         &fmt_litres(log.intake_ml),
-        &comp.formats.display,
-        HitRect::new(col_l - 4.0, content_top + 10.0, right, content_top + 50.0),
-        colors::TEXT_PRIMARY,
-        alpha,
+        TextStyle::Large,
+        rect(tx, top + 4.0, tx + 220.0, top + 32.0),
+        colors::TEXT_PRIMARY.fade(alpha),
+        Align::Leading,
     );
-    // `display` is centered; keep the caption lines aligned to the same column.
-    let sub = if !w.enabled {
-        "Reminders off".to_string()
-    } else if log.intake_ml >= goal_ml(w) {
-        "Goal reached".to_string()
-    } else {
-        format!("of {} goal", fmt_litres(goal_ml(w)))
-    };
-    draw_label(
-        comp,
-        &sub,
-        &comp.formats.expanded_subtitle,
-        HitRect::new(col_l - 4.0, content_top + 50.0, right, content_top + 70.0),
-        colors::TEXT_SECONDARY,
-        alpha,
+    comp.text(
+        &sub_line(w.enabled, log.intake_ml, goal),
+        TextStyle::Body,
+        rect(tx, top + 32.0, tx + 220.0, top + 50.0),
+        colors::TEXT_SECONDARY.fade(alpha),
+        Align::Leading,
     );
-    draw_label(
-        comp,
-        &format!(
-            "Active {:02}:00-{:02}:00, {} refills today",
-            w.start_hour % 24,
-            w.end_hour % 24,
-            log.refills
-        ),
-        &comp.formats.caption,
-        HitRect::new(col_l - 4.0, content_top + 78.0, right, content_top + 94.0),
-        colors::TEXT_MUTED,
-        alpha,
+    comp.text_tnum(
+        &format!("Active {:02}:00-{:02}:00, {} refills today", w.start_hour % 24, w.end_hour % 24, log.refills),
+        TextStyle::Caption,
+        rect(tx, top + 50.0, right - 150.0, top + 66.0),
+        colors::TEXT_TERTIARY.fade(alpha),
+        Align::Leading,
+    );
+    comp.text_tnum(
+        &format!("{}%", (frac * 100.0).round() as u32),
+        TextStyle::Display,
+        rect(right - 150.0, top + 8.0, right, top + 60.0),
+        colors::CYAN.fade(alpha),
+        Align::Trailing,
     );
 
-    // Actions.
-    let by = content_bottom - wl::BTN_H - 14.0;
-    let gap = 8.0;
-    let b = |i: f32, w_: f32| HitRect::new(col_l + i, by, col_l + i + w_, by + wl::BTN_H);
-    let drink = b(0.0, wl::BTN_W + 20.0);
-    let refill = b(wl::BTN_W + 20.0 + gap, 62.0);
-    let snooze = b(wl::BTN_W + 20.0 + gap + 62.0 + gap, 66.0);
-    draw_pill_button(comp, drink, &format!("Drink +{} ml", bottle_ml(w)), vm.hover_logical, alpha, true);
-    draw_pill_button(comp, refill, "Refill", vm.hover_logical, alpha, false);
-    draw_pill_button(comp, snooze, "Snooze", vm.hover_logical, alpha, false);
-    hits.page_actions.push((PageAction::WaterDrink, drink));
-    hits.page_actions.push((PageAction::WaterRefill, refill));
-    hits.page_actions.push((PageAction::WaterSnooze, snooze));
+    // Row 2: 4 px track + caption times.
+    let ty = top + 88.0;
+    comp.fill_squircle((left, ty, right, ty + dl::TRACK_H), dl::TRACK_H * 0.5, colors::TRACK_BG.fade(alpha));
+    if frac > 0.005 {
+        let fw = ((right - left) * frac).max(dl::TRACK_H);
+        comp.fill_squircle((left, ty, left + fw, ty + dl::TRACK_H), dl::TRACK_H * 0.5, colors::CYAN.fade(alpha));
+    }
+    comp.text_tnum("0 L", TextStyle::Caption, rect(left, ty + 8.0, left + 80.0, ty + 22.0), colors::TEXT_TERTIARY.fade(alpha), Align::Leading);
+    comp.text_tnum(&fmt_litres(goal), TextStyle::Caption, rect(right - 80.0, ty + 8.0, right, ty + 22.0), colors::TEXT_TERTIARY.fade(alpha), Align::Trailing);
+
+    // Row 3: hint on the left, round controls on the right.
+    let cy = content_bottom - dl::CTRL_D * 0.5 - 2.0;
+    icons::draw(comp, Icon::WaterDrop, (left + 7.0, cy), icon_size::INLINE, colors::TEXT_SECONDARY, alpha);
+    comp.text_tnum(
+        &format!("{} ml per drink", bottle_ml(w)),
+        TextStyle::Body,
+        rect(left + 22.0, cy - 10.0, left + 220.0, cy + 10.0),
+        colors::TEXT_SECONDARY.fade(alpha),
+        Align::Leading,
+    );
+    let step = dl::CTRL_D + dl::CTRL_GAP;
+    let c3 = right - dl::CTRL_D * 0.5;
+    let spec = [
+        (c3 - 2.0 * step, Icon::WaterDrop, PageAction::WaterDrink, Some(colors::CYAN)),
+        (c3 - step, Icon::Add, PageAction::WaterRefill, None),
+        (c3, Icon::Bell, PageAction::WaterSnooze, None),
+    ];
+    for (x, icon, action, accent) in spec {
+        let probe = HitRect::new(x - dl::CTRL_D * 0.5, cy - dl::CTRL_D * 0.5, x + dl::CTRL_D * 0.5, cy + dl::CTRL_D * 0.5);
+        let r = round_button(comp, (x, cy), dl::CTRL_D, icon, hov(probe), accent, alpha);
+        hits.page_actions.push((action, r));
+    }
 }
 
 #[cfg(test)]
@@ -113,5 +137,12 @@ mod tests {
     fn litres_format() {
         assert_eq!(super::fmt_litres(1250), "1.25 L");
         assert_eq!(super::fmt_litres(0), "0.00 L");
+    }
+
+    #[test]
+    fn sub_line_states() {
+        assert_eq!(super::sub_line(false, 0, 2000), "Reminders off");
+        assert_eq!(super::sub_line(true, 2000, 2000), "Goal reached");
+        assert_eq!(super::sub_line(true, 500, 2000), "of 2.00 L goal");
     }
 }

@@ -6,6 +6,8 @@
 use serde_json::{Map, Value};
 
 use super::controls::{popup_option_at, popup_rect, seg_index_at, Rect};
+use crate::render::icons::Icon;
+use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,6 +67,27 @@ impl Section {
             Section::About => "About",
         }
     }
+
+    /// Sidebar glyph (Segoe Fluent Icons).
+    pub fn icon(self) -> Icon {
+        match self {
+            Section::General => Icon::Settings,
+            Section::Pages => Icon::Copy,
+            Section::Appearance => Icon::Sparkle,
+            Section::Display => Icon::Scan,
+            Section::Hud => Icon::Volume,
+            Section::Music => Icon::MusicNote,
+            Section::Shelf => Icon::Folder,
+            Section::Pomodoro => Icon::Timer,
+            Section::Todo => Icon::CheckboxChecked,
+            Section::Water => Icon::WaterDrop,
+            Section::Today => Icon::Bell,
+            Section::Widgets => Icon::Cloud,
+            Section::Prayer => Icon::Moon,
+            Section::AskXarr => Icon::Search,
+            Section::About => Icon::Document,
+        }
+    }
 }
 
 pub type Opts = &'static [(&'static str, &'static str)];
@@ -97,6 +120,8 @@ pub enum Ctl {
     Info,
     Version,
     Button(&'static str, Action),
+    /// Tiny live preview of the island shape (Notch / Pill) with the glass tint.
+    ShapePreview,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -125,7 +150,7 @@ pub const SIZE_OPTS: Opts = &[
     ("Extra large (150%)", "150"),
 ];
 const RING_OPTS: Opts = &[("Battery", "battery"), ("Water", "water"), ("Tasks", "tasks"), ("None", "none")];
-const STYLE_OPTS: Opts = &[("Classic", "classic"), ("Floating", "floating")];
+const STYLE_OPTS: Opts = &[("Notch", "classic"), ("Pill", "floating")];
 const THEME_OPTS: Opts = &[
     ("Obsidian", "obsidian"),
     ("Frost", "frost"),
@@ -228,9 +253,10 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Pages", Ctl::Pages),
         ],
         Section::Appearance => vec![
-            row("Notch style", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
+            row("Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
             toggle("Glass", "/appearance/glass"),
             slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
+            row("", Ctl::ShapePreview),
             row("Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
             row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
             slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
@@ -448,6 +474,7 @@ pub fn row_height(ctl: &Ctl) -> f32 {
         Ctl::Pages => PAGE_COUNT as f32 * L::PAGE_ROW_H + 8.0,
         Ctl::ApiKey => L::KEY_ROW_H,
         Ctl::Info | Ctl::Version => L::INFO_ROW_H,
+        Ctl::ShapePreview => D4::PREVIEW_H,
         _ => L::ROW_H,
     }
 }
@@ -490,7 +517,7 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
         Ctl::Button(..) => Rect::new(r - 120.0, cy(L::BUTTON_H), 120.0, L::BUTTON_H),
         Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, r - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
         Ctl::ApiKey => key_rects(lay).0,
-        Ctl::Info | Ctl::Version => Rect::new(inner_left(), lay.y, r - inner_left(), lay.h),
+        Ctl::Info | Ctl::Version | Ctl::ShapePreview => Rect::new(inner_left(), lay.y, r - inner_left(), lay.h),
     }
 }
 
@@ -752,6 +779,19 @@ mod tests {
             hit_test(&rs, &lay, &n, None, sl.x + 40.0, sl.y + 10.0, 600.0),
             Some(Hit::Slider(2))
         );
+    }
+
+    #[test]
+    fn appearance_has_shape_and_glass_controls_and_every_section_an_icon() {
+        let rs = rows(Section::Appearance);
+        assert!(matches!(rs[0].ctl, Ctl::Seg("/appearance/notchStyle", o) if o[0].0 == "Notch" && o[1].0 == "Pill"));
+        assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Toggle("/appearance/glass"))));
+        assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Slider { path: "/appearance/glassTint", .. })));
+        assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::ShapePreview)));
+        for s in SECTIONS {
+            let (f, _) = s.icon().codepoints();
+            assert!((0xE000..=0xF8FF).contains(&f));
+        }
     }
 
     #[test]

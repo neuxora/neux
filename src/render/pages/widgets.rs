@@ -3,6 +3,7 @@
 use chrono::{DateTime, NaiveDateTime, Utc};
 
 use crate::platform::system_hud::BatteryStatus;
+use crate::render::icons::Icon;
 use crate::render::tokens::Rgba;
 use crate::render::ui_expanded::HitRect;
 use crate::services::agenda::AgendaLine;
@@ -37,6 +38,7 @@ pub struct WidgetContent {
     pub sub: String,
     /// Ambient sky glow behind the card (weather).
     pub glow: Option<Rgba>,
+    pub icon: Icon,
 }
 
 pub struct WidgetsView {
@@ -75,7 +77,7 @@ pub fn sky_glow(tone: &str, hour: u32) -> Rgba {
 
 pub fn widget_content(id: &str, c: &WidgetCtx<'_>) -> WidgetContent {
     let title = widget_label(id);
-    let plain = |big: String, sub: String| WidgetContent { title, big, sub, glow: None };
+    let plain = |big: String, sub: String| WidgetContent { title, big, sub, glow: None, icon: widget_icon(id) };
     match id {
         "this_week" => {
             if c.week.is_empty() {
@@ -130,7 +132,9 @@ pub fn widget_content(id: &str, c: &WidgetCtx<'_>) -> WidgetContent {
                         None => "On battery".to_string(),
                     }
                 };
-                plain(format!("{}%", b.percent), state)
+                let mut w = plain(format!("{}%", b.percent), state);
+                w.icon = Icon::battery(b.percent.min(100) as u8, b.charging);
+                w
             }
         }
         "moon" => {
@@ -152,15 +156,49 @@ pub fn widget_content(id: &str, c: &WidgetCtx<'_>) -> WidgetContent {
             plain(big, format!("{}\n{}", countdown_label(ev), target.format("%d %b %Y")))
         }
         "weather" => match c.weather {
-            Some(w) => WidgetContent {
-                title,
-                big: format!("{:.0}\u{00B0}C", w.temp_c),
-                sub: format!("{}\nSunrise {}", w.condition, c.sunrise),
-                glow: Some(sky_glow(&w.sky_tone, chrono::Timelike::hour(&c.now))),
-            },
+            Some(w) => {
+                let hour = chrono::Timelike::hour(&c.now);
+                WidgetContent {
+                    title,
+                    big: format!("{:.0}\u{00B0}C", w.temp_c),
+                    sub: format!("{}\nSunrise {}", w.condition, c.sunrise),
+                    glow: Some(sky_glow(&w.sky_tone, hour)),
+                    icon: sky_icon(&w.sky_tone, hour),
+                }
+            }
             None => plain("--".into(), "Fetching weather...".into()),
         },
         _ => plain("--".into(), String::new()),
+    }
+}
+
+/// Fluent glyph for a widget id.
+pub fn widget_icon(id: &str) -> Icon {
+    match id {
+        "this_week" => Icon::Calendar,
+        "next_prayer" => Icon::Moon,
+        "water" => Icon::WaterDrop,
+        "focus_today" => Icon::Timer,
+        "world_clock" => Icon::Globe,
+        "battery" => Icon::Battery(10),
+        "moon" => Icon::Night,
+        "countdown" => Icon::Clock,
+        _ => Icon::Cloud,
+    }
+}
+
+/// Weather glyph for a MET-derived `sky_tone`.
+pub fn sky_icon(tone: &str, hour: u32) -> Icon {
+    let night = !(6..19).contains(&hour);
+    match tone {
+        "clear-day" if night => Icon::Moon,
+        "clear-day" => Icon::Sun,
+        "clear-night" => Icon::Moon,
+        "rain" => Icon::Rain,
+        "storm" => Icon::Storm,
+        "snow" => Icon::Snow,
+        "fog" => Icon::Fog,
+        _ => Icon::Cloud,
     }
 }
 
@@ -174,13 +212,13 @@ pub fn draw(
     content_top: f32,
     content_bottom: f32,
 ) -> WidgetsHits {
-    use crate::render::tokens::{colors, widgets_layout as wl};
-    use crate::render::ui_expanded::{draw_label, fill_rrect};
+    use crate::render::compositor::{rect, Align};
+    use crate::render::icons;
+    use crate::render::tokens::{colors, d4_layout as dl, icon_size, widgets_layout as wl, TextStyle};
 
     let mut hits = WidgetsHits::default();
-    let pad = 18.0;
-    let left = pill.left + pad;
-    let right = pill.right() - pad;
+    let left = pill.left + dl::INSET;
+    let right = pill.right() - dl::INSET;
     let w = (right - left - wl::SLOT_GAP) * 0.5;
     let top = content_top + 4.0;
     let bottom = content_bottom - 4.0;
@@ -190,52 +228,47 @@ pub fn draw(
         let r = HitRect::new(x, top, x + w, bottom);
         hits.slots[i] = r;
         let hot = hover.is_some_and(|(hx, hy)| r.contains(hx, hy));
-        let base = if hot { colors::SURFACE_ELEVATED_HOVER } else { colors::SURFACE_ELEVATED };
-        unsafe {
-            fill_rrect(comp, r, wl::CARD_RADIUS, base, alpha);
-            if let Some(g) = content.glow {
-                fill_rrect(comp, r, wl::CARD_RADIUS, g, alpha);
-            }
-            let inner_l = r.left + wl::CARD_PAD;
-            let inner_r = r.right - wl::CARD_PAD;
-            draw_label(
-                comp,
-                content.title,
-                &comp.formats.caption,
-                HitRect::new(inner_l, r.top + 10.0, inner_r, r.top + 28.0),
-                colors::TEXT_SECONDARY,
-                alpha,
+        // Black tile with a subtle FILL only (no stroke); weather adds its sky glow on top.
+        let base = if hot { colors::FILL } else { colors::SURFACE_ELEVATED };
+        let sq = (r.left, r.top, r.right, r.bottom);
+        comp.fill_squircle(sq, dl::WIDGET_RADIUS, base.fade(alpha));
+        if let Some(g) = content.glow {
+            comp.fill_squircle(sq, dl::WIDGET_RADIUS, g.fade(alpha));
+        }
+        let inner_l = r.left + wl::CARD_PAD + 2.0;
+        let inner_r = r.right - wl::CARD_PAD - 2.0;
+        icons::draw(comp, content.icon, (inner_l + 7.0, r.top + 24.0), icon_size::INLINE, colors::TEXT_SECONDARY, alpha);
+        comp.text(
+            content.title,
+            TextStyle::Caption,
+            rect(inner_l + 22.0, r.top + 14.0, inner_r, r.top + 34.0),
+            colors::TEXT_SECONDARY.fade(alpha),
+            Align::Leading,
+        );
+        let mut y = r.top + 44.0;
+        if !content.big.is_empty() {
+            let big_style = if comp.measure_text(&content.big, TextStyle::Display, true) <= inner_r - inner_l {
+                TextStyle::Display
+            } else {
+                TextStyle::Large
+            };
+            let h = if big_style == TextStyle::Display { 42.0 } else { 30.0 };
+            comp.text_tnum(&content.big, big_style, rect(inner_l, y, inner_r, y + h), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
+            y += h + 6.0;
+        }
+        for line in content.sub.lines().take(3) {
+            comp.text_tnum(line, TextStyle::Caption, rect(inner_l, y, inner_r, y + 16.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
+            y += 16.0;
+        }
+        if hot {
+            icons::draw(comp, icons::Icon::ChevronRight, (inner_r - 6.0, r.bottom - 20.0), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+            comp.text(
+                "Tap to change",
+                TextStyle::Caption,
+                rect(inner_l, r.bottom - 30.0, inner_r - 16.0, r.bottom - 10.0),
+                colors::TEXT_TERTIARY.fade(alpha),
+                Align::Leading,
             );
-            let mut y = r.top + 34.0;
-            if !content.big.is_empty() {
-                draw_label(
-                    comp,
-                    &content.big,
-                    &comp.formats.expanded_title,
-                    HitRect::new(inner_l, y, inner_r, y + wl::BIG_H),
-                    colors::TEXT_PRIMARY,
-                    alpha,
-                );
-                y += wl::BIG_H + 4.0;
-            }
-            draw_label(
-                comp,
-                &content.sub,
-                &comp.formats.caption,
-                HitRect::new(inner_l, y, inner_r, r.bottom - 26.0),
-                colors::TEXT_SECONDARY,
-                alpha,
-            );
-            if hot {
-                draw_label(
-                    comp,
-                    "Tap to change",
-                    &comp.formats.caption_center,
-                    HitRect::new(r.left, r.bottom - 22.0, r.right, r.bottom - 6.0),
-                    colors::TEXT_MUTED,
-                    alpha,
-                );
-            }
         }
     }
     hits
@@ -284,6 +317,19 @@ mod tests {
         let week = [line];
         let c = ctx(&s, &week, &bat, None);
         assert_eq!(widget_content("this_week", &c).big, "1 upcoming");
+    }
+
+    #[test]
+    fn every_widget_has_an_icon_and_weather_follows_the_sky() {
+        assert_eq!(widget_icon("water"), Icon::WaterDrop);
+        assert_eq!(widget_icon("countdown"), Icon::Clock);
+        assert_eq!(sky_icon("clear-day", 12), Icon::Sun);
+        assert_eq!(sky_icon("clear-day", 23), Icon::Moon);
+        assert_eq!(sky_icon("storm", 12), Icon::Storm);
+        let s = WidgetsSettings::default();
+        let bat = BatteryStatus { percent: 40, charging: true, has_battery: true, ..BatteryStatus::default() };
+        let c = ctx(&s, &[], &bat, None);
+        assert_eq!(widget_content("battery", &c).icon, Icon::battery(40, true));
     }
 
     #[test]

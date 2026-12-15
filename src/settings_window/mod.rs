@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1SolidColorBrush,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
 };
@@ -31,7 +31,7 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
@@ -61,24 +61,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, LoadCursorW, LoadIconW,
-    RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    IDC_ARROW, IDI_APPLICATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_EX_APPWINDOW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, KillTimer, LoadCursorW,
+    LoadIconW, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW,
+    CS_VREDRAW, IDC_ARROW, IDI_APPLICATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW,
+    WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
 
 use crate::platform::autostart;
 use crate::platform::events::{AppEvent, EventBus};
 use crate::platform::monitors::{enumerate_monitors, MonitorInfo};
+use crate::render::motion::{Motion, MotionPreset};
+use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::Rgba;
 use crate::services::dpapi;
 use crate::services::store::SettingsStore;
 use controls::{
-    clamp_scroll, edit_text, mask, popup_rect, reorder, row_index_at, slider_value_to_x,
-    slider_x_to_value, Fmts, Painter, Rect,
+    clamp_scroll, edit_text, mask, popup_rect, preview_shell, reorder, row_index_at,
+    slider_value_to_x, slider_x_to_value, Fmts, Painter, Rect,
 };
 use sections::{Action, Ctl, Hit, Row, RowLayout, Section, SECTIONS};
 
@@ -88,6 +90,9 @@ pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const SLIDER_APPLY_INTERVAL: Duration = Duration::from_millis(60);
 const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
+/// Animation frame timer (springs: toggle knobs, segmented capsule, sidebar highlight, preview).
+const TIMER_ANIM: usize = 1;
+const ANIM_FRAME_MS: u32 = 16;
 
 /// Post-v1 hook: a GitHub Releases updater plugs in here. v1 performs no network I/O.
 pub fn check_for_updates() -> String {
@@ -109,6 +114,7 @@ struct Gfx {
     dcomp: IDCompositionDevice,
     _dcomp_target: IDCompositionTarget,
     _dcomp_visual: IDCompositionVisual,
+    factory: ID2D1Factory1,
     brush: ID2D1SolidColorBrush,
     fmts: Fmts,
     w_px: u32,
@@ -121,7 +127,17 @@ fn make_format(
     weight: DWRITE_FONT_WEIGHT,
     align: DWRITE_TEXT_ALIGNMENT,
 ) -> Result<IDWriteTextFormat, String> {
-    let family = HSTRING::from(crate::render::tokens::typography::FONT_FAMILY);
+    make_format_family(f, crate::render::tokens::typography::FONT_FAMILY, size, weight, align)
+}
+
+fn make_format_family(
+    f: &IDWriteFactory,
+    family: &str,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+    align: DWRITE_TEXT_ALIGNMENT,
+) -> Result<IDWriteTextFormat, String> {
+    let family = HSTRING::from(family);
     let locale = HSTRING::from("en-us");
     unsafe {
         let fmt = f
@@ -139,6 +155,20 @@ fn make_format(
         let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         Ok(fmt)
+    }
+}
+
+/// True when the installed font collection has `name` (Segoe Fluent Icons is Windows 11 only).
+fn family_exists(f: &IDWriteFactory, name: &str) -> bool {
+    unsafe {
+        let mut coll: Option<IDWriteFontCollection> = None;
+        if f.GetSystemFontCollection(&mut coll, false).is_err() {
+            return false;
+        }
+        let Some(coll) = coll else { return false };
+        let wide = HSTRING::from(name);
+        let (mut idx, mut exists) = (0u32, BOOL(0));
+        coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool()
     }
 }
 
@@ -236,7 +266,15 @@ impl Gfx {
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
             let normal = DWRITE_FONT_WEIGHT_NORMAL;
+            let icon_fluent = family_exists(&dw, crate::render::icons::FONT_FLUENT);
+            let icon_family = if icon_fluent {
+                crate::render::icons::FONT_FLUENT
+            } else {
+                crate::render::icons::FONT_MDL2
+            };
             let fmts = Fmts {
+                icon: make_format_family(&dw, icon_family, D4::SIDEBAR_ICON, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                icon_fluent,
                 label: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 label_right: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 label_center: make_format(&dw, L::FONT_BODY, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?,
@@ -263,6 +301,7 @@ impl Gfx {
                 dcomp,
                 _dcomp_target: dcomp_target,
                 _dcomp_visual: visual,
+                factory: d2d_factory,
                 brush,
                 fmts,
                 w_px: w,
@@ -331,6 +370,17 @@ struct Win {
     last_slider_apply: Instant,
     tracking: bool,
     close_requested: bool,
+    /// Keyed springs (design-spec §7): toggle knobs, segmented capsule, sidebar highlight, preview.
+    motion: Motion,
+    last_frame: Instant,
+    /// Per-row spring value: toggle 0..1 / segmented fractional index (refreshed each frame).
+    anim: Vec<f32>,
+    /// Per-page-row visibility toggle spring (Pages section).
+    page_anim: Vec<f32>,
+    /// Sidebar highlight position as a fractional section index.
+    side_pos: f32,
+    /// Shape preview morph: 0 = Notch, 1 = Pill.
+    preview_t: f32,
 }
 
 thread_local! {
@@ -367,6 +417,10 @@ fn monitor_title(idx: usize, m: &MonitorInfo) -> String {
     } else {
         format!("Display {} ({}x{})", idx + 1, m.width, m.height)
     }
+}
+
+fn flag_at(root: &Value, path: &str) -> bool {
+    sections::json_at(root, path).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
 fn valid_hex_color(s: &str) -> bool {
@@ -817,23 +871,58 @@ impl Win {
 
     // ---- rendering ----
 
+    /// Refresh every spring (once per frame) and cache the values the painters read.
+    fn step_anim(&mut self) {
+        let flag = |s: &Self, p: &str| s.cur(p).and_then(|v| v.as_bool()).unwrap_or(false);
+        let (reduced, fast) = (flag(self, "/appearance/reducedMotion"), flag(self, "/appearance/fastAnimation"));
+        self.motion.configure(reduced, fast);
+        let dt = self.last_frame.elapsed().as_secs_f32();
+        self.last_frame = Instant::now();
+        self.motion.step(dt);
+
+        let sec = format!("{:?}", self.section);
+        let mut anim = vec![0.0; self.rows.len()];
+        for (i, a) in anim.iter_mut().enumerate() {
+            let (target, preset) = match self.rows[i].ctl {
+                Ctl::Toggle(p) => (flag_at(&self.json, p) as u8 as f32, MotionPreset::Press),
+                Ctl::Seg(..) => (self.selected_option(i).unwrap_or(0) as f32, MotionPreset::Content),
+                _ => continue,
+            };
+            *a = self.motion.spring(&format!("{sec}:{i}"), target, preset);
+        }
+        self.anim = anim;
+
+        let hidden = self.string_list("/pages/hidden");
+        self.page_anim = self
+            .pages_order()
+            .iter()
+            .map(|id| {
+                let on = !hidden.contains(id) as u8 as f32;
+                self.motion.spring(&format!("pg:{id}"), on, MotionPreset::Press)
+            })
+            .collect();
+
+        let idx = SECTIONS.iter().position(|s| *s == self.section).unwrap_or(0);
+        self.side_pos = self.motion.spring("side", idx as f32, MotionPreset::Page);
+        let pill = self.cur("/appearance/notchStyle").and_then(|v| v.as_str()) == Some("floating");
+        self.preview_t = self.motion.spring("shape", pill as u8 as f32, MotionPreset::Content);
+    }
+
     fn render(&mut self) {
+        self.step_anim();
         let p = Painter {
             ctx: &self.gfx.ctx,
+            factory: &self.gfx.factory,
             brush: &self.gfx.brush,
             f: &self.gfx.fmts,
         };
         unsafe {
             p.ctx.BeginDraw();
-            p.ctx.Clear(Some(&L::BG.to_d2d()));
+            p.ctx.Clear(Some(&D4::CONTENT_BG.to_d2d()));
         }
-        let win = Rect::new(0.0, 0.0, L::WIN_W, L::WIN_H);
 
-        // Sidebar & titlebar
-        p.fill_rr(Rect::new(0.0, L::TITLEBAR_H, L::SIDEBAR_W, L::WIN_H - L::TITLEBAR_H), 0.0, L::SIDEBAR_BG);
-        p.fill_rr(Rect::new(0.0, 0.0, L::WIN_W, L::TITLEBAR_H), 0.0, L::TITLEBAR_BG);
-        p.line(0.0, L::TITLEBAR_H, L::WIN_W, L::TITLEBAR_H, L::SEPARATOR, 1.0);
-        p.line(L::SIDEBAR_W, L::TITLEBAR_H, L::SIDEBAR_W, L::WIN_H, L::SEPARATOR, 1.0);
+        // Sidebar (#1C1C1E) on black; the colour step is the only divider (no strokes).
+        p.fill_rr(Rect::new(0.0, L::TITLEBAR_H, L::SIDEBAR_W, L::WIN_H - L::TITLEBAR_H), 0.0, D4::SIDEBAR_BG);
         p.text(
             "XarrIsland Settings",
             Rect::new(L::PAD, 0.0, 240.0, L::TITLEBAR_H),
@@ -862,15 +951,21 @@ impl Win {
         let (mx, my) = (mr.x + mr.w * 0.5, mr.y + mr.h * 0.5);
         p.line(mx - 5.0, my, mx + 5.0, my, L::TEXT, 1.5);
 
+        // Selection capsule slides between items (spring), hover only tints.
+        let top = sidebar_item_rect(0);
+        p.fill_rr(
+            Rect::new(top.x, top.y + self.side_pos * L::SIDEBAR_ITEM_H, top.w, top.h),
+            L::CTL_RADIUS,
+            L::SIDEBAR_SEL,
+        );
         for (i, s) in SECTIONS.iter().enumerate() {
             let r = sidebar_item_rect(i);
-            if *s == self.section {
-                p.fill_rr(r, L::CTL_RADIUS, L::SIDEBAR_SEL);
-            } else if self.hover_side == Some(i) {
+            if *s != self.section && self.hover_side == Some(i) {
                 p.fill_rr(r, L::CTL_RADIUS, L::HOVER);
             }
             let col = if *s == self.section { L::TEXT } else { L::TEXT_DIM };
-            p.text(s.title(), Rect::new(r.x + 12.0, r.y, r.w - 16.0, r.h), &p.f.label, col);
+            p.icon(s.icon(), r.x + 20.0, r.y + r.h * 0.5, col);
+            p.text(s.title(), Rect::new(r.x + 38.0, r.y, r.w - 42.0, r.h), &p.f.label, col);
         }
 
         // Scrolling content
@@ -901,13 +996,35 @@ impl Win {
                 Rgba::hex(0xFFFFFF, 0.25),
             );
         }
-        p.stroke_rr(Rect::new(0.5, 0.5, win.w - 1.0, win.h - 1.0), 0.0, L::SEPARATOR, 1.0);
 
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
+            // Keep frames coming only while a spring is moving (idle = 0 % CPU).
+            if self.motion.is_animating() {
+                let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
+            } else {
+                let _ = KillTimer(self.hwnd, TIMER_ANIM);
+            }
         }
+    }
+
+    /// Tiny live preview: the real squircle shell (Notch = flush top with ears, Pill = floating
+    /// capsule) morphing with the Shape spring, drawn at the Glass tint when Glass is on.
+    fn draw_shape_preview(&self, p: &Painter, area: Rect) {
+        p.fill_rr(area, 14.0, D4::PREVIEW_BACKDROP);
+        let glass = flag_at(&self.json, "/appearance/glass");
+        let tint = self.cur("/appearance/glassTint").and_then(|v| v.as_f64()).unwrap_or(85.0) as f32 / 100.0;
+        let alpha = if glass { tint.clamp(0.25, 1.0) } else { 1.0 };
+        let cx = area.x + area.w * 0.5;
+        let (rect, radii, ears) = preview_shell(self.preview_t, cx, area.y, 150.0, 24.0, 10.0);
+        p.squircle(rect, radii, ears, Rgba::hex(0x000000, alpha));
+        let cy = (rect.1 + rect.3) * 0.5;
+        p.text("9:41", Rect::new(rect.0 + 12.0, rect.1, 60.0, rect.3 - rect.1), &p.f.small, L::TEXT);
+        p.fill_circle(rect.2 - 14.0, cy, 3.0, D4::TOGGLE_ON);
+        let label = if self.preview_t > 0.5 { "Pill" } else { "Notch" };
+        p.text(label, Rect::new(area.x + 14.0, area.bottom() - 22.0, 120.0, 18.0), &p.f.small, L::TEXT_DIM);
     }
 
     fn draw_content(&self, p: &Painter) {
@@ -936,6 +1053,10 @@ impl Win {
                     p.text(&v, Rect::new(l, lay.y, r - l, lay.h), &p.f.label, L::TEXT);
                     continue;
                 }
+                Ctl::ShapePreview => {
+                    self.draw_shape_preview(p, Rect::new(l, lay.y + 4.0, r - l, lay.h - 8.0));
+                    continue;
+                }
                 Ctl::Pages => {
                     let order = self.pages_order();
                     let hidden = self.string_list("/pages/hidden");
@@ -947,6 +1068,7 @@ impl Win {
                             pr,
                             sections::page_label(id),
                             !hidden.contains(id),
+                            self.page_anim.get(k).copied().unwrap_or(1.0),
                             hov,
                             dragging,
                             sections::page_toggle_rect(pr),
@@ -972,8 +1094,8 @@ impl Win {
             p.text(row.label, label_rect, &p.f.label, L::TEXT);
             match row.ctl {
                 Ctl::Toggle(path) => {
-                    let on = self.cur(path).and_then(|v| v.as_bool()).unwrap_or(false);
-                    p.toggle(rect, on, matches!(hover, Some(Hit::Toggle(h)) if h == i));
+                    let t = self.anim.get(i).copied().unwrap_or_else(|| flag_at(&self.json, path) as u8 as f32);
+                    p.toggle(rect, t, matches!(hover, Some(Hit::Toggle(h)) if h == i));
                 }
                 Ctl::Slider { path, min, max, step, suffix } => {
                     let v = self.cur(path).and_then(|v| v.as_f64()).unwrap_or(min as f64) as f32;
@@ -988,7 +1110,8 @@ impl Win {
                         Some(Hit::Seg(h, o)) if h == i => Some(o),
                         _ => None,
                     };
-                    p.segmented(rect, &labels, self.selected_option(i), hs);
+                    let pos = self.anim.get(i).copied().unwrap_or(0.0);
+                    p.segmented(rect, &labels, self.selected_option(i), pos, hs);
                 }
                 Ctl::Drop(..) | Ctl::Monitor => {
                     let labels = self.option_labels(i);
@@ -1193,6 +1316,12 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             last_slider_apply: Instant::now(),
             tracking: false,
             close_requested: false,
+            motion: Motion::new(),
+            last_frame: Instant::now(),
+            anim: Vec::new(),
+            page_anim: Vec::new(),
+            side_pos: 0.0,
+            preview_t: 0.0,
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
@@ -1302,6 +1431,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             WM_KILLFOCUS => {
                 w.commit_text();
                 w.invalidate();
+            }
+            WM_TIMER if wparam.0 == TIMER_ANIM => {
+                w.invalidate();
+                result = Some(LRESULT(0));
             }
             WM_DPICHANGED => {
                 let dpi = (wparam.0 & 0xFFFF) as u32;
