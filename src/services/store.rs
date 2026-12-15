@@ -77,6 +77,8 @@ pub struct GeneralSettings {
     pub gestures: bool,
     /// Mic/camera dots, foreground-app focus nudge.
     pub context_aware: bool,
+    /// Downloads folder temp files become Live Activities (applies on restart).
+    pub download_activities: bool,
 }
 
 impl Default for GeneralSettings {
@@ -96,6 +98,7 @@ impl Default for GeneralSettings {
             fullscreen_allowlist: Vec::new(),
             gestures: true,
             context_aware: true,
+            download_activities: true,
         }
     }
 }

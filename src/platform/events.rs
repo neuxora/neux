@@ -119,6 +119,8 @@ pub enum AppEvent {
     PrivacyChanged { mic: Option<String>, cam: Option<String> },
     /// F1: category of the foreground app changed.
     ForegroundChanged(crate::platform::foreground::AppCategory),
+    /// G3: download activity from the Downloads folder watcher.
+    Activity(crate::services::activities::ActivityMsg),
     RequestExit,
 }
 

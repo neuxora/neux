@@ -2,6 +2,7 @@ pub mod audio_devices;
 pub mod audio_pulse;
 pub mod autostart;
 pub mod clipboard;
+pub mod downloads;
 pub mod events;
 pub mod foreground;
 pub mod fullscreen;

@@ -20,6 +20,12 @@ pub enum ActState {
     Failed,
 }
 
+/// What clicking the activity pill does (G3). In-process only, never on the CLI wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActAction {
+    OpenPath(std::path::PathBuf),
+}
+
 /// Wire message (CLI -> running instance).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivityMsg {
@@ -31,6 +37,8 @@ pub struct ActivityMsg {
     pub state: ActState,
     #[serde(default)]
     pub clear: bool,
+    #[serde(skip)]
+    pub action: Option<ActAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +48,7 @@ pub struct Activity {
     pub value: Option<u8>,
     pub state: ActState,
     pub updated: Instant,
+    pub action: Option<ActAction>,
 }
 
 #[derive(Debug, Default)]
@@ -64,8 +73,11 @@ impl Activities {
             }
             a.state = m.state;
             a.updated = now;
+            if m.action.is_some() {
+                a.action = m.action;
+            }
         } else {
-            self.items.push(Activity { id: m.id, label: m.label, value, state: m.state, updated: now });
+            self.items.push(Activity { id: m.id, label: m.label, value, state: m.state, updated: now, action: m.action });
         }
     }
 
@@ -102,7 +114,7 @@ pub fn parse_cli(args: &[String]) -> Option<Result<ActivityMsg, String>> {
 }
 
 fn parse_activity_args(args: &[String]) -> Result<ActivityMsg, String> {
-    let mut m = ActivityMsg { id: String::new(), label: String::new(), value: None, state: ActState::Running, clear: false };
+    let mut m = ActivityMsg { id: String::new(), label: String::new(), value: None, state: ActState::Running, clear: false, action: None };
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -140,7 +152,7 @@ mod tests {
     }
 
     fn msg(id: &str, value: Option<u8>, state: ActState) -> ActivityMsg {
-        ActivityMsg { id: id.into(), label: id.into(), value, state, clear: false }
+        ActivityMsg { id: id.into(), label: id.into(), value, state, clear: false, action: None }
     }
 
     #[test]

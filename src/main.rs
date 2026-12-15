@@ -2247,6 +2247,10 @@ mod win_app {
                         }
                         need_render |= self.audio_pulse_active.load(Ordering::Relaxed);
                     }
+                    AppEvent::Activity(m) => {
+                        self.activities.apply(m, Instant::now());
+                        need_render = true;
+                    }
                     AppEvent::SysPulseUpdated(p) => {
                         self.sys_pulse = p;
                         need_render = true;
@@ -2471,6 +2475,16 @@ mod win_app {
                     }
                 }
                 if self.current_pill_rect().contains_logical(lx, ly) {
+                    // G3: a finished download's pill opens the file (via Deferred::OpenUrl).
+                    let act = if self.mode == 3 && self.settings.general.live_activities {
+                        self.activities.primary().and_then(|(a, _)| a.action.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(crate::services::activities::ActAction::OpenPath(p)) = act {
+                        self.pending_url = Some(p.to_string_lossy().into_owned());
+                        return;
+                    }
                     if !self.settings.appearance.open_click && self.can_toggle_compact_lyrics() {
                         self.toggle_compact_lyrics();
                     } else {
@@ -2835,6 +2849,9 @@ mod win_app {
             crate::platform::audio_pulse::spawn(bus.clone(), audio_pulse_active);
             crate::platform::privacy::spawn_privacy_watcher(bus.clone());
             crate::platform::foreground::spawn_foreground_watcher(bus.clone());
+            if settings.general.download_activities {
+                crate::platform::downloads::spawn(bus.clone());
+            }
             service_registry.sync_with_settings(&bus, &settings);
 
             // Debug-only smoke hook: open the Settings window at startup.
