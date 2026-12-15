@@ -863,4 +863,19 @@ mod tests {
         assert!((pill_idle.corner_radius - pill_idle.height * 0.5).abs() < 0.01);
         assert_eq!(PILL_EXPANDED.width, 520.0);
     }
+
+    #[test]
+    fn lyric_mode_width_quantizes_and_clamps() {
+        // Short / zero / negative widths clamp to LYRIC_W_MIN (220).
+        assert_eq!(lyric_mode_width(0.0, 80.0), LYRIC_W_MIN);
+        assert_eq!(lyric_mode_width(-20.0, 0.0), LYRIC_W_MIN);
+        assert_eq!(lyric_mode_width(100.0, 80.0), LYRIC_W_MIN);
+        // Mid widths round up to the next 24 px step.
+        assert_eq!(lyric_mode_width(161.0, 80.0), 264.0);
+        assert_eq!(lyric_mode_width(184.0, 80.0), 264.0); // exact multiple (264)
+        assert_eq!(lyric_mode_width(185.0, 80.0), 288.0);
+        // Huge widths clamp to LYRIC_W_MAX (480).
+        assert_eq!(lyric_mode_width(600.0, 80.0), LYRIC_W_MAX);
+        assert_eq!(lyric_mode_width(400.0, 80.0), LYRIC_W_MAX);
+    }
 }

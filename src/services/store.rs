@@ -666,4 +666,12 @@ mod tests {
 
         let _ = fs::remove_file(&tmp);
     }
+
+    #[test]
+    fn music_compact_lyrics_defaults_false_when_absent() {
+        let parsed: MusicSettings =
+            serde_json::from_str(r#"{"showLyrics":true,"lyricsEarlier":0.6}"#).unwrap();
+        assert!(parsed.show_lyrics);
+        assert!(!parsed.compact_lyrics);
+    }
 }

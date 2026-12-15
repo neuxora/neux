@@ -210,6 +210,8 @@ mod win_app {
         indicator_hot: bool,
         /// Page indicator has expanded into the hover-hold icon dock.
         dock_open: bool,
+        /// Last non-gap compact lyric pill width (preserved across instrumental gaps).
+        last_lyric_width: f32,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -391,6 +393,59 @@ mod win_app {
         fn current_lyric_line(&self) -> Option<&str> {
             let i = self.current_lyric_index()?;
             Some(self.lyrics.as_ref()?.synced[i].text.as_str())
+        }
+
+        fn has_synced_lyrics(&self) -> bool {
+            self.lyrics.as_ref().is_some_and(|r| !r.synced.is_empty())
+        }
+
+        /// `(current non-empty lyric, next non-empty lyric)` for compact lyric mode.
+        fn compact_lyric_pair(&self) -> (Option<&str>, Option<&str>) {
+            if !self.settings.music.show_lyrics || !self.media.has_session {
+                return (None, None);
+            }
+            let Some(res) = self.lyrics.as_ref() else {
+                return (None, None);
+            };
+            if res.synced.is_empty() {
+                return (None, None);
+            }
+            let cur_idx = self.current_lyric_index();
+            let cur = cur_idx
+                .and_then(|i| res.synced.get(i))
+                .map(|l| l.text.trim())
+                .filter(|s| !s.is_empty());
+            let start_next = cur_idx.map_or(0, |i| i + 1);
+            let next = res.synced[start_next..]
+                .iter()
+                .map(|l| l.text.trim())
+                .find(|s| !s.is_empty());
+            (cur, next)
+        }
+
+        /// Target width for compact lyric mode and whether it comes from a real line (vs gap).
+        fn compact_lyric_target_width(&self) -> (f32, bool) {
+            use crate::render::tokens::{lyric_mode_width, TextStyle, LYRIC_W_MIN};
+            use crate::render::ui_compact::COMPACT_LYRIC_CHROME_W;
+
+            if self.settings.music.show_lyrics && self.has_synced_lyrics() {
+                let (cur, next) = self.compact_lyric_pair();
+                match cur {
+                    Some(c) => {
+                        let wc = self.compositor.measure_text(c, TextStyle::Compact, false);
+                        let wn = next
+                            .map(|n| self.compositor.measure_text(n, TextStyle::Compact, false))
+                            .unwrap_or(0.0);
+                        (lyric_mode_width(wc.max(wn), COMPACT_LYRIC_CHROME_W), true)
+                    }
+                    None => (self.last_lyric_width.max(LYRIC_W_MIN), false),
+                }
+            } else {
+                let wt = self
+                    .compositor
+                    .measure_text(&self.media.title, TextStyle::Compact, false);
+                (lyric_mode_width(wt, COMPACT_LYRIC_CHROME_W), true)
+            }
         }
 
         /// Previous / current / next synced lines for the expanded music page.
@@ -708,8 +763,15 @@ mod win_app {
             } else if !self.pages.peeks.is_empty() {
                 (4, PILL_REMINDER)
             } else if self.media.has_session && !self.media.title.is_empty() {
-                if self.current_lyric_line().is_some() {
-                    (0, PILL_COMPACT_LYRICS)
+                if self.settings.music.compact_lyrics {
+                    let (w, _) = self.compact_lyric_target_width();
+                    (
+                        0,
+                        crate::render::tokens::PillGeometry {
+                            width: w,
+                            ..PILL_COMPACT_LYRICS
+                        },
+                    )
                 } else {
                     (1, PILL_COMPACT_MEDIA)
                 }
@@ -724,6 +786,12 @@ mod win_app {
         fn sync_target_springs(&mut self) {
             let prev_mode = self.mode;
             let (next_mode, target_pill) = self.compute_target_mode_and_pill();
+            if next_mode == 0 {
+                let (w, is_line) = self.compact_lyric_target_width();
+                if is_line {
+                    self.last_lyric_width = w;
+                }
+            }
             let preset = SpringPreset::for_transition(prev_mode, next_mode);
             self.mode = next_mode;
             self.overlay_state
@@ -1200,11 +1268,22 @@ mod win_app {
                     );
                 }
             } else if compact_opacity > 0.02 {
-                let lyric_owned = self.current_lyric_line().map(str::to_owned);
-                let lyric = lyric_owned.as_deref();
+                let (cur_lyric, _) = self.compact_lyric_pair();
+                let compact_line = crate::render::ui_compact::compact_lyric_display(
+                    self.settings.music.show_lyrics,
+                    self.has_synced_lyrics(),
+                    cur_lyric,
+                    &self.media.title,
+                )
+                .to_string();
                 let focus_label = self.pages.focus_label();
                 // ---- D2 ---- compact animation values (dissolve, icon pop, equalizer, lyric slide).
                 let music = self.media.has_session && !self.media.title.is_empty();
+                let fx_display = if self.settings.music.compact_lyrics {
+                    compact_line.as_str()
+                } else {
+                    ""
+                };
                 let compact_fx = crate::render::ui_compact::CompactFx::compute(
                     &mut self.motion,
                     &crate::render::ui_compact::FxInput {
@@ -1213,11 +1292,7 @@ mod win_app {
                         music,
                         minimal: self.settings.general.minimal,
                         playing: self.media.playing,
-                        display: crate::render::ui_compact::display_line(
-                            self.settings.music.show_lyrics,
-                            lyric,
-                            &self.media.title,
-                        ),
+                        display: fx_display,
                         t: anim_secs,
                         art_accent: crate::render::ui_compact::album_accent(
                             &self.compositor,
@@ -1236,7 +1311,7 @@ mod win_app {
                     active_hud: self.active_hud.as_ref(),
                     active_popup: self.active_popup.as_ref(),
                     hud_level_anim: self.springs.hud_level.value,
-                    synced_lyric_line: lyric,
+                    synced_lyric_line: Some(compact_line.as_str()),
                     clock_text: &self.clock_text,
                     date_text: &self.date_text,
                     anim_time_secs: anim_secs,
@@ -1386,6 +1461,7 @@ mod win_app {
             }
             self.lyrics_track_key = key.clone();
             self.lyrics = None;
+            self.last_lyric_width = crate::render::tokens::LYRIC_W_MIN;
 
             let title = self.media.title.clone();
             let artist = self.media.artist.clone();
@@ -1659,6 +1735,31 @@ mod win_app {
             true
         }
 
+        fn can_toggle_compact_lyrics(&self) -> bool {
+            !self.overlay_state.is_expanded()
+                && self.active_hud.is_none()
+                && self.active_popup.is_none()
+                && self.mode != 4
+                && self.media.has_session
+                && !self.media.title.is_empty()
+        }
+
+        fn toggle_compact_lyrics(&mut self) {
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_HOVER_OPEN);
+            }
+            let next = !self.settings.music.compact_lyrics;
+            if !next {
+                self.last_lyric_width = crate::render::tokens::LYRIC_W_MIN;
+            }
+            let _ = self
+                .settings_store
+                .update_patch(serde_json::json!({ "music": { "compactLyrics": next } }));
+            self.settings = self.settings_store.get();
+            self.sync_target_springs();
+            self.render_frame();
+        }
+
         fn handle_left_click(&mut self, lx: f32, ly: f32) {
             if !self.overlay_state.is_expanded() {
                 if self.mode == 4 {
@@ -1679,8 +1780,12 @@ mod win_app {
                     }
                 }
                 if self.current_pill_rect().contains_logical(lx, ly) {
-                    self.set_expanded(true);
-                    self.render_frame();
+                    if !self.settings.appearance.open_click && self.can_toggle_compact_lyrics() {
+                        self.toggle_compact_lyrics();
+                    } else {
+                        self.set_expanded(true);
+                        self.render_frame();
+                    }
                 }
                 return;
             }
@@ -1897,6 +2002,7 @@ mod win_app {
                 lyric_key: String::new(),
                 indicator_hot: false,
                 dock_open: false,
+                last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
             };
             app_state
                 .pages
@@ -2182,6 +2288,19 @@ mod win_app {
                         // ReleaseCapture sends WM_CAPTURECHANGED synchronously (re-entrant
                         // borrow of APP), so it is called after the borrow ends.
                         release_capture = true;
+                    }
+                    handled = true;
+                }
+                WM_RBUTTONUP => {
+                    let px = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let lx = px / app.compositor.effective_scale;
+                    let ly = py / app.compositor.effective_scale;
+                    if app.settings.appearance.open_click
+                        && app.can_toggle_compact_lyrics()
+                        && app.current_pill_rect().contains_logical(lx, ly)
+                    {
+                        app.toggle_compact_lyrics();
                     }
                     handled = true;
                 }
