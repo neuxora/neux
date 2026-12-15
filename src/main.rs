@@ -214,8 +214,6 @@ mod win_app {
         /// Last non-gap compact lyric pill width (preserved across instrumental gaps).
         last_lyric_width: f32,
         // ---- D6 ----
-        /// Expanded Music 2-column synced lyrics split toggle.
-        music_lyrics_open: bool,
         /// Expanded Music mute button toggle state.
         music_muted: bool,
     }
@@ -732,6 +730,15 @@ mod win_app {
             }
         }
 
+        /// Single source of truth for whether synced lyrics are active (both expanded Music 2-col
+        /// split and compact notch lyrics), gated on active playback so the user's toggle is kept.
+        fn music_lyrics_active(&self) -> bool {
+            self.settings.music.compact_lyrics
+                && self.media.has_session
+                && self.media.playing
+                && !self.media.title.is_empty()
+        }
+
         fn compute_target_mode_and_pill(&self) -> (u8, crate::render::tokens::PillGeometry) {
             let classic = self.is_classic();
             let (mode, pill) = if self.overlay_state.is_expanded() {
@@ -744,12 +751,7 @@ mod win_app {
                         .map(|s| s.as_str())
                         .unwrap_or("music");
                     let h = crate::render::tokens::page_height(id);
-                    let w = if id == "music"
-                        && self.music_lyrics_open
-                        && self.media.has_session
-                        && self.media.playing
-                        && !self.media.title.is_empty()
-                    {
+                    let w = if id == "music" && self.music_lyrics_active() {
                         crate::render::tokens::PILL_EXPANDED_LYRICS_W
                     } else {
                         PILL_EXPANDED.width
@@ -1251,15 +1253,13 @@ mod win_app {
             self.compositor
                 .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint);
 
-            // D6 ambient album-art bottom gradient glow (expanded Music lyrics ON or compact lyric mode).
-            let has_music = self.media.has_session && self.media.playing && !self.media.title.is_empty();
-            let expanded_glow = has_music
-                && self.music_lyrics_open
+            // D6/D9 ambient album-art bottom gradient glow (unified lyrics toggle in expanded & compact).
+            let lyrics_active = self.music_lyrics_active();
+            let expanded_glow = lyrics_active
                 && self.on_music_page()
                 && self.ask.is_none()
                 && expanded_opacity > 0.05;
-            let compact_glow = has_music
-                && self.settings.music.compact_lyrics
+            let compact_glow = lyrics_active
                 && self.active_hud.is_none()
                 && self.active_popup.is_none()
                 && self.mode != 4
@@ -1457,7 +1457,7 @@ mod win_app {
                     battery: &self.battery,
                     clock_text: &self.clock_text,
                     header_date: &self.header_date,
-                    music_lyrics_open: self.music_lyrics_open,
+                    music_lyrics_open: self.music_lyrics_active(),
                     music_muted: self.music_muted,
                 };
                 // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
@@ -1532,9 +1532,6 @@ mod win_app {
                     AppEvent::MediaChanged(state) => {
                         self.media = state;
                         self.media_snapshot_at = Instant::now();
-                        if !self.media.has_session || !self.media.playing {
-                            self.music_lyrics_open = false;
-                        }
                         self.maybe_fetch_lyrics();
                         self.sync_target_springs();
                         need_render = true;
@@ -1892,9 +1889,7 @@ mod win_app {
 
             // Expanded Music interactive hit targets
             if self.expanded_hits.toggle_lyrics.contains(lx, ly) {
-                self.music_lyrics_open = !self.music_lyrics_open;
-                self.sync_target_springs();
-                self.render_frame();
+                self.toggle_compact_lyrics();
             } else if self.expanded_hits.toggle_mute.contains(lx, ly) {
                 self.toggle_system_mute();
                 self.render_frame();
@@ -2077,7 +2072,6 @@ mod win_app {
                 indicator_hot: false,
                 dock_open: false,
                 last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
-                music_lyrics_open: false,
                 music_muted: false,
             };
             app_state
