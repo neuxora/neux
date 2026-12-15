@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::services::store::app_data_dir;
 
-/// Path to the DPAPI-encrypted BYOK AI key file (`%APPDATA%\XarrIsland\ai.key.bin`).
+/// Path to the DPAPI-encrypted BYOK AI key file (`%APPDATA%\Neux\ai.key.bin`).
 pub fn ai_key_path() -> PathBuf {
     app_data_dir().join("ai.key.bin")
 }
@@ -26,7 +26,7 @@ pub fn protect_bytes(plain: &[u8]) -> Result<Vec<u8>, String> {
         pbData: plain.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB::default();
-    let desc: Vec<u16> = "XarrIsland AI API Key\0".encode_utf16().collect();
+    let desc: Vec<u16> = "Neux Gemini API Key\0".encode_utf16().collect();
 
     unsafe {
         CryptProtectData(
@@ -187,12 +187,12 @@ mod tests {
     #[test]
     fn dpapi_roundtrip_and_not_plaintext() {
         let path = std::env::temp_dir().join(format!(
-            "xarrisland_dpapi_test_{}.bin",
+            "neux_dpapi_test_{}.bin",
             std::process::id()
         ));
         let _ = clear_key_at(&path);
 
-        let secret = "AIzaSyTestSecretKey_XarrIsland_12345";
+        let secret = "AIzaSyTestSecretKey_Neux_12345";
         assert!(!has_key_at(&path));
         assert!(save_key_at(&path, secret).unwrap());
         assert!(has_key_at(&path));

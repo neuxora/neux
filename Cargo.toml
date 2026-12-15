@@ -1,8 +1,8 @@
 [package]
-name = "xarrisland"
+name = "neux"
 version = "1.0.0"
-description = "XarrIsland — Pure native Rust Dynamic Island overlay for Windows"
-authors = ["XarrIsland"]
+description = "Neux — Pure native Rust Liquid Glass Dynamic Island for Windows, by neuxie"
+authors = ["neuxie"]
 edition = "2021"
 
 [dependencies]

@@ -115,7 +115,7 @@ struct OpenErApiResponse {
 async fn fetch_fresh_rates() -> Result<CurrencyRateCache, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent("XarrIsland/1.0 (+https://github.com/xarrisland/xarrisland)")
+        .user_agent("Neux/1.0")
         .build()
         .map_err(|e| format!("http client build failed: {e}"))?;
 
@@ -170,7 +170,7 @@ async fn fetch_fresh_rates() -> Result<CurrencyRateCache, String> {
 async fn fetch_open_er_fallback() -> Result<CurrencyRateCache, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent("XarrIsland/1.0 (+https://github.com/xarrisland/xarrisland)")
+        .user_agent("Neux/1.0")
         .build()
         .map_err(|e| format!("http client build failed: {e}"))?;
     let now = Utc::now().timestamp();

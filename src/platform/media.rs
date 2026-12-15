@@ -132,7 +132,7 @@ impl MediaController {
     pub fn spawn_watcher(self: &Arc<Self>, bus: EventBus) {
         let controller = Arc::clone(self);
         std::thread::Builder::new()
-            .name("xarr-smtc-media".to_string())
+            .name("neux-smtc-media".to_string())
             .spawn(move || {
                 #[cfg(windows)]
                 {
@@ -171,7 +171,7 @@ impl MediaController {
     pub fn pause_detached(&self) {
         #[cfg(windows)]
         {
-            let _ = std::thread::Builder::new().name("xarr-smtc-pause".into()).spawn(|| {
+            let _ = std::thread::Builder::new().name("neux-smtc-pause".into()).spawn(|| {
                 use windows::Win32::System::Com::{
                     CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
                 };

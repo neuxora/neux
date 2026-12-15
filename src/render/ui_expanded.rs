@@ -202,7 +202,7 @@ pub fn page_display_name(page_id: &str) -> &'static str {
         "today" => "Today",
         "widgets" => "Widgets",
         "prayer" => "Prayer Times",
-        _ => "XarrIsland",
+        _ => "Neux",
     }
 }
 
@@ -240,7 +240,7 @@ pub fn page_header_title(page_id: &str) -> &'static str {
         "today" => "Today",
         "widgets" => "Widgets",
         "prayer" => "Prayer",
-        _ => "XarrIsland",
+        _ => "Neux",
     }
 }
 

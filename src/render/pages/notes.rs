@@ -125,7 +125,7 @@ pub unsafe fn draw(
     let preview = if has_sel {
         truncate_chars(&view.items[sel_idx].text, 28)
     } else {
-        "Save a thought or ask Xarr".to_string()
+        "Save a thought or ask Neux".to_string()
     };
     put_text(
         comp,
@@ -181,7 +181,7 @@ pub unsafe fn draw(
         icons::draw(c, Icon::Sparkle, (ask_r.left + 13.0, k_center.1), 11.0, TEAL, alpha * dim);
         put_text(
             c,
-            "Ask Xarr",
+            "Ask Neux",
             TextStyle::Caption,
             HitRect::new(ask_r.left + 23.0, ask_r.top, ask_r.right - 4.0, ask_r.bottom),
             colors::TEXT_PRIMARY,

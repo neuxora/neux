@@ -47,7 +47,7 @@ pub fn should_nudge(
 /// Spawn the 1 s poller; posts only when the category changes.
 pub fn spawn_foreground_watcher(bus: EventBus) {
     std::thread::Builder::new()
-        .name("xarr-foreground".to_string())
+        .name("neux-foreground".to_string())
         .spawn(move || {
             let mut last = AppCategory::Other;
             loop {

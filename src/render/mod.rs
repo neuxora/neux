@@ -1,3 +1,4 @@
+pub mod branding;
 pub mod compositor;
 pub mod fonts;
 pub mod gestures;

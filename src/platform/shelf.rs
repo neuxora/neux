@@ -100,7 +100,9 @@ impl ShelfStore {
             let size_bytes = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
             let kind = if path_str.to_lowercase().ends_with(".url") {
                 "url"
-            } else if path_str.to_lowercase().ends_with(".xarrtext") {
+            } else if path_str.to_lowercase().ends_with(".neuxtext")
+                || path_str.to_lowercase().ends_with(".xarrtext")
+            {
                 "text"
             } else {
                 "file"
@@ -175,7 +177,7 @@ impl ShelfStore {
             let safe_title = sanitize_filename(&derived);
             (
                 "text".to_string(),
-                format!("{safe_title}-{}.xarrtext", &id[..6]),
+                format!("{safe_title}-{}.neuxtext", &id[..6]),
                 trimmed.to_string(),
             )
         };
@@ -226,7 +228,7 @@ impl ShelfStore {
             .map_err(|_| "shelf lock poisoned".to_string())?;
         if let Some(pos) = guard.iter().position(|i| i.id == id) {
             let removed = guard.remove(pos);
-            // Clean up managed `.url` / `.xarrtext` files stored inside Shelf dir.
+            // Clean up managed `.url` / `.neuxtext` files stored inside Shelf dir.
             if Path::new(&removed.path).starts_with(&self.shelf_dir) {
                 let _ = fs::remove_file(&removed.path);
             }
@@ -304,7 +306,7 @@ impl ShelfStore {
         {
             // Run DoDragDrop on a dedicated STA thread with OleInitialize so it never blocks Tauri's IPC pool.
             std::thread::Builder::new()
-                .name("xarr-ole-drag".to_string())
+                .name("neux-ole-drag".to_string())
                 .spawn(move || {
                     let _ = perform_ole_hdrop_drag(paths);
                 })

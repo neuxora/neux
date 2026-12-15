@@ -17,7 +17,7 @@ pub fn spawn_input_hook(
     settings_store: Arc<SettingsStore>,
 ) {
     std::thread::Builder::new()
-        .name("xarr-input-hook".to_string())
+        .name("neux-input-hook".to_string())
         .spawn(move || {
             #[cfg(windows)]
             run_win32_input_hook(bus, overlay_state, settings_store);

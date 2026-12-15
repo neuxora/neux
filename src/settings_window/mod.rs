@@ -21,13 +21,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry,
     ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT,
+    D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE,
+    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -70,11 +70,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, KillTimer, LoadCursorW,
-    LoadIconW, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW,
-    CS_VREDRAW, IDC_ARROW, IDI_APPLICATION, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_TIMER, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETICON,
+    WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
 
 use crate::platform::autostart;
@@ -123,7 +123,7 @@ const SIDEBAR_LIST_TOP: f32 = 132.0;
 /// Post-v1 hook: a GitHub Releases updater plugs in here. v1 performs no network I/O.
 pub fn check_for_updates() -> String {
     format!(
-        "XarrIsland v{} - update checks arrive after v1.",
+        "Neux v{} - update checks arrive after v1.",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -145,6 +145,7 @@ struct Gfx {
     brush: ID2D1SolidColorBrush,
     _fonts: ResolvedFonts,
     fmts: Fmts,
+    logo: Option<ID2D1Bitmap>,
     w_px: u32,
     h_px: u32,
 }
@@ -264,6 +265,8 @@ impl Gfx {
             dcomp_target.SetRoot(&visual).map_err(|e| format!("SetRoot: {e}"))?;
             dcomp.Commit().map_err(|e| format!("Commit: {e}"))?;
 
+            let logo = crate::render::branding::decode_neux_logo_d2d(&ctx);
+
             Ok(Self {
                 _d3d: d3d,
                 swap,
@@ -277,6 +280,7 @@ impl Gfx {
                 brush,
                 _fonts: fonts,
                 fmts,
+                logo,
                 w_px: w,
                 h_px: h,
             })
@@ -1326,7 +1330,7 @@ impl Win {
             p.line(ccx - 2.6, ccy + 2.6, ccx + 2.6, ccy - 2.6, L::TEXT, 1.3);
         }
 
-        // Apple-ID-style XarrIsland Identity Header Card directly below the search bar.
+        // Apple-ID-style Neux Identity Header Card directly below the search bar.
         let id_r = identity_card_rect();
         let id_active = !self.is_searching() && self.section == Section::About;
         let id_bg = if id_active {
@@ -1344,29 +1348,34 @@ impl Win {
         p.fill_rr(id_r, 12.0, id_bg);
         p.stroke_rr(id_r, 12.0, id_border, 1.0);
 
-        // Mini glowing Dynamic Island squircle badge on the left of the identity card.
+        // Real Neux logo (WIC-decoded `neux-icon.png`) on the left of the identity card.
         let badge_r = Rect::new(id_r.x + 8.0, id_r.y + 8.0, 32.0, 32.0);
-        let badge_bounds = (badge_r.x, badge_r.y, badge_r.right(), badge_r.bottom());
-        p.squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0x1D2848, 1.0));
-        // Soft ambient blue/violet glow inside the mini icon tile.
-        p.fill_circle(badge_r.x + 11.0, badge_r.y + 10.0, 11.0, Rgba::hex(0x0A84FF, 0.34));
-        p.fill_circle(badge_r.x + 22.0, badge_r.y + 22.0, 10.0, Rgba::hex(0xBF5AF2, 0.30));
-        p.stroke_squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
-        // Mini obsidian Dynamic Island pill centered inside the badge.
-        let pill_r = Rect::new(badge_r.x + 4.5, badge_r.y + 11.5, 23.0, 9.0);
-        p.fill_rr(pill_r, 4.5, Rgba::hex(0x050507, 1.0));
-        p.stroke_rr(pill_r, 4.5, Rgba::hex(0xFFFFFF, 0.28), 0.75);
-        p.fill_circle(pill_r.right() - 5.0, pill_r.y + 4.5, 1.6, D4::TOGGLE_ON);
+        if let Some(bmp) = self.gfx.logo.as_ref() {
+            unsafe {
+                p.ctx.DrawBitmap(
+                    bmp,
+                    Some(&badge_r.to_d2d()),
+                    1.0,
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    None,
+                    None,
+                );
+            }
+        } else {
+            let badge_bounds = (badge_r.x, badge_r.y, badge_r.right(), badge_r.bottom());
+            p.squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0x1D2848, 1.0));
+            p.stroke_squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
+        }
 
-        // Identity text: bold "XarrIsland" + muted "Dynamic Island · v1.0".
+        // Identity text: bold "Neux" + muted "by neuxie · v1.0".
         p.text(
-            "XarrIsland",
+            "Neux",
             Rect::new(id_r.x + 48.0, id_r.y + 7.0, id_r.w - 54.0, 18.0),
             &p.f.label_bold,
             Rgba::hex(0xFFFFFF, 1.0),
         );
         p.text(
-            "Dynamic Island \u{00B7} v1.0",
+            "by neuxie \u{00B7} v1.0",
             Rect::new(id_r.x + 48.0, id_r.y + 24.0, id_r.w - 54.0, 16.0),
             &p.f.small,
             Rgba::hex(0xFFFFFF, 0.56),
@@ -1799,7 +1808,7 @@ impl Win {
                     continue;
                 }
                 Ctl::Version => {
-                    let v = format!("XarrIsland v{}", env!("CARGO_PKG_VERSION"));
+                    let v = format!("Neux v{} \u{00B7} by neuxie", env!("CARGO_PKG_VERSION"));
                     p.text(&v, Rect::new(cl, lay.y, cr - cl, lay.h), &p.f.label, L::TEXT);
                     continue;
                 }
@@ -1953,13 +1962,15 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
 
     unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("XarrIslandSettingsWindow");
+        let class_name = w!("NeuxSettingsWindow");
+        let icon_big = crate::render::branding::load_app_icon(32);
+        let icon_small = crate::render::branding::load_app_icon(16);
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: icon_big,
             lpszClassName: class_name,
             ..Default::default()
         };
@@ -1985,7 +1996,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW,
             class_name,
-            w!("XarrIsland Settings"),
+            w!("Neux Settings"),
             WS_POPUP | WS_MINIMIZEBOX,
             x,
             y,
@@ -1997,6 +2008,9 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             None,
         )
         .map_err(|e| format!("Settings CreateWindowExW failed: {e}"))?;
+
+        let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon_small.0 as isize));
+        let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon_big.0 as isize));
 
         // Windows 11 dark mode, rounded corners (DWMWCP_ROUND = 2), specular border, and
         // dark translucent Transient/Acrylic backdrop (DWMSBT_TRANSIENTWINDOW = 3);

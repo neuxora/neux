@@ -29,7 +29,7 @@ pub fn build_request(system: &str, history: &[Turn], prompt: &str) -> Value {
 /// System prompt for chat, aware of the local date/time.
 pub fn chat_system(now_local: &str) -> String {
     format!(
-        "You are Xarr, a concise assistant inside a Windows desktop overlay. \
+        "You are Neux, a concise assistant inside a Windows desktop overlay. \
          Answer in plain text (no markdown tables), in as few sentences as needed. \
          Current local date/time: {now_local}."
     )

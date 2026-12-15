@@ -353,7 +353,7 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
         let bus = bus.clone();
         let store = Arc::clone(&settings_store);
         std::thread::Builder::new()
-            .name("xarr-brightness-hud".to_string())
+            .name("neux-brightness-hud".to_string())
             .spawn(move || {
                 #[cfg(windows)]
                 run_brightness_listener(bus, store);
@@ -363,7 +363,7 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
 
     // 2. Battery, Wi-Fi, and Bluetooth popup/telemetry poller.
     std::thread::Builder::new()
-        .name("xarr-system-popups".to_string())
+        .name("neux-system-popups".to_string())
         .spawn(move || {
             let mut prev_battery = query_battery_status();
             bus.emit(AppEvent::BatteryChanged(prev_battery.clone()));
@@ -594,7 +594,7 @@ fn run_brightness_listener(bus: EventBus, settings_store: Arc<SettingsStore>) {
 
     unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("XarrIslandBrightnessWatcher");
+        let class_name = w!("NeuxBrightnessWatcher");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),

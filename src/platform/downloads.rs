@@ -94,7 +94,7 @@ pub fn spawn(bus: EventBus) {
     #[cfg(windows)]
     {
         std::thread::Builder::new()
-            .name("xarr-downloads".to_string())
+            .name("neux-downloads".to_string())
             .spawn(move || watch(bus))
             .ok();
     }

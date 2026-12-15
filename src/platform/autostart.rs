@@ -1,11 +1,13 @@
-//! Pure Win32 Registry autostart (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\XarrIsland`).
+//! Pure Win32 Registry autostart (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Neux`).
 
 #[cfg(windows)]
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 #[cfg(windows)]
-const VALUE_NAME: &str = "XarrIsland";
+const VALUE_NAME: &str = "Neux";
+#[cfg(windows)]
+const LEGACY_VALUE_NAME: &str = "XarrIsland";
 
-/// Query whether XarrIsland is currently registered to start with Windows.
+/// Query whether Neux is currently registered to start with Windows.
 pub fn is_enabled() -> bool {
     #[cfg(windows)]
     {
@@ -51,7 +53,8 @@ pub fn is_enabled() -> bool {
     }
 }
 
-/// Enable or disable XarrIsland startup in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+/// Enable or disable Neux startup in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+/// Also cleans up the legacy `"XarrIsland"` registry value if present.
 pub fn set_enabled(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -63,6 +66,10 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
 
         let subkey: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
         let name: Vec<u16> = VALUE_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        let legacy_name: Vec<u16> = LEGACY_VALUE_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
 
         unsafe {
             let mut hkey = HKEY::default();
@@ -75,6 +82,9 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
             )
             .ok()
             .map_err(|e| format!("RegOpenKeyExW failed: {e}"))?;
+
+            // Always remove the legacy XarrIsland Run entry when toggling autostart.
+            let _ = RegDeleteValueW(hkey, PCWSTR(legacy_name.as_ptr()));
 
             let res = if enabled {
                 let exe = std::env::current_exe()

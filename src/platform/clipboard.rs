@@ -208,7 +208,7 @@ impl WidgetService for ClipboardService {
         let meta_path = self.meta_path.clone();
 
         std::thread::Builder::new()
-            .name("xarr-clipboard-listener".to_string())
+            .name("neux-clipboard-listener".to_string())
             .spawn(move || {
                 #[cfg(windows)]
                 run_clipboard_listener_loop(
@@ -264,7 +264,7 @@ fn run_clipboard_listener_loop(
 
     unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("XarrIslandClipboardListener");
+        let class_name = w!("NeuxClipboardListener");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinstance.into(),

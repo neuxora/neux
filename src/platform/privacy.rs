@@ -33,7 +33,7 @@ pub struct PrivacyState {
 /// Spawn the 1 s poller.
 pub fn spawn_privacy_watcher(bus: EventBus) {
     std::thread::Builder::new()
-        .name("xarr-privacy".to_string())
+        .name("neux-privacy".to_string())
         .spawn(move || {
             let mut last = PrivacyState::default();
             loop {

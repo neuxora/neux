@@ -26,7 +26,7 @@ pub fn spawn_fullscreen_watcher(
     settings_store: Arc<SettingsStore>,
 ) {
     std::thread::Builder::new()
-        .name("xarr-fullscreen".to_string())
+        .name("neux-fullscreen".to_string())
         .spawn(move || {
             let mut is_hidden = false;
 

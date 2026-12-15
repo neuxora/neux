@@ -65,7 +65,7 @@ pub struct GeneralSettings {
     /// Show compact CPU/Net telemetry in the idle pill.
     pub compact_sys_pulse: bool,
     pub mascot: bool,
-    /// Show `xarrisland.exe activity ...` progress in the compact island.
+    /// Show `neux.exe activity ...` progress in the compact island.
     pub live_activities: bool,
     pub show_clock: bool,
     /// "battery" | "water" | "tasks" | "none"
@@ -79,7 +79,7 @@ pub struct GeneralSettings {
     pub context_aware: bool,
     /// Downloads folder temp files become Live Activities (applies on restart).
     pub download_activities: bool,
-    /// Named-pipe Local API `\\.\pipe\xarrisland` (G7, off by default, applies on restart).
+    /// Named-pipe Local API `\\.\pipe\neux` (G7, off by default, applies on restart).
     pub local_api: bool,
 }
 
@@ -466,8 +466,7 @@ impl Default for UpdatesSettings {
     }
 }
 
-/// Resolve `%APPDATA%\XarrIsland` (falling back to current dir if env is unset).
-pub fn app_data_dir() -> PathBuf {
+fn legacy_app_data_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         PathBuf::from(appdata).join("XarrIsland")
     } else if let Ok(home) = std::env::var("USERPROFILE") {
@@ -480,15 +479,74 @@ pub fn app_data_dir() -> PathBuf {
     }
 }
 
-/// Resolve `%LOCALAPPDATA%\XarrIsland`.
+fn copy_dir_recursive_missing(src: &Path, dst: &Path) {
+    let Ok(entries) = fs::read_dir(src) else {
+        return;
+    };
+    let _ = fs::create_dir_all(dst);
+    for entry in entries.flatten() {
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if src_path.is_dir() {
+            copy_dir_recursive_missing(&src_path, &dst_path);
+        } else if src_path.is_file() && !dst_path.exists() {
+            let _ = fs::copy(&src_path, &dst_path);
+        }
+    }
+}
+
+/// Zero-loss one-time migration from `%APPDATA%\XarrIsland` to `%APPDATA%\Neux`.
+/// Copies `settings.json`, `ai.key.bin`, and `data/` recursively without deleting `legacy`.
+/// No-op if `target/settings.json` already exists or `legacy` does not exist.
+pub fn migrate_legacy_dir(legacy: &Path, target: &Path) {
+    if target.join("settings.json").exists() || !legacy.exists() {
+        return;
+    }
+    if fs::create_dir_all(target).is_err() {
+        return;
+    }
+    for file in ["settings.json", "ai.key.bin"] {
+        let src = legacy.join(file);
+        let dst = target.join(file);
+        if src.is_file() && !dst.exists() {
+            let _ = fs::copy(&src, &dst);
+        }
+    }
+    let legacy_data = legacy.join("data");
+    if legacy_data.is_dir() {
+        copy_dir_recursive_missing(&legacy_data, &target.join("data"));
+    }
+}
+
+/// Resolve `%APPDATA%\Neux` (falling back to current dir if env is unset).
+/// Runs a one-time zero-loss migration from `%APPDATA%\XarrIsland` on first call.
+pub fn app_data_dir() -> PathBuf {
+    let dir = if let Ok(appdata) = std::env::var("APPDATA") {
+        PathBuf::from(appdata).join("Neux")
+    } else if let Ok(home) = std::env::var("USERPROFILE") {
+        PathBuf::from(home)
+            .join("AppData")
+            .join("Roaming")
+            .join("Neux")
+    } else {
+        PathBuf::from(".neux")
+    };
+    static MIGRATE_ONCE: std::sync::Once = std::sync::Once::new();
+    MIGRATE_ONCE.call_once(|| {
+        migrate_legacy_dir(&legacy_app_data_dir(), &dir);
+    });
+    dir
+}
+
+/// Resolve `%LOCALAPPDATA%\Neux`.
 pub fn local_data_dir() -> PathBuf {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        PathBuf::from(local).join("XarrIsland")
+        PathBuf::from(local).join("Neux")
     } else if let Ok(home) = std::env::var("USERPROFILE") {
         PathBuf::from(home)
             .join("AppData")
             .join("Local")
-            .join("XarrIsland")
+            .join("Neux")
     } else {
         app_data_dir().join("local")
     }
@@ -578,7 +636,7 @@ fn sanitize_settings(state: &mut SettingsState) {
     state.pages.order = seen;
 }
 
-/// Thread-safe settings store backed by `%APPDATA%\XarrIsland\settings.json`.
+/// Thread-safe settings store backed by `%APPDATA%\Neux\settings.json`.
 pub struct SettingsStore {
     path: PathBuf,
     state: RwLock<SettingsState>,
@@ -704,7 +762,7 @@ mod tests {
     #[test]
     fn atomic_store_roundtrip_patch_and_reset() {
         let tmp = std::env::temp_dir().join(format!(
-            "xarrisland_store_test_{}.json",
+            "neux_store_test_{}.json",
             std::process::id()
         ));
         let _ = fs::remove_file(&tmp);
@@ -766,5 +824,56 @@ mod tests {
             "appearance": { "glassStyle": "frosted_invalid" }
         }));
         assert_eq!(invalid.appearance.glass_style, "regular");
+    }
+
+    #[test]
+    fn migrate_legacy_dir_copies_files_and_is_noop_when_target_exists() {
+        let base = std::env::temp_dir().join(format!("neux_migrate_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let legacy = base.join("XarrIsland");
+        let target = base.join("Neux");
+
+        fs::create_dir_all(legacy.join("data").join("shelf")).unwrap();
+        fs::write(legacy.join("settings.json"), r#"{"general":{"size":"130"}}"#).unwrap();
+        fs::write(legacy.join("ai.key.bin"), b"encrypted-key-bytes").unwrap();
+        fs::write(legacy.join("data").join("notes.json"), r#"[{"text":"hi"}]"#).unwrap();
+        fs::write(
+            legacy.join("data").join("shelf").join("item.neuxtext"),
+            "hello",
+        )
+        .unwrap();
+
+        migrate_legacy_dir(&legacy, &target);
+
+        assert_eq!(
+            fs::read_to_string(target.join("settings.json")).unwrap(),
+            r#"{"general":{"size":"130"}}"#
+        );
+        assert_eq!(
+            fs::read(target.join("ai.key.bin")).unwrap(),
+            b"encrypted-key-bytes"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("data").join("notes.json")).unwrap(),
+            r#"[{"text":"hi"}]"#
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("data").join("shelf").join("item.neuxtext")).unwrap(),
+            "hello"
+        );
+        // Legacy directory must remain intact.
+        assert!(legacy.join("settings.json").exists());
+
+        // Second call when target/settings.json already exists must be a no-op.
+        fs::write(target.join("settings.json"), r#"{"general":{"size":"150"}}"#).unwrap();
+        fs::write(legacy.join("data").join("extra.json"), "should-not-copy").unwrap();
+        migrate_legacy_dir(&legacy, &target);
+        assert_eq!(
+            fs::read_to_string(target.join("settings.json")).unwrap(),
+            r#"{"general":{"size":"150"}}"#
+        );
+        assert!(!target.join("data").join("extra.json").exists());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

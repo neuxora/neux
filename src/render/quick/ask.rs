@@ -438,7 +438,7 @@ fn draw_body(
     } else if ask.context.is_some() {
         "Ask about the selected text"
     } else {
-        "Ask Xarr, or try 12 \u{00D7} 7 or 100 usd to idr"
+        "Ask Neux, or try 12 \u{00D7} 7 or 100 usd to idr"
     };
     let caret_x = comp.measure_text(ask.input.before_caret(), TextStyle::Body, false);
     let scroll = (caret_x - (ir - il - 4.0)).max(0.0);

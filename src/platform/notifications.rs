@@ -191,7 +191,7 @@ impl WidgetService for NotificationService {
         let bus_ref = Arc::clone(&self.bus);
 
         std::thread::Builder::new()
-            .name("xarr-notifications".to_string())
+            .name("neux-notifications".to_string())
             .spawn(move || {
                 watch_notifications_loop(running, items, dismissed, access, bus_ref);
             })

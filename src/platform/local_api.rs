@@ -1,4 +1,4 @@
-//! G7 Local API: line-delimited JSON over the named pipe `\\.\pipe\xarrisland` (default off).
+//! G7 Local API: line-delimited JSON over the named pipe `\\.\pipe\neux` (default off).
 //! Pure parsing lives in `parse_line`; the Win32 server is a single thread serving one client at a time.
 
 use serde::Deserialize;
@@ -90,7 +90,7 @@ fn handle_line(bus: &EventBus, line: &str) -> String {
 pub fn spawn(bus: EventBus) {
     #[cfg(windows)]
     {
-        std::thread::Builder::new().name("xarr-local-api".to_string()).spawn(move || serve(bus)).ok();
+        std::thread::Builder::new().name("neux-local-api".to_string()).spawn(move || serve(bus)).ok();
     }
     #[cfg(not(windows))]
     let _ = bus;
@@ -112,7 +112,7 @@ fn serve(bus: EventBus) {
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
 
-    // Owner-only DACL (OW = owner rights = the user that runs XarrIsland); nobody else, no remote.
+    // Owner-only DACL (OW = owner rights = the user that runs Neux); nobody else, no remote.
     let mut sd = PSECURITY_DESCRIPTOR::default();
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(w!("D:P(A;;GA;;;OW)"), SDDL_REVISION_1, &mut sd, None)
@@ -126,7 +126,7 @@ fn serve(bus: EventBus) {
         lpSecurityDescriptor: sd.0,
         bInheritHandle: false.into(),
     };
-    let name = w!(r"\\.\pipe\xarrisland");
+    let name = w!(r"\\.\pipe\neux");
     let mut first = true;
     loop {
         let flags = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { Default::default() };

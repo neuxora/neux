@@ -529,7 +529,7 @@ pub async fn fetch_ical_urls(urls: Vec<String>) -> Result<Vec<IcalEvent>, String
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(12))
-        .user_agent("XarrIsland/1.0 (+https://github.com/xarrisland/xarrisland)")
+        .user_agent("Neux/1.0")
         .build()
         .map_err(|e| format!("http client build failed: {e}"))?;
 

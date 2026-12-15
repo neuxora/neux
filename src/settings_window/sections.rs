@@ -63,7 +63,7 @@ impl Section {
             Section::Today => "Notifications",
             Section::Widgets => "Widgets",
             Section::Prayer => "Prayer",
-            Section::AskXarr => "Ask Xarr",
+            Section::AskXarr => "Ask Neux",
             Section::About => "About",
         }
     }
@@ -289,7 +289,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
             toggle("Minimal idle strip", "/general/minimal"),
             toggle("Compact System Pulse", "/general/compactSysPulse"),
-            group_toggle("EXPERIENCE", "Xarr mascot", "/general/mascot"),
+            group_toggle("EXPERIENCE", "Neux mascot", "/general/mascot"),
             toggle("Live Activities", "/general/liveActivities"),
             toggle("Downloads as activities (restart)", "/general/downloadActivities"),
             toggle("Local API (restart)", "/general/localApi"),
@@ -407,11 +407,11 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
             group_row("TRANSLATION", "Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
             row("Translate to", Ctl::Drop("/askXarr/translateTo", LANG_TO_OPTS)),
-            row("Shortcut: Ctrl + Alt + Space opens Ask Xarr", Ctl::Info),
+            row("Shortcut: Ctrl + Alt + Space opens Ask Neux", Ctl::Info),
             row("The key is encrypted with Windows DPAPI and never stored in settings.json.", Ctl::Info),
         ],
         Section::About => vec![
-            group_row("XARRISLAND", "", Ctl::Version),
+            group_row("NEUX", "", Ctl::Version),
             row("Pure native Rust notch overlay for Windows.", Ctl::Info),
             group_toggle("UPDATES", "Check for updates automatically", "/updates/autoCheck"),
             row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
@@ -907,7 +907,7 @@ mod tests {
 
     #[test]
     fn patched_values_apply_through_store() {
-        let tmp = std::env::temp_dir().join(format!("xarr_settings_win_{}.json", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("neux_settings_win_{}.json", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         let store = crate::services::store::SettingsStore::open_at(tmp.clone());
         let root = serde_json::to_value(store.get()).unwrap();

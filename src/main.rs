@@ -8,26 +8,26 @@ mod settings_window;
 
 #[cfg(windows)]
 fn main() {
-    // `xarrisland.exe activity ...` is a one-shot client: parse before any GUI init.
+    // `neux.exe activity ...` is a one-shot client: parse before any GUI init.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(parsed) = services::activities::parse_cli(&args) {
         let code = match parsed.and_then(win_app::send_activity) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("xarrisland: {e}");
+                eprintln!("neux: {e}");
                 1
             }
         };
         std::process::exit(code);
     }
     if let Err(e) = win_app::run() {
-        eprintln!("XarrIsland error: {e}");
+        eprintln!("Neux error: {e}");
     }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("XarrIsland native engine targets Windows.");
+    eprintln!("Neux native engine targets Windows.");
 }
 
 #[cfg(windows)]
@@ -2804,8 +2804,8 @@ mod win_app {
         use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW, WM_COPYDATA};
         let json = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
         unsafe {
-            let hwnd = FindWindowW(w!("XarrIslandOverlayWindow"), None)
-                .map_err(|_| "XarrIsland is not running".to_string())?;
+            let hwnd = FindWindowW(w!("NeuxOverlayWindow"), None)
+                .map_err(|_| "Neux is not running".to_string())?;
             let cds = COPYDATASTRUCT {
                 dwData: crate::services::activities::COPYDATA_TAG,
                 cbData: json.len() as u32,
@@ -2822,8 +2822,8 @@ mod win_app {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let _ = OleInitialize(None);
 
-            // Single-instance guard (`Local\XarrIsland.SingleInstance`).
-            let mutex_name = w!("Local\\XarrIsland.SingleInstance");
+            // Single-instance guard (`Local\Neux.SingleInstance`).
+            let mutex_name = w!("Local\\Neux.SingleInstance");
             let _mutex = CreateMutexW(None, false, mutex_name);
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 CoUninitialize();
@@ -2866,12 +2866,13 @@ mod win_app {
             monitor_ctrl.set_last_geometry(geom.clone());
 
             let hinstance = GetModuleHandleW(None).unwrap_or_default();
-            let class_name = w!("XarrIslandOverlayWindow");
+            let class_name = w!("NeuxOverlayWindow");
             let wc = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinstance.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hIcon: crate::render::branding::load_app_icon(32),
                 lpszClassName: class_name,
                 ..Default::default()
             };
@@ -2884,7 +2885,7 @@ mod win_app {
             let hwnd = CreateWindowExW(
                 ex_style,
                 class_name,
-                w!("XarrIsland"),
+                w!("Neux"),
                 WS_POPUP,
                 geom.x,
                 geom.y,
@@ -3064,11 +3065,13 @@ mod win_app {
 
             // Debug-only smoke hook: open the Settings window at startup.
             #[cfg(debug_assertions)]
-            if std::env::var_os("XARR_OPEN_SETTINGS").is_some() {
+            if std::env::var_os("NEUX_OPEN_SETTINGS").is_some()
+                || std::env::var_os("XARR_OPEN_SETTINGS").is_some()
+            {
                 if let Err(e) =
                     crate::settings_window::open(Arc::clone(&settings_store), bus.clone())
                 {
-                    eprintln!("XARR_OPEN_SETTINGS failed: {e}");
+                    eprintln!("NEUX_OPEN_SETTINGS failed: {e}");
                 }
             }
 

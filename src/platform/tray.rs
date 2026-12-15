@@ -38,16 +38,15 @@ pub fn register_taskbar_created_message() -> u32 {
     unsafe { RegisterWindowMessageW(PCWSTR(name.as_ptr())) }
 }
 
-/// Add the XarrIsland icon to the Windows notification area.
+/// Add the Neux icon to the Windows notification area.
 #[cfg(windows)]
 pub fn add_tray_icon(hwnd: windows::Win32::Foundation::HWND) -> Result<(), String> {
     use windows::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NOTIFYICONDATAW,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION};
 
     unsafe {
-        let icon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        let icon = crate::render::branding::load_app_icon(16);
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -58,7 +57,7 @@ pub fn add_tray_icon(hwnd: windows::Win32::Foundation::HWND) -> Result<(), Strin
             ..Default::default()
         };
 
-        let tip: Vec<u16> = "XarrIsland".encode_utf16().collect();
+        let tip: Vec<u16> = "Neux".encode_utf16().collect();
         for (dst, src) in nid.szTip.iter_mut().zip(tip.iter()) {
             *dst = *src;
         }
@@ -70,7 +69,7 @@ pub fn add_tray_icon(hwnd: windows::Win32::Foundation::HWND) -> Result<(), Strin
     }
 }
 
-/// Remove the XarrIsland icon from the Windows notification area on exit.
+/// Remove the Neux icon from the Windows notification area on exit.
 #[cfg(windows)]
 pub fn remove_tray_icon(hwnd: windows::Win32::Foundation::HWND) {
     use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
@@ -129,7 +128,7 @@ pub fn show_tray_context_menu(
         // Frosted Glass & Mascot
         let lbl_glass = wide("Frosted Glass");
         let _ = AppendMenuW(menu, checked(settings.appearance.glass), CMD_GLASS as usize, PCWSTR(lbl_glass.as_ptr()));
-        let lbl_mascot = wide("XarrIsland Mascot");
+        let lbl_mascot = wide("Neux Mascot");
         let _ = AppendMenuW(menu, checked(settings.general.mascot), CMD_MASCOT as usize, PCWSTR(lbl_mascot.as_ptr()));
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -186,7 +185,7 @@ pub fn show_tray_context_menu(
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
         // Exit
-        let lbl_exit = wide("Exit XarrIsland");
+        let lbl_exit = wide("Exit Neux");
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, PCWSTR(lbl_exit.as_ptr()));
 
         let mut pt = POINT::default();
