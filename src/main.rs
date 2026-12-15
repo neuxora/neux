@@ -54,7 +54,7 @@ mod win_app {
         ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, IDC_ARROW,
         MSG, SW_SHOWNOACTIVATE, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE,
         WM_CAPTURECHANGED, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+        WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
         WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
@@ -120,6 +120,17 @@ mod win_app {
     const TIMER_HUD_DISMISS: usize = 5;
     const TIMER_POPUP_DISMISS: usize = 6;
     const TIMER_DOCK_HOLD: usize = 7;
+    const TIMER_GESTURE_HOLD: usize = 8;
+
+    /// F7 press state (logical px).
+    struct GesturePress {
+        x0: f32,
+        y0: f32,
+        t0: Instant,
+        moved_max: f32,
+        hold_fired: bool,
+        dx: f32,
+    }
 
     const ANIM_FRAME_MS: u32 = 16;
     const CLOCK_TICK_MS: u32 = 1000;
@@ -178,6 +189,8 @@ mod win_app {
         dragging_out: bool,
         /// Pressed shelf card: (item id, press x, press y) in logical px.
         shelf_press: Option<(String, f32, f32)>,
+        /// F7: left press on the compact island being classified (swipe / hold / tap).
+        gesture: Option<GesturePress>,
         /// Pages 3-5 runtime (focus timer, tasks, water, calendar, reminder peeks, text input).
         pages: PagesRuntime,
         /// Text-input focus change to apply once the `APP` borrow is released.
@@ -1280,13 +1293,47 @@ mod win_app {
         fn current_pill_rect(&self) -> PillRect {
             // Hover "bump" (design-spec §7): +BUMP_DW width, +BUMP_DH height while hovering compact.
             let bump = self.motion.value("bump");
-            PillRect::centered(
+            let mut pill = PillRect::centered(
                 self.springs.width.value + self.springs.hud_bounce.value + crate::render::tokens::BUMP_DW * bump,
                 self.springs.height.value + crate::render::tokens::BUMP_DH * bump,
                 self.springs.corner_radius.value,
                 self.springs.top_offset.value,
                 self.is_classic(),
-            )
+            );
+            pill.left += self.motion.value("gesture_nx"); // F7 rubber-band nudge (0 when idle)
+            pill
+        }
+
+        /// F7: gestures are live only on the compact island with the setting on.
+        fn gestures_active(&self) -> bool {
+            self.settings.general.gestures
+                && !self.overlay_state.is_expanded()
+                && self.ask.is_none()
+        }
+
+        /// Release of a gesture press: classify and act. `Tap` keeps the old click behavior.
+        fn finish_gesture(&mut self, lx: f32, ly: f32) {
+            let Some(g) = self.gesture.take() else {
+                return;
+            };
+            self.motion.spring("gesture_nx", 0.0, MotionPreset::Bump);
+            self.ensure_anim_timer();
+            if g.hold_fired {
+                return; // Ask already opened by the hold timer
+            }
+            let held = g.t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            use crate::render::gestures::{classify_gesture, Gesture};
+            match classify_gesture(lx - g.x0, ly - g.y0, held, g.moved_max) {
+                Gesture::SwipeLeft => {
+                    let _ = self.media_ctrl.next_track();
+                }
+                Gesture::SwipeRight => {
+                    let _ = self.media_ctrl.prev_track();
+                }
+                Gesture::Hold => self.open_ask(None),
+                Gesture::Tap => self.handle_left_click(g.x0, g.y0),
+            }
+            self.render_frame();
         }
 
         fn render_frame(&mut self) {
@@ -1321,6 +1368,11 @@ mod win_app {
             let expanded = self.overlay_state.is_expanded();
             let bump_on = self.pointer_inside && !expanded && self.mode != 4;
             self.motion.spring("bump", bump_on as u8 as f32, MotionPreset::Bump);
+            let nudge = match &self.gesture {
+                Some(g) if !reduced && !g.hold_fired => crate::render::gestures::rubber_nudge(g.dx),
+                _ => 0.0,
+            };
+            self.motion.spring("gesture_nx", nudge, MotionPreset::Bump);
 
             let pill = self.current_pill_rect();
             self.compositor.update_hit_region(&pill);
@@ -2280,6 +2332,7 @@ mod win_app {
                 drop_restore: None,
                 dragging_out: false,
                 shelf_press: None,
+                gesture: None,
                 pages: PagesRuntime::new(&settings),
                 pending_focus: None,
                 notif_svc: Arc::clone(&notif_svc),
@@ -2453,6 +2506,7 @@ mod win_app {
                         TIMER_HOVER_OPEN => {
                             let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
                             if app.pointer_inside
+                                && app.gesture.is_none()
                                 && !app.settings.appearance.open_click
                                 && app.hover_open_allowed()
                             {
@@ -2482,6 +2536,18 @@ mod win_app {
                             app.sync_target_springs();
                             app.render_frame();
                         }
+                        TIMER_GESTURE_HOLD => {
+                            let _ = KillTimer(hwnd, TIMER_GESTURE_HOLD);
+                            let fire = app.gesture.as_mut().is_some_and(|g| {
+                                let ok = !g.hold_fired
+                                    && g.moved_max <= crate::render::gestures::HOLD_SLOP_PX;
+                                g.hold_fired |= ok;
+                                ok
+                            });
+                            if fire {
+                                app.open_ask(None);
+                            }
+                        }
                         TIMER_DOCK_HOLD => {
                             let _ = KillTimer(hwnd, TIMER_DOCK_HOLD);
                             if app.indicator_hot
@@ -2508,6 +2574,18 @@ mod win_app {
 
                     if app.seek_drag_ms.is_some() {
                         app.seek_drag_ms = Some(app.seek_ms_at(lx));
+                        if !app.anim_timer_active {
+                            app.render_frame();
+                        }
+                        handled = true;
+                        return;
+                    }
+
+                    if let Some(g) = app.gesture.as_mut() {
+                        let (dx, dy) = (lx - g.x0, ly - g.y0);
+                        g.dx = dx;
+                        g.moved_max = g.moved_max.max((dx * dx + dy * dy).sqrt());
+                        app.ensure_anim_timer();
                         if !app.anim_timer_active {
                             app.render_frame();
                         }
@@ -2574,7 +2652,24 @@ mod win_app {
                     // ---- D3 ---- round-control press scale until the button is released.
                     app.press_logical = Some((lx, ly));
                     app.ensure_anim_timer();
-                    if app.begin_seek(lx, ly) {
+                    if app.gestures_active() && app.current_pill_rect().contains_logical(lx, ly) {
+                        app.gesture = Some(GesturePress {
+                            x0: lx,
+                            y0: ly,
+                            t0: Instant::now(),
+                            moved_max: 0.0,
+                            hold_fired: false,
+                            dx: 0.0,
+                        });
+                        let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
+                        let _ = SetTimer(
+                            hwnd,
+                            TIMER_GESTURE_HOLD,
+                            crate::render::gestures::HOLD_MS,
+                            None,
+                        );
+                        let _ = SetCapture(hwnd);
+                    } else if app.begin_seek(lx, ly) {
                         let _ = SetCapture(hwnd);
                     } else if app.begin_shelf_press(lx, ly) {
                         let _ = SetCapture(hwnd);
@@ -2586,9 +2681,14 @@ mod win_app {
                 WM_LBUTTONUP => {
                     let px = (lparam.0 & 0xFFFF) as i16 as f32;
                     let lx = px / app.compositor.effective_scale;
+                    let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / app.compositor.effective_scale;
                     app.press_logical = None; // ---- D3 ----
                     app.ensure_anim_timer();
-                    if let Some((id, _, _)) = app.shelf_press.take() {
+                    if app.gesture.is_some() {
+                        let _ = KillTimer(hwnd, TIMER_GESTURE_HOLD);
+                        app.finish_gesture(lx, ly);
+                        release_capture = true;
+                    } else if let Some((id, _, _)) = app.shelf_press.take() {
                         // Click without drag: open. ShellExecute may pump messages, so defer.
                         deferred = Some(Deferred::Open(Arc::clone(&app.shelf), id));
                         release_capture = true;
@@ -2615,6 +2715,11 @@ mod win_app {
                 WM_CAPTURECHANGED => {
                     // Capture lost mid-drag (alt-tab, etc.): cancel without seeking.
                     app.shelf_press = None;
+                    if app.gesture.take().is_some() {
+                        let _ = KillTimer(hwnd, TIMER_GESTURE_HOLD);
+                        app.motion.spring("gesture_nx", 0.0, MotionPreset::Bump);
+                        app.ensure_anim_timer();
+                    }
                     if app.seek_drag_ms.take().is_some() {
                         app.render_frame();
                     }
@@ -2666,6 +2771,42 @@ mod win_app {
                             app.step_page(if delta < 0 { 1 } else { -1 });
                         }
                         app.render_frame();
+                    }
+                    handled = true;
+                }
+                WM_MBUTTONUP if app.gestures_active() => {
+                    let px = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let s = app.compositor.effective_scale;
+                    if app.current_pill_rect().contains_logical(px / s, py / s) {
+                        let _ = app.media_ctrl.toggle_play();
+                    }
+                    handled = true;
+                }
+                WM_MOUSEHWHEEL if app.settings.general.gestures && app.ask.is_none() => {
+                    let delta = (wparam.0 >> 16) as u16 as i16;
+                    if delta != 0 {
+                        if app.overlay_state.is_expanded() {
+                            app.end_input(true);
+                            app.step_page(if delta > 0 { 1 } else { -1 });
+                            app.render_frame();
+                        } else if app.media.has_session {
+                            let cur = app.live_position_ms();
+                            let target = if delta > 0 {
+                                cur.saturating_add(5000)
+                            } else {
+                                cur.saturating_sub(5000)
+                            };
+                            let target = if app.media.duration_ms > 0 {
+                                target.min(app.media.duration_ms)
+                            } else {
+                                target
+                            };
+                            let _ = app.media_ctrl.seek(target);
+                            app.media.position_ms = target;
+                            app.media_snapshot_at = Instant::now();
+                            app.render_frame();
+                        }
                     }
                     handled = true;
                 }
