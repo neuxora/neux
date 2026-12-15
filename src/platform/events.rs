@@ -102,6 +102,8 @@ pub enum AppEvent {
     MonitorsChanged,
     TrayAction(TrayCommand),
     LyricsUpdated { track_key: String, lyrics: LyricsResult },
+    /// Background data (agenda, weather, notification access) changed: re-render.
+    DataRefreshed,
     RequestExit,
 }
 

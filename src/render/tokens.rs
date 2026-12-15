@@ -206,3 +206,35 @@ pub mod typography {
     pub const CAPTION_SIZE: f32 = 11.0;
     pub const HUD_LABEL_SIZE: f32 = 12.5;
 }
+
+// ---- Milestone C2 (Pages 6-8): Today / Widgets Hub / Prayer layouts ----
+
+/// Today page (notifications | This Week), logical px.
+pub mod today_layout {
+    pub const TOP_PAD: f32 = 2.0;
+    pub const COL_GAP: f32 = 12.0;
+    pub const HEADER_H: f32 = 22.0;
+    pub const CLEAR_W: f32 = 46.0;
+    pub const ROW_H: f32 = 34.0;
+    pub const ROW_GAP: f32 = 4.0;
+    pub const ROW_RADIUS: f32 = 10.0;
+    pub const TEXT_MAX_CHARS: usize = 30;
+    pub const AGENDA_MAX_LINES: usize = 12;
+}
+
+/// Widgets Hub (2 slot cards), logical px.
+pub mod widgets_layout {
+    pub const SLOT_GAP: f32 = 10.0;
+    pub const CARD_RADIUS: f32 = 18.0;
+    pub const CARD_PAD: f32 = 14.0;
+    pub const BIG_H: f32 = 26.0;
+}
+
+/// Prayer Times page, logical px.
+pub mod prayer_layout {
+    pub const HEADER_H: f32 = 18.0;
+    pub const COUNTDOWN_H: f32 = 24.0;
+    pub const ROW_H: f32 = 25.0;
+    pub const ROW_GAP: f32 = 3.0;
+    pub const ROW_RADIUS: f32 = 12.0;
+}

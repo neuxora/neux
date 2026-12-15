@@ -47,6 +47,9 @@ pub struct ExpandedHitTargets {
     /// (index into clipboard items, row rect / pin chip rect)
     pub clip_rows: Vec<(usize, HitRect)>,
     pub clip_pins: Vec<(usize, HitRect)>,
+    // C2 (pages 6-8)
+    pub today: crate::render::pages::today::TodayHits,
+    pub widgets: crate::render::pages::widgets::WidgetsHits,
 }
 
 /// Snapshot of state needed to render the expanded notch.
@@ -68,6 +71,10 @@ pub struct ExpandedViewModel<'a> {
     pub clipboard_enabled: bool,
     /// An inbound OLE drag is hovering the overlay.
     pub drop_active: bool,
+    // C2 (pages 6-8): built only for the active page.
+    pub today_view: Option<crate::render::pages::today::TodayView>,
+    pub widgets_view: Option<crate::render::pages::widgets::WidgetsView>,
+    pub prayer_view: Option<crate::render::pages::prayer::PrayerView>,
     #[cfg(windows)]
     pub icons: &'a std::collections::HashMap<String, windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
 }
@@ -437,6 +444,16 @@ pub fn draw_expanded_notch(
             }
         } else if active_id == "shelf" {
             draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+        } else if let (true, Some(v)) = (active_id == "today", vm.today_view.as_ref()) {
+            hits.today = crate::render::pages::today::draw(
+                comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
+            );
+        } else if let (true, Some(v)) = (active_id == "widgets", vm.widgets_view.as_ref()) {
+            hits.widgets = crate::render::pages::widgets::draw(
+                comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
+            );
+        } else if let (true, Some(v)) = (active_id == "prayer", vm.prayer_view.as_ref()) {
+            crate::render::pages::prayer::draw(comp, pill, v, alpha, content_top, content_bottom);
         } else {
             // Preview shell for Milestone B & C pages (Shelf, Pomodoro, Todo, Water, Today, Widgets, Prayer)
             let card = D2D_RECT_F {
@@ -496,7 +513,7 @@ pub fn draw_expanded_notch(
 }
 
 #[cfg(windows)]
-unsafe fn fill_rrect(
+pub(crate) unsafe fn fill_rrect(
     comp: &crate::render::compositor::NativeCompositor,
     r: HitRect,
     radius: f32,
@@ -518,7 +535,7 @@ unsafe fn fill_rrect(
 }
 
 #[cfg(windows)]
-unsafe fn draw_label(
+pub(crate) unsafe fn draw_label(
     comp: &crate::render::compositor::NativeCompositor,
     text: &str,
     fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
@@ -757,7 +774,7 @@ unsafe fn draw_shelf_page(
 }
 
 #[cfg(windows)]
-unsafe fn draw_pill_button(
+pub(crate) unsafe fn draw_pill_button(
     comp: &crate::render::compositor::NativeCompositor,
     rect: HitRect,
     label: &str,
