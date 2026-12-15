@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(geom.effective_scale, 1.5);
         assert_eq!(geom.width, (740.0 * 1.5) as i32);
         assert_eq!(geom.height, (320.0 * 1.5) as i32);
-        assert_eq!(geom.y, 15); // 10 logical px * 1.5 DPI
+        assert_eq!(geom.y, 0); // pill offset lives inside the canvas
         assert_eq!(geom.x, (2560 - geom.width) / 2);
     }
 }

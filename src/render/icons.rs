@@ -385,7 +385,8 @@ mod tests {
         let full = check_points(1.0);
         assert_eq!(full.len(), 3);
         assert!(half.len() >= 2 && half.last() != full.last());
-        assert_eq!(*full.last().unwrap(), (0.6, -0.4));
+        let e = *full.last().unwrap();
+        assert!((e.0 - 0.6).abs() < 1e-5 && (e.1 + 0.4).abs() < 1e-5);
     }
 
     #[test]

@@ -280,18 +280,18 @@ mod win_impl {
     use windows::Win32::Foundation::{BOOL, HWND};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-        D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+        D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1GaussianBlur, CLSID_D2D1Shadow, D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1,
-        ID2D1CommandList, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
+        ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
         ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
         D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-        D2D1_CAP_STYLE_ROUND, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_DASH_STYLE_SOLID,
+        D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
         D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE,
-        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FIGURE_END_OPEN, D2D1_INTERPOLATION_MODE_LINEAR,
+        D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR,
         D2D1_LAYER_PARAMETERS1, D2D1_LINE_JOIN_ROUND, D2D1_PROPERTY_TYPE_UNKNOWN,
-        D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+        D2D1_STROKE_STYLE_PROPERTIES1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -780,7 +780,7 @@ mod win_impl {
                     .map_err(|e| format!("CreateSolidColorBrush failed: {e}"))?;
                 let round_stroke = d2d_factory
                     .CreateStrokeStyle(
-                        &D2D1_STROKE_STYLE_PROPERTIES {
+                        &D2D1_STROKE_STYLE_PROPERTIES1 {
                             startCap: D2D1_CAP_STYLE_ROUND,
                             endCap: D2D1_CAP_STYLE_ROUND,
                             dashCap: D2D1_CAP_STYLE_ROUND,
@@ -788,6 +788,7 @@ mod win_impl {
                             miterLimit: 10.0,
                             dashStyle: D2D1_DASH_STYLE_SOLID,
                             dashOffset: 0.0,
+                            transformType: windows::Win32::Graphics::Direct2D::D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
                         },
                         None,
                     )
@@ -817,7 +818,7 @@ mod win_impl {
                     icon_bitmaps: std::collections::HashMap::new(),
                     last_rgn: None,
                     text_brush,
-                    round_stroke,
+                    round_stroke: round_stroke.cast::<ID2D1StrokeStyle>().map_err(|e| format!("cast stroke: {e}"))?,
                     icon_fluent,
                     icon_formats: RefCell::new(std::collections::HashMap::new()),
                     reduced_motion: Cell::new(false),
@@ -984,7 +985,7 @@ mod win_impl {
                     sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 }
                 sink.Close().map_err(|e| format!("sink Close failed: {e}"))?;
-                Ok(geom)
+                Ok(geom.into())
             }
         }
 
@@ -1004,8 +1005,8 @@ mod win_impl {
             } else {
                 colors::ISLAND_BG
             };
-            self.text_brush.SetColor(&fill.to_d2d());
             unsafe {
+                self.text_brush.SetColor(&fill.to_d2d());
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
             }
         }
@@ -1049,7 +1050,8 @@ mod win_impl {
                 let ctx = &self.d2d_ctx;
                 let cl = ctx.CreateCommandList().ok()?;
                 let prev = self.current_target();
-                let old = ctx.GetTransform();
+                let mut old = MATRIX_IDENTITY;
+                ctx.GetTransform(&mut old);
                 ctx.SetTarget(&cl);
                 ctx.SetTransform(&MATRIX_IDENTITY);
                 self.text_brush.SetColor(&Rgba::hex(0, 1.0).to_d2d());
@@ -1198,8 +1200,8 @@ mod win_impl {
             };
             let half = size * 1.0;
             let rect = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
-            self.text_brush.SetColor(&color.to_d2d());
             unsafe {
+                self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.DrawText(
                     glyph,
                     &fmt,
@@ -1268,8 +1270,8 @@ mod win_impl {
                 return;
             }
             if let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) {
-                self.text_brush.SetColor(&color.to_d2d());
                 unsafe {
+                    self.text_brush.SetColor(&color.to_d2d());
                     self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
                 }
             }
@@ -1307,7 +1309,8 @@ mod win_impl {
             }
             let ctx = &self.d2d_ctx;
             unsafe {
-                let old = ctx.GetTransform();
+                let mut old = MATRIX_IDENTITY;
+                ctx.GetTransform(&mut old);
                 let m = mat_mul(fx.matrix(), old);
                 let blur = fx.blur_px > 0.5 && !self.blur_used.get();
                 let cl = if blur { ctx.CreateCommandList().ok() } else { None };
