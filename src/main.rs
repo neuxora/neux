@@ -270,6 +270,12 @@ mod win_app {
         happy_until: Option<Instant>,
         /// F8: whether today's water goal was already met at the last tick (None = not sampled yet).
         water_goal_met: Option<bool>,
+        /// F1: apps using the microphone / camera, foreground category, Code-focus timing, last nudge.
+        privacy_mic: Option<String>,
+        privacy_cam: Option<String>,
+        fg_category: crate::platform::foreground::AppCategory,
+        code_since: Option<Instant>,
+        last_nudge: Option<Instant>,
         /// Inline Audio Output switcher state on Music page.
         audio_picker_open: bool,
         audio_devices: Vec<crate::platform::audio_devices::AudioOutputDevice>,
@@ -1204,7 +1210,19 @@ mod win_app {
             if chime {
                 self.chime();
             }
-            if peeks_changed {
+            // F1: Code in the foreground for 3 min with the timer idle -> one "Start a focus session?" per hour.
+            let nudge = self.settings.general.context_aware
+                && crate::platform::foreground::should_nudge(
+                    self.code_since.map_or(0, |t| t.elapsed().as_secs()),
+                    !self.pages.focus.timer.running,
+                    self.overlay_state.is_expanded(),
+                    self.last_nudge.map(|t| t.elapsed().as_secs()),
+                );
+            if nudge {
+                self.last_nudge = Some(Instant::now());
+                self.pages.push_focus_nudge();
+            }
+            if peeks_changed || nudge {
                 self.sync_target_springs();
             }
             self.pages
@@ -1871,6 +1889,24 @@ mod win_app {
                 });
             }
 
+            // F1: privacy dots on the trailing edge of every compact layout (never while expanded).
+            {
+                let on = self.settings.general.context_aware;
+                let mic = self.motion.spring(
+                    "priv.mic",
+                    (on && self.privacy_mic.is_some()) as u8 as f32,
+                    MotionPreset::Content,
+                );
+                let cam = self.motion.spring(
+                    "priv.cam",
+                    (on && self.privacy_cam.is_some()) as u8 as f32,
+                    MotionPreset::Content,
+                );
+                if compact_opacity > 0.02 && (mic > 0.02 || cam > 0.02) {
+                    crate::render::ui_compact::draw_privacy_dots(&self.compositor, &pill, mic, cam, compact_opacity);
+                }
+            }
+
             if expanded_opacity > 0.05 {
                 let pages = self.visible_pages();
                 if self.active_page_idx >= pages.len() {
@@ -2110,11 +2146,13 @@ mod win_app {
                         if self.in_flow_mute() && !critical {
                             continue;
                         }
+                        let p_is_privacy = p.kind == "privacy";
                         self.active_popup = Some(p);
                         self.active_hud = None;
                         unsafe {
                             let _ = KillTimer(self.hwnd, TIMER_HUD_DISMISS);
-                            let _ = SetTimer(self.hwnd, TIMER_POPUP_DISMISS, POPUP_DISMISS_MS, None);
+                            let ms = if p_is_privacy { 2500 } else { POPUP_DISMISS_MS };
+                            let _ = SetTimer(self.hwnd, TIMER_POPUP_DISMISS, ms, None);
                         }
                         self.sync_target_springs();
                         need_render = true;
@@ -2209,6 +2247,34 @@ mod win_app {
                     AppEvent::SysPulseUpdated(p) => {
                         self.sys_pulse = p;
                         need_render = true;
+                    }
+                    AppEvent::PrivacyChanged { mic, cam } => {
+                        // First activation of each pops a 2.5 s popup (through the normal Popup path).
+                        if self.settings.general.context_aware {
+                            for (now, before, title, state) in [
+                                (&mic, &self.privacy_mic, "Microphone in use", "mic"),
+                                (&cam, &self.privacy_cam, "Camera in use", "cam"),
+                            ] {
+                                if let (Some(app), None) = (now, before) {
+                                    self.bus.emit(AppEvent::Popup(PopupEventPayload {
+                                        kind: "privacy".to_string(),
+                                        title: title.to_string(),
+                                        subtitle: app.clone(),
+                                        level: None,
+                                        state: state.to_string(),
+                                    }));
+                                }
+                            }
+                        }
+                        self.privacy_mic = mic;
+                        self.privacy_cam = cam;
+                        self.ensure_anim_timer();
+                        need_render = true;
+                    }
+                    AppEvent::ForegroundChanged(cat) => {
+                        use crate::platform::foreground::AppCategory;
+                        self.fg_category = cat;
+                        self.code_since = (cat == AppCategory::Code).then(Instant::now);
                     }
                     AppEvent::RequestExit => unsafe {
                         let _ = DestroyWindow(self.hwnd);
@@ -2721,6 +2787,11 @@ mod win_app {
                 audio_pulse_active: Arc::clone(&audio_pulse_active),
                 happy_until: None,
                 water_goal_met: None,
+                privacy_mic: None,
+                privacy_cam: None,
+                fg_category: Default::default(),
+                code_since: None,
+                last_nudge: None,
                 audio_picker_open: false,
                 audio_devices: Vec::new(),
             };
@@ -2759,6 +2830,8 @@ mod win_app {
             );
             spawn_system_hud_watchers(bus.clone(), Arc::clone(&settings_store));
             crate::platform::audio_pulse::spawn(bus.clone(), audio_pulse_active);
+            crate::platform::privacy::spawn_privacy_watcher(bus.clone());
+            crate::platform::foreground::spawn_foreground_watcher(bus.clone());
             service_registry.sync_with_settings(&bus, &settings);
 
             // Debug-only smoke hook: open the Settings window at startup.

@@ -115,6 +115,10 @@ pub enum AppEvent {
     SysPulseUpdated(crate::services::sys_pulse::SystemPulse),
     /// F4 music pulse: loopback level (0..1) and onset flag, <= 30 Hz while capturing.
     AudioLevel { level: f32, onset: bool },
+    /// F1: apps currently using the microphone / webcam (None = idle).
+    PrivacyChanged { mic: Option<String>, cam: Option<String> },
+    /// F1: category of the foreground app changed.
+    ForegroundChanged(crate::platform::foreground::AppCategory),
     RequestExit,
 }
 

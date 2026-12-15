@@ -250,6 +250,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
             toggle("Reminder sounds", "/general/sound"),
             toggle("Island gestures", "/general/gestures"),
+            toggle("Context awareness", "/general/contextAware"),
             toggle("Hide in full screen", "/general/hideFullscreen"),
         ],
         Section::Pages => vec![

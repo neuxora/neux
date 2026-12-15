@@ -75,6 +75,8 @@ pub struct GeneralSettings {
     pub fullscreen_allowlist: Vec<String>,
     /// Compact-island gestures: swipe = track skip, middle click, hold = Ask, horizontal wheel.
     pub gestures: bool,
+    /// Mic/camera dots, foreground-app focus nudge.
+    pub context_aware: bool,
 }
 
 impl Default for GeneralSettings {
@@ -93,6 +95,7 @@ impl Default for GeneralSettings {
             hide_fullscreen: true,
             fullscreen_allowlist: Vec::new(),
             gestures: true,
+            context_aware: true,
         }
     }
 }
