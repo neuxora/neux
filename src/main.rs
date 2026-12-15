@@ -298,6 +298,9 @@ mod win_app {
         mirror_frame_seq: u64,
         /// AirDrop-style ephemeral LAN QR File Share session.
         qr_share: Option<crate::services::qr_share::ShareSession>,
+        /// Interactive live screen Color Eyedropper mode (hover anywhere, Left-Click to copy, Esc/Right-Click to cancel).
+        eyedropper_active: bool,
+        eyedropper_arm_released: bool,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -1128,18 +1131,23 @@ mod win_app {
                 }
                 PreviewKind::ColorPicker => {
                     self.set_expanded(false);
-                    if let Some(sample) = crate::platform::color_picker::pick_and_copy() {
-                        self.show_transient_popup(
-                            PopupEventPayload {
-                                kind: "color".to_string(),
-                                title: sample.hex.clone(),
-                                subtitle: format!("Copied \u{00B7} {}", sample.rgb_text),
-                                level: None,
-                                state: sample.hex,
-                            },
-                            3200,
-                        );
+                    self.active_hud = None;
+                    unsafe {
+                        let _ = KillTimer(self.hwnd, TIMER_POPUP_DISMISS);
                     }
+                    self.eyedropper_active = true;
+                    self.eyedropper_arm_released = false;
+                    if let Some(sample) = crate::platform::color_picker::sample_cursor_color() {
+                        self.active_popup = Some(PopupEventPayload {
+                            kind: "color".to_string(),
+                            title: sample.hex.clone(),
+                            subtitle: "Click to pick \u{00B7} Esc".to_string(),
+                            level: None,
+                            state: sample.hex,
+                        });
+                    }
+                    self.sync_target_springs();
+                    self.ensure_anim_timer();
                 }
                 PreviewKind::QuickMirror => {
                     if self.webcam_mirror.is_some() {
@@ -1764,7 +1772,76 @@ mod win_app {
             }))
         }
 
+        /// Poll live cursor color while interactive Eyedropper mode is active.
+        fn tick_eyedropper(&mut self) {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
+            };
+            if !self.eyedropper_active {
+                return;
+            }
+            let ldown = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+            let rdown = unsafe { (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+            let esc = unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 };
+            if rdown || esc {
+                self.eyedropper_active = false;
+                self.eyedropper_arm_released = false;
+                self.active_popup = None;
+                self.sync_target_springs();
+                return;
+            }
+            let sample = crate::platform::color_picker::sample_cursor_color();
+            if !self.eyedropper_arm_released {
+                if !ldown {
+                    self.eyedropper_arm_released = true;
+                }
+            } else if ldown {
+                self.eyedropper_active = false;
+                self.eyedropper_arm_released = false;
+                if let Some(s) = sample {
+                    let hex_copy = s.hex.clone();
+                    self.tokio_rt.spawn_blocking(move || {
+                        let _ = crate::platform::clipboard::set_clipboard_unicode_text(&hex_copy);
+                    });
+                    self.chime();
+                    self.show_transient_popup(
+                        PopupEventPayload {
+                            kind: "color".to_string(),
+                            title: s.hex.clone(),
+                            subtitle: format!("Copied \u{00B7} {}", s.rgb_text),
+                            level: None,
+                            state: s.hex,
+                        },
+                        2800,
+                    );
+                } else {
+                    self.active_popup = None;
+                    self.sync_target_springs();
+                }
+                return;
+            }
+            if let Some(s) = sample {
+                let changed = self
+                    .active_popup
+                    .as_ref()
+                    .is_none_or(|p| p.kind != "color" || p.state != s.hex);
+                if changed {
+                    self.active_popup = Some(PopupEventPayload {
+                        kind: "color".to_string(),
+                        title: s.hex.clone(),
+                        subtitle: "Click to pick \u{00B7} Esc".to_string(),
+                        level: None,
+                        state: s.hex,
+                    });
+                    self.sync_target_springs();
+                }
+            }
+        }
+
         fn needs_continuous_animation(&self) -> bool {
+            if self.eyedropper_active {
+                return true;
+            }
             if !self.springs.is_settled() || self.motion.is_animating() {
                 return true;
             }
@@ -3418,6 +3495,8 @@ mod win_app {
                 mirror_frame_size: None,
                 mirror_frame_seq: 0,
                 qr_share: None,
+                eyedropper_active: false,
+                eyedropper_arm_released: false,
             };
             app_state
                 .pages
@@ -3568,6 +3647,7 @@ mod win_app {
                 WM_TIMER => {
                     match wparam.0 {
                         TIMER_ANIM => {
+                            app.tick_eyedropper();
                             app.render_frame();
                         }
                         TIMER_CLOCK => {

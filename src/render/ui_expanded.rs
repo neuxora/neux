@@ -274,10 +274,10 @@ pub fn page_icon(page_id: &str) -> crate::render::icons::Icon {
     }
 }
 
-/// Top inset of page content inside the expanded island (below the D6/D8 top status bar).
-pub const CONTENT_TOP_INSET: f32 = 32.0;
-/// Bottom space reserved for the page indicator / hover-hold icon dock.
-pub const CONTENT_BOTTOM_INSET: f32 = 24.0;
+/// Top inset of page content inside the expanded island (below the top status bar).
+pub const CONTENT_TOP_INSET: f32 = 36.0;
+/// Bottom space reserved for the page indicator / Liquid Glass Floating Dock.
+pub const CONTENT_BOTTOM_INSET: f32 = 34.0;
 
 /// Short title shown in the top-left of the D6 status bar.
 pub fn page_header_title(page_id: &str) -> &'static str {

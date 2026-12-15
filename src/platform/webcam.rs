@@ -1,9 +1,9 @@
 //! Quick Mirror (Webcam Peek) — Milestone I
 //!
-//! Captures live webcam frames on a dedicated background thread using Win32
-//! `avicap32.dll` (loaded dynamically with zero extra Cargo dependencies),
-//! converts frames to top-down premultiplied-ready BGRA, and horizontally
-//! mirrors them so the preview behaves like a real mirror.
+//! Captures live webcam frames on a dedicated background thread using Windows
+//! Media Foundation (`IMFSourceReader` with hardware/software video processing
+//! to `MFVideoFormat_RGB32`), converts frames to top-down premultiplied-ready
+//! BGRA, and horizontally mirrors them so the preview behaves like a real mirror.
 //!
 //! If no camera is attached or the camera is in use, `WebcamMirror` transitions
 //! cleanly to `MirrorStatus::Unavailable(...)` without panicking or hanging.
@@ -58,8 +58,68 @@ pub fn mirror_flip_horizontal(bgra: &mut [u8], w: usize, h: usize) {
     }
 }
 
-/// Convert raw VFW video frame bytes (`BI_RGB` 32-bit, `BI_RGB` 24-bit, or `YUY2`)
+/// Unpack a Media Foundation `MF_MT_FRAME_SIZE` attribute (`u64`):
+/// upper 32 bits = width, lower 32 bits = height.
+#[inline]
+pub(crate) fn unpack_mf_frame_size(packed: u64) -> (u32, u32) {
+    let w = (packed >> 32) as u32;
+    let h = (packed & 0xFFFF_FFFF) as u32;
+    (w, h)
+}
+
+/// Convert an `MFVideoFormat_RGB32` (32-bit BGRA / BGRX) buffer with a signed
+/// byte `stride` (positive = top-down, negative = bottom-up) into a tightly
+/// packed top-down BGRA buffer with `alpha = 255`, then horizontally mirror it.
+pub(crate) fn convert_rgb32_stride_to_mirrored_bgra(
+    raw: &[u8],
+    width: usize,
+    height: usize,
+    stride: i32,
+) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let row_bytes = width.checked_mul(4)?;
+    let abs_stride = if stride == 0 {
+        row_bytes
+    } else {
+        stride.unsigned_abs() as usize
+    };
+    if abs_stride < row_bytes {
+        return None;
+    }
+    let min_required = abs_stride
+        .checked_mul(height - 1)?
+        .checked_add(row_bytes)?;
+    if raw.len() < min_required {
+        return None;
+    }
+
+    let out_len = row_bytes.checked_mul(height)?;
+    let mut out = vec![0u8; out_len];
+    let bottom_up = stride < 0;
+
+    for dst_y in 0..height {
+        let src_y = if bottom_up { height - 1 - dst_y } else { dst_y };
+        let src_off = src_y * abs_stride;
+        let src_row = &raw[src_off..src_off + row_bytes];
+        let dst_row = &mut out[dst_y * row_bytes..(dst_y + 1) * row_bytes];
+        for x in 0..width {
+            let i = x * 4;
+            dst_row[i] = src_row[i];
+            dst_row[i + 1] = src_row[i + 1];
+            dst_row[i + 2] = src_row[i + 2];
+            dst_row[i + 3] = 255;
+        }
+    }
+
+    mirror_flip_horizontal(&mut out, width, height);
+    Some(out)
+}
+
+/// Convert raw video frame bytes (`BI_RGB` 32-bit, `BI_RGB` 24-bit, or `YUY2`)
 /// into a top-down, horizontally mirrored BGRA buffer.
+#[allow(dead_code)]
 pub(crate) fn convert_raw_to_mirrored_bgra(
     raw: &[u8],
     width: usize,
@@ -160,6 +220,7 @@ pub(crate) fn convert_raw_to_mirrored_bgra(
     Some(out)
 }
 
+#[allow(dead_code)]
 #[inline]
 fn yuv_to_bgr(y: i32, u: i32, v: i32) -> (u8, u8, u8) {
     let c = (y - 16).max(0);
@@ -256,56 +317,51 @@ fn set_status(slot: &Mutex<MirrorStatus>, next: MirrorStatus) {
 }
 
 #[cfg(windows)]
-fn has_present_camera_device() -> bool {
-    use windows::core::GUID;
-    use windows::Win32::Devices::DeviceAndDriverInstallation::{
-        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
-        SetupDiGetClassDevsW, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
-        SP_DEVINFO_DATA,
-    };
+struct CoInitGuard {
+    should_uninit: bool,
+}
 
-    // KSCATEGORY_VIDEO_CAMERA: {E5323777-F976-4F5B-9B55-B94699C46E44}
-    const KSCATEGORY_VIDEO_CAMERA: GUID =
-        GUID::from_u128(0xe5323777_f976_4f5b_9b55_b94699c46e44);
-    // GUID_DEVCLASS_CAMERA: {CA3E7AB9-B4C3-4AE6-8251-579EF933890F}
-    const GUID_DEVCLASS_CAMERA: GUID = GUID::from_u128(0xca3e7ab9_b4c3_4ae6_8251_579ef933890f);
-
-    unsafe {
-        if let Ok(hdev) = SetupDiGetClassDevsW(
-            Some(&KSCATEGORY_VIDEO_CAMERA),
-            None,
-            None,
-            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-        ) {
-            let mut iface = SP_DEVICE_INTERFACE_DATA {
-                cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-                ..Default::default()
-            };
-            let found =
-                SetupDiEnumDeviceInterfaces(hdev, None, &KSCATEGORY_VIDEO_CAMERA, 0, &mut iface)
-                    .is_ok();
-            let _ = SetupDiDestroyDeviceInfoList(hdev);
-            if found {
-                return true;
-            }
-        }
-
-        if let Ok(hdev) =
-            SetupDiGetClassDevsW(Some(&GUID_DEVCLASS_CAMERA), None, None, DIGCF_PRESENT)
-        {
-            let mut info = SP_DEVINFO_DATA {
-                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
-                ..Default::default()
-            };
-            let found = SetupDiEnumDeviceInfo(hdev, 0, &mut info).is_ok();
-            let _ = SetupDiDestroyDeviceInfoList(hdev);
-            if found {
-                return true;
+#[cfg(windows)]
+impl Drop for CoInitGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
             }
         }
     }
+}
 
-    false
+#[cfg(windows)]
+struct MfGuard;
+
+#[cfg(windows)]
+impl Drop for MfGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Media::MediaFoundation::MFShutdown();
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn query_reader_geometry(
+    reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader,
+    stream_index: u32,
+) -> Option<(u32, u32, i32)> {
+    use windows::Win32::Media::MediaFoundation::{MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE};
+
+    let current_type = reader.GetCurrentMediaType(stream_index).ok()?;
+    let packed_size = current_type.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+    let (w, h) = unpack_mf_frame_size(packed_size);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let stride = current_type
+        .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+        .map(|raw| raw as i32)
+        .unwrap_or_else(|_| (w as i32).saturating_mul(4));
+    Some((w, h, stride))
 }
 
 #[cfg(windows)]
@@ -316,228 +372,243 @@ fn run_capture_loop(
 ) {
     use std::ffi::c_void;
     use std::time::Duration;
-    use windows::core::{s, w, PCWSTR};
-    use windows::Win32::Foundation::{FreeLibrary, HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        DestroyWindow, DispatchMessageW, PeekMessageW, SendMessageW, TranslateMessage,
-        HWND_MESSAGE, MSG, PM_REMOVE,
+    use windows::Win32::Media::MediaFoundation::{
+        IMFActivate, IMFAttributes, IMFMediaSource, IMFMediaType, IMFSample, IMFSourceReader,
+        MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
+        MFEnumDeviceSources, MFMediaType_Video, MFStartup, MFVideoFormat_RGB32,
+        MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+        MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION, MFSTARTUP_NOSOCKET,
     };
-
-    const WM_CAP_START: u32 = 0x0400;
-    const WM_CAP_SET_CALLBACK_FRAME: u32 = WM_CAP_START + 5;
-    const WM_CAP_GET_USER_DATA: u32 = WM_CAP_START + 8;
-    const WM_CAP_SET_USER_DATA: u32 = WM_CAP_START + 9;
-    const WM_CAP_DRIVER_CONNECT: u32 = WM_CAP_START + 10;
-    const WM_CAP_DRIVER_DISCONNECT: u32 = WM_CAP_START + 11;
-    const WM_CAP_GET_VIDEOFORMAT: u32 = WM_CAP_START + 44;
-    const WM_CAP_SET_VIDEOFORMAT: u32 = WM_CAP_START + 45;
-    const WM_CAP_GRAB_FRAME_NOSTOP: u32 = WM_CAP_START + 61;
-
-    type CapCreateCaptureWindowWFn = unsafe extern "system" fn(
-        lpsz_window_name: PCWSTR,
-        dw_style: u32,
-        x: i32,
-        y: i32,
-        n_width: i32,
-        n_height: i32,
-        hwnd_parent: HWND,
-        n_id: i32,
-    ) -> HWND;
-
-    #[repr(C)]
-    struct VideoHdr {
-        lp_data: *mut u8,
-        dw_buffer_length: u32,
-        dw_bytes_used: u32,
-        dw_time_captured: u32,
-        dw_user: usize,
-        dw_flags: u32,
-        dw_reserved: [usize; 4],
-    }
-
-    struct CallbackContext {
-        latest: Arc<Mutex<Option<MirrorFrame>>>,
-        width: usize,
-        height: usize,
-        bit_count: u16,
-        compression: u32,
-        top_down: bool,
-        seq: u64,
-    }
-
-    unsafe extern "system" fn frame_callback(hwnd: HWND, vh: *const VideoHdr) -> LRESULT {
-        if vh.is_null() {
-            return LRESULT(1);
-        }
-        let user_ptr = SendMessageW(hwnd, WM_CAP_GET_USER_DATA, WPARAM(0), LPARAM(0)).0;
-        if user_ptr == 0 {
-            return LRESULT(1);
-        }
-        let ctx = &mut *(user_ptr as *mut CallbackContext);
-        let hdr = &*vh;
-        if hdr.lp_data.is_null() || hdr.dw_bytes_used == 0 {
-            return LRESULT(1);
-        }
-        let byte_len = (hdr.dw_bytes_used as usize).min(hdr.dw_buffer_length as usize);
-        let raw = std::slice::from_raw_parts(hdr.lp_data, byte_len);
-
-        if let Some(bgra) = convert_raw_to_mirrored_bgra(
-            raw,
-            ctx.width,
-            ctx.height,
-            ctx.bit_count,
-            ctx.compression,
-            ctx.top_down,
-        ) {
-            ctx.seq = ctx.seq.wrapping_add(1);
-            let frame = MirrorFrame {
-                bgra,
-                w: ctx.width as u32,
-                h: ctx.height as u32,
-                seq: ctx.seq,
-            };
-            if let Ok(mut g) = ctx.latest.lock() {
-                *g = Some(frame);
-            }
-        }
-        LRESULT(1)
-    }
-
-    // Fast hardware presence check avoids driver dialogs / hangs on camera-less machines.
-    if !has_present_camera_device() {
-        set_status(
-            &status,
-            MirrorStatus::Unavailable("No camera detected".to_string()),
-        );
-        return;
-    }
+    use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 
     unsafe {
-        let Ok(hmod) = LoadLibraryW(w!("avicap32.dll")) else {
-            set_status(
-                &status,
-                MirrorStatus::Unavailable("No camera detected".to_string()),
-            );
-            return;
+        let co_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _co_guard = CoInitGuard {
+            should_uninit: co_hr.is_ok(),
         };
 
-        let Some(proc_addr) = GetProcAddress(hmod, s!("capCreateCaptureWindowW")) else {
-            let _ = FreeLibrary(hmod);
+        if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
             set_status(
                 &status,
-                MirrorStatus::Unavailable("No camera detected".to_string()),
-            );
-            return;
-        };
-
-        let cap_create: CapCreateCaptureWindowWFn = std::mem::transmute(proc_addr);
-        let cap_hwnd = cap_create(w!("NeuxMirror"), 0, 0, 0, 320, 240, HWND_MESSAGE, 0);
-        if cap_hwnd.0.is_null() {
-            let _ = FreeLibrary(hmod);
-            set_status(
-                &status,
-                MirrorStatus::Unavailable("No camera detected".to_string()),
+                MirrorStatus::Unavailable("Media Foundation failed to start".to_string()),
             );
             return;
         }
+        let _mf_guard = MfGuard;
 
-        let connected =
-            SendMessageW(cap_hwnd, WM_CAP_DRIVER_CONNECT, WPARAM(0), LPARAM(0)).0 != 0;
-        if !connected {
-            let _ = DestroyWindow(cap_hwnd);
-            let _ = FreeLibrary(hmod);
-            set_status(
-                &status,
-                MirrorStatus::Unavailable("No camera detected".to_string()),
-            );
-            return;
-        }
-
-        // Inspect current format and try switching to 32-bit BI_RGB if supported.
-        let fmt_size =
-            SendMessageW(cap_hwnd, WM_CAP_GET_VIDEOFORMAT, WPARAM(0), LPARAM(0)).0 as usize;
-        let mut fmt_buf = vec![0u8; fmt_size.max(std::mem::size_of::<BITMAPINFOHEADER>())];
-        if fmt_size >= std::mem::size_of::<BITMAPINFOHEADER>() {
-            SendMessageW(
-                cap_hwnd,
-                WM_CAP_GET_VIDEOFORMAT,
-                WPARAM(fmt_buf.len()),
-                LPARAM(fmt_buf.as_mut_ptr() as isize),
-            );
-            let hdr_ptr = fmt_buf.as_mut_ptr() as *mut BITMAPINFOHEADER;
-            let mut preferred = *hdr_ptr;
-            preferred.biCompression = 0; // BI_RGB
-            preferred.biBitCount = 32;
-            preferred.biSizeImage =
-                (preferred.biWidth.unsigned_abs()) * (preferred.biHeight.unsigned_abs()) * 4;
-            let _ = SendMessageW(
-                cap_hwnd,
-                WM_CAP_SET_VIDEOFORMAT,
-                WPARAM(std::mem::size_of::<BITMAPINFOHEADER>()),
-                LPARAM(&preferred as *const BITMAPINFOHEADER as isize),
-            );
-            // Re-read the active format accepted by the driver.
-            SendMessageW(
-                cap_hwnd,
-                WM_CAP_GET_VIDEOFORMAT,
-                WPARAM(fmt_buf.len()),
-                LPARAM(fmt_buf.as_mut_ptr() as isize),
-            );
-        }
-
-        let active_hdr = *(fmt_buf.as_ptr() as *const BITMAPINFOHEADER);
-        let width = active_hdr.biWidth.unsigned_abs() as usize;
-        let height = active_hdr.biHeight.unsigned_abs() as usize;
-        if width == 0 || height == 0 {
-            let _ = SendMessageW(cap_hwnd, WM_CAP_DRIVER_DISCONNECT, WPARAM(0), LPARAM(0));
-            let _ = DestroyWindow(cap_hwnd);
-            let _ = FreeLibrary(hmod);
-            set_status(
-                &status,
-                MirrorStatus::Unavailable("Camera returned empty format".to_string()),
-            );
-            return;
-        }
-
-        let mut ctx = Box::new(CallbackContext {
-            latest,
-            width,
-            height,
-            bit_count: active_hdr.biBitCount,
-            compression: active_hdr.biCompression,
-            top_down: active_hdr.biHeight < 0,
-            seq: 0,
-        });
-
-        let ctx_ptr = (&mut *ctx as *mut CallbackContext) as *mut c_void as isize;
-        let _ = SendMessageW(cap_hwnd, WM_CAP_SET_USER_DATA, WPARAM(0), LPARAM(ctx_ptr));
-        let _ = SendMessageW(
-            cap_hwnd,
-            WM_CAP_SET_CALLBACK_FRAME,
-            WPARAM(0),
-            LPARAM(frame_callback as *const () as isize),
-        );
-
-        set_status(&status, MirrorStatus::Active);
-
-        let mut msg = MSG::default();
-        while running.load(Ordering::Relaxed) {
-            let _ = SendMessageW(cap_hwnd, WM_CAP_GRAB_FRAME_NOSTOP, WPARAM(0), LPARAM(0));
-            while PeekMessageW(&mut msg, cap_hwnd, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        // Scope all MF COM objects so they are released before MFShutdown / CoUninitialize.
+        {
+            let mut enum_attrs: Option<IMFAttributes> = None;
+            if MFCreateAttributes(&mut enum_attrs, 1).is_err() {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("Failed to enumerate cameras".to_string()),
+                );
+                return;
             }
-            std::thread::sleep(Duration::from_millis(33));
-        }
+            let Some(enum_attrs) = enum_attrs else {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("Failed to enumerate cameras".to_string()),
+                );
+                return;
+            };
+            if enum_attrs
+                .SetGUID(
+                    &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+                    &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+                )
+                .is_err()
+            {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("Failed to enumerate cameras".to_string()),
+                );
+                return;
+            }
 
-        let _ = SendMessageW(cap_hwnd, WM_CAP_SET_CALLBACK_FRAME, WPARAM(0), LPARAM(0));
-        let _ = SendMessageW(cap_hwnd, WM_CAP_SET_USER_DATA, WPARAM(0), LPARAM(0));
-        let _ = SendMessageW(cap_hwnd, WM_CAP_DRIVER_DISCONNECT, WPARAM(0), LPARAM(0));
-        let _ = DestroyWindow(cap_hwnd);
-        let _ = FreeLibrary(hmod);
-        drop(ctx);
+            let mut devices_ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+            let mut count: u32 = 0;
+            if MFEnumDeviceSources(&enum_attrs, &mut devices_ptr, &mut count).is_err() {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("No camera detected".to_string()),
+                );
+                return;
+            }
+
+            let mut devices: Vec<IMFActivate> = Vec::with_capacity(count as usize);
+            if !devices_ptr.is_null() {
+                for i in 0..count as usize {
+                    if let Some(act) = std::ptr::read(devices_ptr.add(i)) {
+                        devices.push(act);
+                    }
+                }
+                CoTaskMemFree(Some(devices_ptr as *const c_void));
+            }
+
+            if devices.is_empty() {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("No camera detected".to_string()),
+                );
+                return;
+            }
+
+            if !running.load(Ordering::Relaxed) {
+                return;
+            }
+
+            // Prepare source reader attributes with video processing enabled so MF
+            // automatically converts NV12/YUY2/MJPG streams into RGB32 (BGRA).
+            let mut reader_attrs: Option<IMFAttributes> = None;
+            if MFCreateAttributes(&mut reader_attrs, 1).is_err() {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("Failed to configure camera reader".to_string()),
+                );
+                return;
+            }
+            let Some(reader_attrs) = reader_attrs else {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("Failed to configure camera reader".to_string()),
+                );
+                return;
+            };
+            let _ = reader_attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
+
+            let stream_index = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+            // Activate the first working camera device and configure RGB32 output.
+            let mut opened: Option<(IMFMediaSource, IMFSourceReader, u32, u32, i32)> = None;
+            for activate in &devices {
+                let Ok(source) = activate.ActivateObject::<IMFMediaSource>() else {
+                    continue;
+                };
+                let Ok(reader) = MFCreateSourceReaderFromMediaSource(&source, &reader_attrs) else {
+                    let _ = source.Shutdown();
+                    continue;
+                };
+                let Ok(media_type): Result<IMFMediaType, _> = MFCreateMediaType() else {
+                    let _ = source.Shutdown();
+                    continue;
+                };
+                if media_type
+                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                    .is_err()
+                    || media_type
+                        .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                        .is_err()
+                    || reader
+                        .SetCurrentMediaType(stream_index, None, &media_type)
+                        .is_err()
+                {
+                    let _ = source.Shutdown();
+                    continue;
+                }
+
+                let Some((w, h, stride)) = query_reader_geometry(&reader, stream_index) else {
+                    let _ = source.Shutdown();
+                    continue;
+                };
+
+                opened = Some((source, reader, w, h, stride));
+                break;
+            }
+
+            drop(devices);
+
+            let Some((source, reader, mut width, mut height, mut stride)) = opened else {
+                set_status(
+                    &status,
+                    MirrorStatus::Unavailable("Camera is busy or unsupported".to_string()),
+                );
+                return;
+            };
+
+            let mut seq: u64 = 0;
+            let mut activated = false;
+
+            while running.load(Ordering::Relaxed) {
+                let mut stream_flags: u32 = 0;
+                let mut sample: Option<IMFSample> = None;
+
+                let read_res = reader.ReadSample(
+                    stream_index,
+                    0,
+                    None,
+                    Some(&mut stream_flags),
+                    None,
+                    Some(&mut sample),
+                );
+
+                if read_res.is_err() {
+                    if !activated && running.load(Ordering::Relaxed) {
+                        set_status(
+                            &status,
+                            MirrorStatus::Unavailable("Camera stream interrupted".to_string()),
+                        );
+                    }
+                    break;
+                }
+
+                if (stream_flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32) != 0 {
+                    if let Some((w, h, s)) = query_reader_geometry(&reader, stream_index) {
+                        width = w;
+                        height = h;
+                        stride = s;
+                    }
+                }
+
+                if (stream_flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                    break;
+                }
+
+                if let Some(sample) = sample {
+                    if let Ok(buffer) = sample.ConvertToContiguousBuffer() {
+                        let mut data_ptr: *mut u8 = std::ptr::null_mut();
+                        let mut current_len: u32 = 0;
+                        if buffer.Lock(&mut data_ptr, None, Some(&mut current_len)).is_ok() {
+                            if !data_ptr.is_null() && current_len > 0 {
+                                let raw =
+                                    std::slice::from_raw_parts(data_ptr, current_len as usize);
+                                if let Some(bgra) = convert_rgb32_stride_to_mirrored_bgra(
+                                    raw,
+                                    width as usize,
+                                    height as usize,
+                                    stride,
+                                ) {
+                                    seq = seq.wrapping_add(1);
+                                    let frame = MirrorFrame {
+                                        bgra,
+                                        w: width,
+                                        h: height,
+                                        seq,
+                                    };
+                                    if let Ok(mut g) = latest.lock() {
+                                        *g = Some(frame);
+                                    }
+                                    if !activated {
+                                        set_status(&status, MirrorStatus::Active);
+                                        activated = true;
+                                    }
+                                }
+                            }
+                            let _ = buffer.Unlock();
+                        }
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            }
+
+            drop(reader);
+            let _ = source.Shutdown();
+            drop(source);
+        }
     }
 }
 
@@ -599,6 +670,42 @@ mod tests {
             vec![
                 10, 11, 12, 255, 7, 8, 9, 255, // row 0
                 4, 5, 6, 255, 1, 2, 3, 255, // row 1
+            ]
+        );
+    }
+
+    #[test]
+    fn unpack_mf_frame_size_and_negative_stride_conversion() {
+        // MF_MT_FRAME_SIZE packs width in the upper 32 bits and height in the lower 32 bits.
+        let packed: u64 = (1280u64 << 32) | 720u64;
+        assert_eq!(unpack_mf_frame_size(packed), (1280, 720));
+
+        // 2x2 RGB32 buffer with negative stride (-12 bytes/row: 8 pixel bytes + 4 padding bytes).
+        // Bottom row (memory offset 0):  left=(1,2,3,0),  right=(4,5,6,0)
+        // Top row    (memory offset 12): left=(7,8,9,0),  right=(10,11,12,0)
+        let raw = vec![
+            1, 2, 3, 0, 4, 5, 6, 0, 99, 99, 99, 99, // src_y = 0 (bottom)
+            7, 8, 9, 0, 10, 11, 12, 0, 88, 88, 88, 88, // src_y = 1 (top)
+        ];
+        let out = convert_rgb32_stride_to_mirrored_bgra(&raw, 2, 2, -12).unwrap();
+        // Top-down + horizontally mirrored + alpha forced to 255:
+        // dst_y = 0: (10,11,12,255), (7,8,9,255)
+        // dst_y = 1: (4,5,6,255), (1,2,3,255)
+        assert_eq!(
+            out,
+            vec![
+                10, 11, 12, 255, 7, 8, 9, 255, // row 0
+                4, 5, 6, 255, 1, 2, 3, 255, // row 1
+            ]
+        );
+
+        // Positive stride (+12 bytes/row) stays top-down and mirrors horizontally.
+        let out_top_down = convert_rgb32_stride_to_mirrored_bgra(&raw, 2, 2, 12).unwrap();
+        assert_eq!(
+            out_top_down,
+            vec![
+                4, 5, 6, 255, 1, 2, 3, 255, // row 0
+                10, 11, 12, 255, 7, 8, 9, 255, // row 1
             ]
         );
     }

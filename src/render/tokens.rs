@@ -151,17 +151,17 @@ pub const AMBIENT_GLOW_ALPHA: f32 = 0.32;
 /// bar (32), bottom inset (24, page indicator) and the page body. Unknown ids get a mid-size default.
 pub fn page_height(page_id: &str) -> f32 {
     match page_id {
-        "music" => 172.0,
-        "shortcuts" => 172.0,
-        "shelf" => 176.0,
-        "notes" => 176.0,
-        "pomodoro" => 168.0,
-        "todo" => 184.0,
-        "water" => 168.0,
-        "today" => 174.0,
-        "widgets" => 172.0,
-        "prayer" => 174.0,
-        _ => PILL_EXPANDED.height,
+        "music" => 190.0,
+        "shortcuts" => 192.0,
+        "shelf" => 194.0,
+        "notes" => 194.0,
+        "pomodoro" => 186.0,
+        "todo" => 202.0,
+        "water" => 186.0,
+        "today" => 192.0,
+        "widgets" => 190.0,
+        "prayer" => 192.0,
+        _ => PILL_EXPANDED.height + 16.0,
     }
 }
 
@@ -1007,17 +1007,17 @@ mod tests {
             );
             assert!(h + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
         }
-        assert_eq!(page_height("music"), 172.0);
-        assert_eq!(page_height("shortcuts"), 172.0);
-        assert_eq!(page_height("shelf"), 176.0);
-        assert_eq!(page_height("notes"), 176.0);
-        assert_eq!(page_height("pomodoro"), 168.0);
-        assert_eq!(page_height("todo"), 184.0);
-        assert_eq!(page_height("water"), 168.0);
-        assert_eq!(page_height("today"), 174.0);
-        assert_eq!(page_height("widgets"), 172.0);
-        assert_eq!(page_height("prayer"), 174.0);
-        assert_eq!(page_height("unknown"), PILL_EXPANDED.height);
+        assert_eq!(page_height("music"), 190.0);
+        assert_eq!(page_height("shortcuts"), 192.0);
+        assert_eq!(page_height("shelf"), 194.0);
+        assert_eq!(page_height("notes"), 194.0);
+        assert_eq!(page_height("pomodoro"), 186.0);
+        assert_eq!(page_height("todo"), 202.0);
+        assert_eq!(page_height("water"), 186.0);
+        assert_eq!(page_height("today"), 192.0);
+        assert_eq!(page_height("widgets"), 190.0);
+        assert_eq!(page_height("prayer"), 192.0);
+        assert_eq!(page_height("unknown"), PILL_EXPANDED.height + 16.0);
         assert_eq!(PILL_COMPACT_MEDIA.width, 208.0);
         assert!(PILL_EXPANDED_LYRICS_W <= MAX_ACTIVE_LOGICAL_W);
         assert!(page_height("music") + MUSIC_LYRIC_EXTRA + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);

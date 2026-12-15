@@ -575,19 +575,39 @@ mod win {
                 return;
             }
         }
-        let mut clock_end = x;
-        if g.show_clock {
-            let w = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
-            put(comp, vm.clock_text, TextStyle::Compact, (x, x + w), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
-            clock_end = x + w + cl::GAP;
-        }
-        if g.mascot {
+        if g.show_clock && g.mascot {
+            // Symmetrical Dynamic Island layout: battery ring left, clock dead-center, mascot right.
+            let pad = (x - pill.left).max(26.0);
+            put(
+                comp,
+                vm.clock_text,
+                TextStyle::Compact,
+                (pill.left + pad, pill.right() - pad),
+                cy,
+                colors::TEXT_PRIMARY,
+                alpha,
+                Align::Center,
+                true,
+            );
             match vm.mood_w {
                 Some(w) => draw_mascot_moods(comp, right - 8.0, cy, vm.anim_time_secs, alpha, &w),
                 None => draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, alpha),
             }
-        } else if g.show_clock {
-            put(comp, vm.date_text, TextStyle::Compact, (clock_end, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
+        } else {
+            let mut clock_end = x;
+            if g.show_clock {
+                let w = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
+                put(comp, vm.clock_text, TextStyle::Compact, (x, x + w), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+                clock_end = x + w + cl::GAP;
+            }
+            if g.mascot {
+                match vm.mood_w {
+                    Some(w) => draw_mascot_moods(comp, right - 8.0, cy, vm.anim_time_secs, alpha, &w),
+                    None => draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, alpha),
+                }
+            } else if g.show_clock {
+                put(comp, vm.date_text, TextStyle::Compact, (clock_end, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
+            }
         }
     }
 
