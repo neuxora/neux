@@ -49,14 +49,61 @@ pub struct Activity {
     pub state: ActState,
     pub updated: Instant,
     pub action: Option<ActAction>,
+    /// G6 countdown: (end, total). Exempt from the stale rule; `value` = elapsed fraction.
+    pub countdown: Option<(Instant, Duration)>,
+}
+
+impl Activity {
+    /// Whole seconds left on a running countdown (rounded up).
+    pub fn remaining_secs(&self, now: Instant) -> Option<u64> {
+        let (end, _) = self.countdown?;
+        Some(end.saturating_duration_since(now).as_secs_f64().ceil() as u64)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Activities {
     items: Vec<Activity>,
+    timer_seq: u32,
 }
 
 impl Activities {
+    /// G6: add a countdown activity `timer:<n>`.
+    pub fn start_timer(&mut self, label: Option<String>, dur: Duration, now: Instant) {
+        self.timer_seq += 1;
+        self.items.push(Activity {
+            id: format!("timer:{}", self.timer_seq),
+            label: label.unwrap_or_else(|| "Timer".into()),
+            value: Some(0),
+            state: ActState::Running,
+            updated: now,
+            action: None,
+            countdown: Some((now + dur, dur)),
+        });
+    }
+
+    pub fn clear_timers(&mut self) {
+        self.items.retain(|a| a.countdown.is_none());
+    }
+
+    /// 1 Hz: refresh countdown rings. Returns the labels of timers that just reached zero.
+    pub fn tick_timers(&mut self, now: Instant) -> Vec<String> {
+        let mut fired = Vec::new();
+        for a in self.items.iter_mut().filter(|a| a.state == ActState::Running) {
+            let Some((end, total)) = a.countdown else { continue };
+            if now >= end {
+                a.state = ActState::Done;
+                a.value = Some(100);
+                a.updated = now; // starts the FINISHED_TTL
+                fired.push(a.label.clone());
+            } else {
+                let left = end.saturating_duration_since(now).as_secs_f64();
+                a.value = Some((100.0 * (1.0 - left / total.as_secs_f64())).clamp(0.0, 99.0) as u8);
+            }
+        }
+        fired
+    }
+
     pub fn apply(&mut self, m: ActivityMsg, now: Instant) {
         if m.clear {
             self.items.retain(|a| a.id != m.id);
@@ -77,7 +124,7 @@ impl Activities {
                 a.action = m.action;
             }
         } else {
-            self.items.push(Activity { id: m.id, label: m.label, value, state: m.state, updated: now, action: m.action });
+            self.items.push(Activity { id: m.id, label: m.label, value, state: m.state, updated: now, action: m.action, countdown: None });
         }
     }
 
@@ -87,7 +134,7 @@ impl Activities {
         self.items.retain(|a| {
             let age = now.saturating_duration_since(a.updated);
             match a.state {
-                ActState::Running => age < STALE_TTL,
+                ActState::Running => a.countdown.is_some() || age < STALE_TTL,
                 _ => age < FINISHED_TTL,
             }
         });
@@ -203,6 +250,23 @@ mod tests {
         assert_eq!(a.primary().unwrap().0.value, Some(80));
         assert!(!a.prune(t0 + Duration::from_secs(3)));
         assert!(a.prune(t0 + Duration::from_secs(5)));
+        assert!(a.primary().is_none());
+    }
+
+    #[test]
+    fn countdown_ticks_fires_and_survives_stale() {
+        let t0 = Instant::now();
+        let mut a = Activities::default();
+        a.start_timer(None, Duration::from_secs(1000), t0);
+        a.start_timer(Some("tea".into()), Duration::from_secs(100), t0);
+        assert!(a.tick_timers(t0 + Duration::from_secs(50)).is_empty());
+        assert!(!a.prune(t0 + Duration::from_secs(700)), "countdown not stale");
+        let p = a.primary().unwrap().0;
+        assert_eq!((p.id.as_str(), p.label.as_str(), p.value), ("timer:2", "tea", Some(50)));
+        assert_eq!(p.remaining_secs(t0 + Duration::from_secs(50)), Some(50));
+        assert_eq!(a.tick_timers(t0 + Duration::from_secs(100)), vec!["tea".to_string()]);
+        assert!(a.tick_timers(t0 + Duration::from_secs(101)).is_empty(), "fires once");
+        a.clear_timers();
         assert!(a.primary().is_none());
     }
 

@@ -1143,6 +1143,16 @@ mod win_app {
                         let _ = crate::platform::clipboard::set_clipboard_unicode_text(&text);
                     });
                 }
+                AskEffect::StartTimer(d, label) => {
+                    self.activities.start_timer(label, d, Instant::now());
+                    self.close_ask();
+                    return;
+                }
+                AskEffect::StopTimers => {
+                    self.activities.clear_timers();
+                    self.close_ask();
+                    return;
+                }
                 AskEffect::SaveLangs(from, to) => {
                     let _ = self.settings_store.update_patch(serde_json::json!({
                         "askXarr": { "translateFrom": from, "translateTo": to }
@@ -1845,6 +1855,7 @@ mod win_app {
                         &crate::render::ui_compact::ActivityView {
                             label: &a.label,
                             value: a.value,
+                            remaining: a.remaining_secs(Instant::now()).filter(|_| a.state == ActState::Running),
                             state: a.state,
                             extra,
                             pop,
@@ -3046,6 +3057,9 @@ mod win_app {
                         }
                         TIMER_CLOCK => {
                             app.refresh_clock();
+                            if !app.activities.tick_timers(Instant::now()).is_empty() {
+                                app.chime();
+                            }
                             app.activities.prune(Instant::now());
                             app.tick_pages();
                             app.tick_c2();
