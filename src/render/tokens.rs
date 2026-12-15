@@ -13,7 +13,7 @@ pub const MAX_ACTIVE_LOGICAL_H: f32 = 318.0;
 pub const FLOATING_TOP_OFFSET: f32 = 8.0;
 
 /// Notch style concave "ear" radius in logical px (design-spec §2).
-pub const CLASSIC_EAR_RADIUS: f32 = 10.0;
+pub const CLASSIC_EAR_RADIUS: f32 = 8.0;
 
 /// Continuous-corner smoothing (0 = circular arc, 1 = maximal); design-spec §2 says ~0.6.
 pub const CORNER_SMOOTHING: f32 = 0.6;
@@ -28,29 +28,22 @@ pub struct PillGeometry {
 }
 
 impl PillGeometry {
-    /// Adapt a size-table entry to the active shape style. Notch compact is 32 px tall with bottom
-    /// radius 12; Pill compact is 36 px (full capsule). Expanded: radius 28 (Notch) / 36 (Pill).
+    /// Adapt a size-table entry to the active shape style. Notch compact is 30 px tall with bottom
+    /// radius 10; Pill compact is 34 px (full capsule). Expanded: radius 24 (Notch) / 30 (Pill).
     pub fn for_style(self, classic: bool) -> Self {
-        let expanded = self.height >= 200.0;
-        let height = if !classic && (self.height - 32.0).abs() < 0.01 {
-            36.0
-        } else {
-            self.height
-        };
+        let expanded = self.width >= 400.0 && self.height >= 120.0;
+        let compact = (self.height - NOTCH_COMPACT_H).abs() < 0.01;
+        let height = if !classic && compact { PILL_COMPACT_H } else { self.height };
         let corner_radius = if expanded {
             if classic {
-                28.0
+                24.0
             } else {
-                36.0
+                30.0
             }
-        } else if classic {
-            if height >= 56.0 {
-                16.0
-            } else {
-                self.corner_radius
-            }
-        } else {
+        } else if !classic && (compact || height <= PILL_COMPACT_H) {
             height * 0.5
+        } else {
+            self.corner_radius
         };
         Self {
             width: self.width,
@@ -60,66 +53,111 @@ impl PillGeometry {
     }
 }
 
-// ---- Size table (design-spec §2) ----
+/// Compact island heights (logical px): Notch / Pill capsule.
+pub const NOTCH_COMPACT_H: f32 = 30.0;
+pub const PILL_COMPACT_H: f32 = 34.0;
+
+// ---- Size table (design-spec §2, scaled ~0.8 in D5) ----
 pub const PILL_MINIMAL: PillGeometry = PillGeometry {
-    width: 140.0,
-    height: 24.0,
-    corner_radius: 12.0,
+    width: 120.0,
+    height: 22.0,
+    corner_radius: 11.0,
 };
 
 /// Idle compact (clock / date).
 pub const PILL_COMPACT_IDLE: PillGeometry = PillGeometry {
-    width: 196.0,
-    height: 32.0,
-    corner_radius: 12.0,
+    width: 180.0,
+    height: NOTCH_COMPACT_H,
+    corner_radius: 10.0,
 };
 
-/// Live activity compact (music, timer, ...).
+/// Live activity compact (music: art + equalizer only).
 pub const PILL_COMPACT_MEDIA: PillGeometry = PillGeometry {
-    width: 300.0,
-    height: 32.0,
-    corner_radius: 12.0,
+    width: 220.0,
+    height: NOTCH_COMPACT_H,
+    corner_radius: 10.0,
 };
 
+/// Lyric mode minimum (the real width follows the lyric line, see [`lyric_mode_width`]).
 pub const PILL_COMPACT_LYRICS: PillGeometry = PillGeometry {
-    width: 300.0,
-    height: 32.0,
-    corner_radius: 12.0,
+    width: LYRIC_W_MIN,
+    height: NOTCH_COMPACT_H,
+    corner_radius: 10.0,
 };
+
+/// Lyric-mode compact width limits and quantization step (logical px).
+pub const LYRIC_W_MIN: f32 = 220.0;
+pub const LYRIC_W_MAX: f32 = 480.0;
+pub const LYRIC_W_STEP: f32 = 24.0;
+
+/// Compact width for lyric mode: text width + art + paddings + equalizer, clamped to
+/// `LYRIC_W_MIN..=LYRIC_W_MAX` and rounded up to `LYRIC_W_STEP` so it does not jitter every line.
+pub fn lyric_mode_width(text_w: f32, chrome_w: f32) -> f32 {
+    let raw = (text_w + chrome_w).max(0.0);
+    let q = (raw / LYRIC_W_STEP).ceil() * LYRIC_W_STEP;
+    q.clamp(LYRIC_W_MIN, LYRIC_W_MAX)
+}
 
 pub const PILL_HUD: PillGeometry = PillGeometry {
-    width: 280.0,
-    height: 40.0,
-    corner_radius: 14.0,
+    width: 236.0,
+    height: 34.0,
+    corner_radius: 12.0,
 };
 
 /// System popup pill (Battery / Wi-Fi / Bluetooth): title left, subtitle right.
 pub const PILL_POPUP: PillGeometry = PillGeometry {
-    width: 304.0,
-    height: 44.0,
-    corner_radius: 14.0,
+    width: 256.0,
+    height: 38.0,
+    corner_radius: 12.0,
 };
 
 /// Rubber-band overshoot: initial width velocity (px/s) kicked into the HUD bounce spring.
-pub const HUD_BOUNCE_VELOCITY: f32 = 260.0;
+pub const HUD_BOUNCE_VELOCITY: f32 = 220.0;
 
 pub const PILL_PEEK: PillGeometry = PillGeometry {
-    width: 340.0,
-    height: 56.0,
-    corner_radius: 16.0,
+    width: 296.0,
+    height: 48.0,
+    corner_radius: 14.0,
 };
 
+/// Expanded island width; the height follows the page, see [`page_height`].
 pub const PILL_EXPANDED: PillGeometry = PillGeometry {
-    width: 640.0,
-    height: 236.0,
-    corner_radius: 28.0,
+    width: 520.0,
+    height: 188.0,
+    corner_radius: 24.0,
 };
+
+/// Preferred expanded height of each page id (content-fit, logical px). Includes the top inset
+/// (12), bottom inset (24, page indicator) and the page body. Unknown ids get a mid-size default.
+pub fn page_height(page_id: &str) -> f32 {
+    match page_id {
+        "music" => 164.0,
+        "shelf" => 186.0,
+        "pomodoro" => 160.0,
+        "todo" => 222.0,
+        "water" => 166.0,
+        "today" => 190.0,
+        "widgets" => 176.0,
+        "prayer" => 180.0,
+        _ => PILL_EXPANDED.height,
+    }
+}
+
+/// Extra music-page height when the track has synced lyrics (two lyric rows).
+pub const MUSIC_LYRIC_EXTRA: f32 = 38.0;
+
+/// Ask Xarr panel height (it covers the shell regardless of the page below).
+pub const ASK_PANEL_H: f32 = 236.0;
+
+/// The 8 reorderable page ids.
+pub const PAGE_IDS: [&str; 8] =
+    ["music", "shelf", "pomodoro", "todo", "water", "today", "widgets", "prayer"];
 
 /// Reminder peek (task / water): title line + action buttons.
 pub const PILL_REMINDER: PillGeometry = PILL_PEEK;
 
 /// Hover "bump" on compact: extra width / height at full hover (design-spec §7).
-pub const BUMP_DW: f32 = 6.0;
+pub const BUMP_DW: f32 = 5.0;
 pub const BUMP_DH: f32 = 2.0;
 
 /// Drop shadow of the island shell (offset y, blur extent in px, alpha).
@@ -159,9 +197,9 @@ pub struct ShapeTokens {
 
 pub const SHAPE_NOTCH: ShapeTokens = ShapeTokens {
     top_offset: 0.0,
-    compact_h: 32.0,
-    compact_radius: 12.0,
-    expanded_radius: 28.0,
+    compact_h: NOTCH_COMPACT_H,
+    compact_radius: 10.0,
+    expanded_radius: 24.0,
     ear_radius: CLASSIC_EAR_RADIUS,
     shadow_compact: None,
     shadow_expanded: ShadowSpec { dy: 10.0, blur: 30.0, alpha: 0.45 },
@@ -169,9 +207,9 @@ pub const SHAPE_NOTCH: ShapeTokens = ShapeTokens {
 
 pub const SHAPE_PILL: ShapeTokens = ShapeTokens {
     top_offset: FLOATING_TOP_OFFSET,
-    compact_h: 36.0,
-    compact_radius: 18.0,
-    expanded_radius: 36.0,
+    compact_h: PILL_COMPACT_H,
+    compact_radius: 17.0,
+    expanded_radius: 30.0,
     ear_radius: 0.0,
     shadow_compact: Some(ShadowSpec { dy: 6.0, blur: 20.0, alpha: 0.35 }),
     shadow_expanded: ShadowSpec { dy: 12.0, blur: 36.0, alpha: 0.5 },
@@ -202,12 +240,12 @@ impl ShapeTokens {
 
 /// Shared page chrome (logical px).
 pub mod page_layout {
-    pub const PAD: f32 = 18.0;
-    pub const BTN_H: f32 = 26.0;
-    pub const BTN_W: f32 = 58.0;
-    pub const ROW_H: f32 = 24.0;
-    pub const FIELD_H: f32 = 28.0;
-    pub const FIELD_RADIUS: f32 = 14.0;
+    pub const PAD: f32 = 16.0;
+    pub const BTN_H: f32 = 24.0;
+    pub const BTN_W: f32 = 52.0;
+    pub const ROW_H: f32 = 22.0;
+    pub const FIELD_H: f32 = 26.0;
+    pub const FIELD_RADIUS: f32 = 13.0;
     pub const CARET_W: f32 = 1.5;
 }
 
@@ -223,13 +261,13 @@ pub mod focus_layout {
 
 /// To-do & Calendar page.
 pub mod todo_layout {
-    pub const LIST_W: f32 = 196.0;
+    pub const LIST_W: f32 = 180.0;
     pub const COL_GAP: f32 = 12.0;
     pub const CHECK_R: f32 = 6.5;
     pub const MAX_ROWS: usize = 5;
     pub const CAL_HEADER_H: f32 = 22.0;
-    pub const MONTH_ROW_H: f32 = 19.0;
-    pub const WEEK_ROW_H: f32 = 25.0;
+    pub const MONTH_ROW_H: f32 = 15.0;
+    pub const WEEK_ROW_H: f32 = 22.0;
     pub const TITLE_MAX_CHARS: usize = 26;
     pub const WEEK_TEXT_MAX_CHARS: usize = 24;
 }
@@ -447,12 +485,12 @@ pub struct TypeToken {
     pub tnum: bool,
 }
 
-pub const COMPACT: TypeToken = TypeToken { size: 13.0, weight: 600, tnum: false };
+pub const COMPACT: TypeToken = TypeToken { size: 12.0, weight: 600, tnum: false };
 pub const CAPTION: TypeToken = TypeToken { size: 11.0, weight: 500, tnum: false };
-pub const BODY: TypeToken = TypeToken { size: 13.0, weight: 400, tnum: false };
-pub const TITLE: TypeToken = TypeToken { size: 15.0, weight: 600, tnum: false };
-pub const LARGE: TypeToken = TypeToken { size: 22.0, weight: 600, tnum: false };
-pub const DISPLAY: TypeToken = TypeToken { size: 34.0, weight: 600, tnum: true };
+pub const BODY: TypeToken = TypeToken { size: 12.0, weight: 400, tnum: false };
+pub const TITLE: TypeToken = TypeToken { size: 14.0, weight: 600, tnum: false };
+pub const LARGE: TypeToken = TypeToken { size: 19.0, weight: 600, tnum: false };
+pub const DISPLAY: TypeToken = TypeToken { size: 28.0, weight: 600, tnum: true };
 
 /// Type-ramp selector used by `NativeCompositor::text`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -489,10 +527,13 @@ impl TextStyle {
 
 /// Icon pixel sizes (design-spec §5).
 pub mod icon_size {
-    pub const INLINE: f32 = 14.0;
-    pub const COMPACT: f32 = 17.0;
-    pub const BUTTON: f32 = 20.0;
-    pub const LEADING: f32 = 28.0;
+    pub const INLINE: f32 = 13.0;
+    pub const COMPACT: f32 = 15.0;
+    pub const BUTTON: f32 = 18.0;
+    pub const LEADING: f32 = 24.0;
+    /// Page-dock icon (hover-hold page indicator) and the icon inside the active capsule.
+    pub const DOCK: f32 = 14.0;
+    pub const CAPSULE: f32 = 10.0;
 }
 
 /// DirectWrite typography scale (logical px / DIPs). Legacy names map onto the type ramp.
@@ -521,9 +562,9 @@ pub mod typography {
 pub mod today_layout {
     pub const TOP_PAD: f32 = 2.0;
     pub const COL_GAP: f32 = 12.0;
-    pub const HEADER_H: f32 = 22.0;
+    pub const HEADER_H: f32 = 20.0;
     pub const CLEAR_W: f32 = 46.0;
-    pub const ROW_H: f32 = 34.0;
+    pub const ROW_H: f32 = 30.0;
     pub const ROW_GAP: f32 = 4.0;
     pub const ROW_RADIUS: f32 = 10.0;
     pub const TEXT_MAX_CHARS: usize = 30;
@@ -532,10 +573,10 @@ pub mod today_layout {
 
 /// Widgets Hub (2 slot cards), logical px.
 pub mod widgets_layout {
-    pub const SLOT_GAP: f32 = 10.0;
-    pub const CARD_RADIUS: f32 = 18.0;
-    pub const CARD_PAD: f32 = 14.0;
-    pub const BIG_H: f32 = 26.0;
+    pub const SLOT_GAP: f32 = 8.0;
+    pub const CARD_RADIUS: f32 = 16.0;
+    pub const CARD_PAD: f32 = 12.0;
+    pub const BIG_H: f32 = 22.0;
 }
 
 /// Prayer Times page, logical px.
@@ -616,16 +657,16 @@ pub mod ask_layout {
 
     /// OCR result toast shown as a compact pill (text preview + actions).
     pub const PILL_OCR_TOAST: PillGeometry = PillGeometry {
-        width: 400.0,
-        height: 96.0,
-        corner_radius: 26.0,
+        width: 344.0,
+        height: 84.0,
+        corner_radius: 22.0,
     };
     pub const OCR_PREVIEW_MAX_CHARS: usize = 90;
     /// Toast auto-dismiss (seconds): success / failure.
     pub const OCR_TOAST_OK_SECS: u64 = 12;
     pub const OCR_TOAST_ERR_SECS: u64 = 5;
 
-    pub const PAD: f32 = 18.0;
+    pub const PAD: f32 = 16.0;
     pub const TAB_H: f32 = 22.0;
     pub const TAB_ASK_W: f32 = 48.0;
     pub const TAB_TRANSLATE_W: f32 = 76.0;
@@ -648,26 +689,26 @@ pub mod ask_layout {
 // ---- D2 ---- compact island + transient overlays (design-spec §6/§7)
 pub mod compact_layout {
     /// Side inset of compact content.
-    pub const INSET: f32 = 12.0;
+    pub const INSET: f32 = 10.0;
     /// Leading visual box (album art / activity icon).
-    pub const LEADING: f32 = 22.0;
-    pub const ART_RADIUS: f32 = 6.0;
-    pub const GAP: f32 = 8.0;
-    pub const RING_R: f32 = 7.0;
+    pub const LEADING: f32 = 20.0;
+    pub const ART_RADIUS: f32 = 5.0;
+    pub const GAP: f32 = 7.0;
+    pub const RING_R: f32 = 6.0;
     pub const RING_W: f32 = 2.0;
-    pub const HUD_BAR_H: f32 = 5.0;
+    pub const HUD_BAR_H: f32 = 4.0;
     /// HUD/popup icon pop starts at this scale and springs to 1 with overshoot.
     pub const POP_FROM: f32 = 0.6;
     /// Cross-dissolve: incoming/outgoing compact content scales from/to this.
     pub const DISSOLVE_SCALE: f32 = 0.9;
-    pub const EQ_MAX_H: f32 = 14.0;
+    pub const EQ_MAX_H: f32 = 12.0;
     /// Equalizer bars pick a new pseudo-random target this often (seconds).
     pub const EQ_STEP_SECS: f32 = 0.12;
     pub const EQ_MIN_LEVEL: f32 = 0.2;
     pub const LYRIC_SLIDE: f32 = 10.0;
     pub const LYRIC_PREV_ALPHA: f32 = 0.35;
     /// Round control (peek / toast) diameter and gap.
-    pub const BTN: f32 = 34.0;
+    pub const BTN: f32 = 28.0;
     pub const BTN_GAP: f32 = 4.0;
     pub const PRESS_SCALE: f32 = 0.90;
     /// Album accent: saturation boost and HSV value clamp.
@@ -679,18 +720,18 @@ pub mod compact_layout {
 /// Expanded pages 1-4 layout (design-spec §6): 20 px insets, 56 px leading visual, 40 px round
 /// controls, 4 px tracks, 32 px borderless list rows.
 pub mod expanded_layout {
-    pub const PAD: f32 = 20.0;
-    pub const ART: f32 = 56.0;
-    pub const ART_RADIUS: f32 = 10.0;
-    pub const CTRL: f32 = 40.0;
-    pub const CTRL_GAP: f32 = 14.0;
+    pub const PAD: f32 = 16.0;
+    pub const ART: f32 = 48.0;
+    pub const ART_RADIUS: f32 = 9.0;
+    pub const CTRL: f32 = 34.0;
+    pub const CTRL_GAP: f32 = 12.0;
     /// Button scale while pressed.
     pub const PRESS_SCALE: f32 = 0.90;
     pub const TRACK_H: f32 = 4.0;
     pub const CAPTION_H: f32 = 14.0;
-    pub const ROW_H: f32 = 32.0;
-    pub const ROW_RADIUS: f32 = 10.0;
-    pub const LIST_ICON: f32 = 14.0;
+    pub const ROW_H: f32 = 28.0;
+    pub const ROW_RADIUS: f32 = 9.0;
+    pub const LIST_ICON: f32 = 13.0;
     /// Visible rows of the shelf-clipboard list (design-spec: max 4-5).
     pub const CLIP_ROWS: usize = 5;
     /// Visible rows of the to-do list.
@@ -701,43 +742,43 @@ pub mod expanded_layout {
     /// Lyrics: new line slides up this far while crossfading; the old one rests at 35%.
     pub const LYRIC_SLIDE: f32 = 10.0;
     pub const LYRIC_PREV_ALPHA: f32 = 0.35;
-    pub const LYRIC_LINE_H: f32 = 18.0;
-    pub const SEG_H: f32 = 24.0;
-    pub const SEG_W: f32 = 88.0;
-    pub const SMALL_BTN: f32 = 24.0;
+    pub const LYRIC_LINE_H: f32 = 17.0;
+    pub const SEG_H: f32 = 22.0;
+    pub const SEG_W: f32 = 80.0;
+    pub const SMALL_BTN: f32 = 22.0;
     /// Shelf item tiles.
-    pub const TILE_W: f32 = 88.0;
-    pub const TILE_H: f32 = 104.0;
-    pub const TILE_GAP: f32 = 10.0;
-    pub const TILE_RADIUS: f32 = 16.0;
-    pub const TILE_ICON: f32 = 36.0;
-    /// Focus ring (leading visual): diameter 56.
-    pub const RING_R: f32 = 25.5;
-    pub const RING_W: f32 = 5.0;
-    pub const FOCUS_DOT: f32 = 8.0;
-    pub const CHECK: f32 = 18.0;
+    pub const TILE_W: f32 = 80.0;
+    pub const TILE_H: f32 = 94.0;
+    pub const TILE_GAP: f32 = 8.0;
+    pub const TILE_RADIUS: f32 = 14.0;
+    pub const TILE_ICON: f32 = 32.0;
+    /// Focus ring (leading visual): diameter 48.
+    pub const RING_R: f32 = 21.5;
+    pub const RING_W: f32 = 4.5;
+    pub const FOCUS_DOT: f32 = 7.0;
+    pub const CHECK: f32 = 16.0;
 }
 // ---- D4 ----
 
 /// Expanded pages 5-8 + Ask Xarr in the Dynamic Island language (design-spec §6): 20 px insets,
 /// 32 px borderless list rows, 40 px round controls, 56 px leading tiles, 4 px tracks.
 pub mod d4_layout {
-    pub const INSET: f32 = 20.0;
-    pub const ROW_H: f32 = 32.0;
-    pub const ROW_ICON: f32 = 14.0;
-    pub const ROW_RADIUS: f32 = 10.0;
+    pub const INSET: f32 = 16.0;
+    pub const ROW_H: f32 = 28.0;
+    pub const ROW_ICON: f32 = 13.0;
+    pub const ROW_RADIUS: f32 = 9.0;
     pub const MAX_ROWS: usize = 5;
-    pub const CTRL_D: f32 = 40.0;
-    pub const CTRL_GAP: f32 = 12.0;
+    pub const CTRL_D: f32 = 34.0;
+    pub const CTRL_GAP: f32 = 10.0;
     pub const TRACK_H: f32 = 4.0;
-    pub const TILE: f32 = 56.0;
-    pub const TILE_ICON: f32 = 28.0;
-    pub const WIDGET_RADIUS: f32 = 22.0;
-    pub const RING_W: f32 = 6.0;
+    pub const TILE: f32 = 48.0;
+    pub const TILE_ICON: f32 = 24.0;
+    pub const WIDGET_RADIUS: f32 = 18.0;
+    pub const RING_W: f32 = 5.0;
     /// Ask Xarr.
-    pub const ASK_FIELD_H: f32 = 34.0;
-    pub const ASK_CHIP_H: f32 = 26.0;
-    pub const ASK_ROW_ICON: f32 = 22.0;
+    pub const ASK_FIELD_H: f32 = 30.0;
+    pub const ASK_CHIP_H: f32 = 24.0;
+    pub const ASK_ROW_ICON: f32 = 20.0;
 }
 
 /// Settings window (design-spec §8): #1C1C1E sidebar on a #000 content area, green toggles,
@@ -753,4 +794,27 @@ pub mod settings_d4 {
     pub const PREVIEW_H: f32 = 72.0;
     /// Backdrop behind the live shape preview (the real island is black on the user's wallpaper).
     pub const PREVIEW_BACKDROP: Rgba = Rgba::hex(0x3A3A3C, 1.0);
+}
+
+/// Page indicator (design-spec §6 + D5 icon dock).
+pub mod indicator_layout {
+    pub const DOT: f32 = 6.0;
+    pub const GAP: f32 = 6.0;
+    /// Plain-dot active stretch width (page icons off).
+    pub const ACTIVE_W: f32 = 16.0;
+    /// Active capsule with the page icon inside (page icons on).
+    pub const CAPSULE_W: f32 = 22.0;
+    pub const CAPSULE_H: f32 = 14.0;
+    /// Row center distance from the shell bottom.
+    pub const BOTTOM: f32 = 14.0;
+    /// Hover-hold dock.
+    pub const DOCK_H: f32 = 24.0;
+    pub const DOCK_SLOT: f32 = 26.0;
+    pub const DOCK_PAD: f32 = 8.0;
+    pub const DOCK_STAGGER_SECS: f32 = 0.02;
+    pub const DOCK_ICON_FROM: f32 = 0.6;
+    pub const DOCK_INACTIVE_ALPHA: f32 = 0.45;
+    /// Pointer rest time on the indicator before the dock opens.
+    pub const HOLD_MS: u32 = 350;
+    pub const CAPTION_H: f32 = 18.0;
 }
