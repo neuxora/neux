@@ -2084,7 +2084,12 @@ impl Win {
             // Inset horizontal dividers between rows inside the card (never below the last row).
             for row_idx in card.start_row..card.end_row.saturating_sub(1) {
                 let div_y = self.lay[row_idx].y + self.lay[row_idx].h;
-                p.line(card.rect.x + sections::CARD_PAD_X, div_y, card.rect.right(), div_y, CARD_DIVIDER, 1.0);
+                let indent = if self.rows[row_idx].badge.is_some() {
+                    sections::CARD_PAD_X + 36.0
+                } else {
+                    sections::CARD_PAD_X
+                };
+                p.line(card.rect.x + indent, div_y, card.rect.right(), div_y, CARD_DIVIDER, 1.0);
             }
         }
 
@@ -2150,7 +2155,22 @@ impl Win {
                 }
                 _ => {}
             }
-            p.text(row.label, label_rect, &p.f.label, L::TEXT);
+            if let Some((badge_ic, badge_col)) = row.badge {
+                let bsz = 26.0;
+                let br = Rect::new(cl, lay.y + (lay.h - bsz) * 0.5, bsz, bsz);
+                let hov_btn = matches!(hover, Some(Hit::Button(h)) if h == i);
+                let (eff, et) = if hov_btn {
+                    (sidebar_icon_effect(badge_ic, 0.5), 0.14)
+                } else {
+                    (SymbolEffect::None, 0.0)
+                };
+                p.ios_badge_animated(br, badge_col, badge_ic, eff, et, self.reduced_motion);
+                let text_x = cl + bsz + 10.0;
+                let badged_label_w = (rect.x - text_x - 12.0).max(80.0);
+                p.text(row.label, Rect::new(text_x, lay.y, badged_label_w, lay.h), &p.f.label, L::TEXT);
+            } else {
+                p.text(row.label, label_rect, &p.f.label, L::TEXT);
+            }
             match row.ctl {
                 Ctl::Toggle(path) => {
                     let t = self.anim.get(i).copied().unwrap_or_else(|| flag_at(&self.json, path) as u8 as f32);

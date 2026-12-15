@@ -17,6 +17,7 @@ pub enum Section {
     Pages,
     Shortcuts,
     Appearance,
+    Preview,
     Display,
     Hud,
     Music,
@@ -31,11 +32,12 @@ pub enum Section {
     About,
 }
 
-pub const SECTIONS: [Section; 16] = [
+pub const SECTIONS: [Section; 17] = [
     Section::General,
     Section::Pages,
     Section::Shortcuts,
     Section::Appearance,
+    Section::Preview,
     Section::Display,
     Section::Hud,
     Section::Music,
@@ -57,6 +59,7 @@ impl Section {
             Section::Pages => "Pages",
             Section::Shortcuts => "Shortcuts",
             Section::Appearance => "Appearance",
+            Section::Preview => "Preview",
             Section::Display => "Display",
             Section::Hud => "HUD & Popups",
             Section::Music => "Music & Lyrics",
@@ -79,6 +82,7 @@ impl Section {
             Section::Pages => Icon::Copy,
             Section::Shortcuts => Icon::Sparkle,
             Section::Appearance => Icon::Sparkle,
+            Section::Preview => Icon::Play,
             Section::Display => Icon::Scan,
             Section::Hud => Icon::Volume,
             Section::Music => Icon::MusicNote,
@@ -101,6 +105,7 @@ impl Section {
             Section::Pages => Rgba::hex(0x30D158, 1.0),
             Section::Shortcuts => Rgba::hex(0x30B0C7, 1.0),
             Section::Appearance => Rgba::hex(0xBF5AF2, 1.0),
+            Section::Preview => Rgba::hex(0x5E5CE6, 1.0),
             Section::Display => Rgba::hex(0x0A84FF, 1.0),
             Section::Hud => Rgba::hex(0x63E6E2, 1.0),
             Section::Music => Rgba::hex(0xFF375F, 1.0),
@@ -217,14 +222,32 @@ pub struct Row {
     /// When `Some`, starts a new iOS Inset Grouped List card with this uppercase header
     /// (empty string starts a new card without a header).
     pub group: Option<&'static str>,
+    /// Optional iOS colored squircle icon badge drawn on the left of the row label.
+    pub badge: Option<(Icon, Rgba)>,
 }
 
 const fn row(label: &'static str, ctl: Ctl) -> Row {
-    Row { label, ctl, group: None }
+    Row { label, ctl, group: None, badge: None }
 }
 
 const fn group_row(group: &'static str, label: &'static str, ctl: Ctl) -> Row {
-    Row { label, ctl, group: Some(group) }
+    Row { label, ctl, group: Some(group), badge: None }
+}
+
+const fn badged_preview_row(
+    group: Option<&'static str>,
+    label: &'static str,
+    btn: &'static str,
+    kind: PreviewKind,
+    icon: Icon,
+    color: Rgba,
+) -> Row {
+    Row {
+        label,
+        ctl: Ctl::Button(btn, Action::Preview(kind)),
+        group,
+        badge: Some((icon, color)),
+    }
 }
 
 const fn toggle(label: &'static str, path: &'static str) -> Row {
@@ -249,14 +272,6 @@ const fn group_slider(
     suffix: &'static str,
 ) -> Row {
     group_row(group, label, Ctl::Slider { path, min, max, step, suffix })
-}
-
-const fn preview_row(label: &'static str, kind: PreviewKind) -> Row {
-    row(label, Ctl::Button("Preview", Action::Preview(kind)))
-}
-
-const fn group_preview_row(group: &'static str, label: &'static str, kind: PreviewKind) -> Row {
-    group_row(group, label, Ctl::Button("Preview", Action::Preview(kind)))
 }
 
 pub const SIZE_OPTS: Opts = &[
@@ -386,10 +401,6 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Island gestures", "/general/gestures"),
             toggle("Context awareness", "/general/contextAware"),
             toggle("Hide in full screen", "/general/hideFullscreen"),
-            group_preview_row("LIVE PREVIEW", "Preview Download Activity", PreviewKind::DownloadActivity),
-            group_row("QUICK TOOLS", "Color Picker", Ctl::Button("Pick", Action::Preview(PreviewKind::ColorPicker))),
-            row("Quick Mirror", Ctl::Button("Toggle", Action::Preview(PreviewKind::QuickMirror))),
-            row("Caffeine (Keep Awake)", Ctl::Button("Toggle", Action::Preview(PreviewKind::CaffeineToggle))),
         ],
         Section::Pages => vec![
             row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
@@ -431,6 +442,19 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Motion blur", "/appearance/motionBlur"),
             toggle("Reduce motion", "/appearance/reducedMotion"),
         ],
+        Section::Preview => vec![
+            group_row("LIVE ISLAND STUDIO", "", Ctl::ShapePreview),
+            badged_preview_row(Some("HUD & SYSTEM"), "Volume HUD", "Preview", PreviewKind::VolumeHud, Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
+            badged_preview_row(None, "Bluetooth Device Card", "Preview", PreviewKind::BluetoothCard, Icon::Bluetooth, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_preview_row(None, "MagSafe Charging Card", "Preview", PreviewKind::ChargingCard, Icon::Storm, Rgba::hex(0x30D158, 1.0)),
+            badged_preview_row(None, "Download Live Activity", "Preview", PreviewKind::DownloadActivity, Icon::External, Rgba::hex(0x64D2FF, 1.0)),
+            badged_preview_row(Some("ALERTS & PRAYER"), "Prayer Time Card", "Preview", PreviewKind::PrayerCard, Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
+            badged_preview_row(None, "Notification Banner", "Preview", PreviewKind::Notification, Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
+            badged_preview_row(None, "Focus Summary Peek", "Preview", PreviewKind::FocusSummary, Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
+            badged_preview_row(Some("QUICK TOOLS"), "Color Picker (Eyedropper)", "Pick", PreviewKind::ColorPicker, Icon::WaterDrop, Rgba::hex(0xFF375F, 1.0)),
+            badged_preview_row(None, "Quick Mirror (Webcam)", "Toggle", PreviewKind::QuickMirror, Icon::Camera, Rgba::hex(0x30D158, 1.0)),
+            badged_preview_row(None, "Caffeine (Keep Awake)", "Toggle", PreviewKind::CaffeineToggle, Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
+        ],
         Section::Display => vec![
             group_row("MONITOR", "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS)),
             row("Monitor", Ctl::Monitor),
@@ -443,9 +467,6 @@ pub fn rows(section: Section) -> Vec<Row> {
             group_toggle("STATUS POPUPS", "Battery popup", "/hud/popupBattery"),
             toggle("Wi-Fi popup", "/hud/popupWifi"),
             toggle("Bluetooth popup", "/hud/popupBluetooth"),
-            group_preview_row("LIVE PREVIEW", "Preview Volume HUD", PreviewKind::VolumeHud),
-            preview_row("Preview Bluetooth Card", PreviewKind::BluetoothCard),
-            preview_row("Preview Charging Card", PreviewKind::ChargingCard),
         ],
         Section::Music => vec![
             group_toggle("PLAYBACK & LYRICS", "Show lyrics", "/music/showLyrics"),
@@ -468,7 +489,6 @@ pub fn rows(section: Section) -> Vec<Row> {
             group_toggle("FLOW MODE", "Smart Flow Mode", "/pomodoro/flowMode"),
             toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
             toggle("Focus summary", "/pomodoro/focusSummary"),
-            group_preview_row("LIVE PREVIEW", "Preview Focus Summary", PreviewKind::FocusSummary),
         ],
         Section::Todo => vec![
             group_toggle("TASKS & REMINDERS", "Remind at start", "/todo/remindStart"),
@@ -490,7 +510,6 @@ pub fn rows(section: Section) -> Vec<Row> {
         Section::Today => vec![
             group_toggle("NOTIFICATIONS", "Show notifications", "/today/notifications"),
             toggle("Show message preview", "/today/notificationPreview"),
-            group_preview_row("LIVE PREVIEW", "Preview Notification", PreviewKind::Notification),
         ],
         Section::Widgets => vec![
             group_row("WIDGET SLOTS", "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
@@ -508,7 +527,6 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Remind 10 minutes early", "/prayer/earlyReminder"),
             toggle("Reminder sound", "/prayer/sound"),
             toggle("Pause media", "/prayer/pauseMedia"),
-            row("Preview Prayer Card", Ctl::Button("Preview", Action::Preview(PreviewKind::PrayerCard))),
             group_slider("TIME ADJUSTMENTS", "Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
             slider("Dzuhur adjustment", "/prayer/adjustments/dzuhur", -30.0, 30.0, 1.0, " min"),
             slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
@@ -686,6 +704,7 @@ pub fn search_rows(query: &str) -> (Vec<Row>, Vec<Section>) {
                     label: r.label,
                     ctl: r.ctl,
                     group: if first_in_sec { Some(sec_title) } else { None },
+                    badge: r.badge,
                 });
                 out_secs.push(s);
                 first_in_sec = false;
@@ -1235,15 +1254,16 @@ mod tests {
     #[test]
     fn preview_buttons_present_in_target_sections_and_hit_test() {
         let cases: &[(Section, PreviewKind)] = &[
-            (Section::Hud, PreviewKind::VolumeHud),
-            (Section::Hud, PreviewKind::BluetoothCard),
-            (Section::Hud, PreviewKind::ChargingCard),
-            (Section::Today, PreviewKind::Notification),
-            (Section::General, PreviewKind::DownloadActivity),
-            (Section::Pomodoro, PreviewKind::FocusSummary),
-            (Section::General, PreviewKind::ColorPicker),
-            (Section::General, PreviewKind::QuickMirror),
-            (Section::General, PreviewKind::CaffeineToggle),
+            (Section::Preview, PreviewKind::VolumeHud),
+            (Section::Preview, PreviewKind::BluetoothCard),
+            (Section::Preview, PreviewKind::ChargingCard),
+            (Section::Preview, PreviewKind::DownloadActivity),
+            (Section::Preview, PreviewKind::PrayerCard),
+            (Section::Preview, PreviewKind::Notification),
+            (Section::Preview, PreviewKind::FocusSummary),
+            (Section::Preview, PreviewKind::ColorPicker),
+            (Section::Preview, PreviewKind::QuickMirror),
+            (Section::Preview, PreviewKind::CaffeineToggle),
         ];
         for &(sec, kind) in cases {
             let rs = rows(sec);
@@ -1251,6 +1271,7 @@ mod tests {
                 .iter()
                 .position(|r| matches!(r.ctl, Ctl::Button(_, Action::Preview(k)) if k == kind))
                 .unwrap_or_else(|| panic!("missing Preview({kind:?}) in {sec:?}"));
+            assert!(rs[idx].badge.is_some(), "preview row for {kind:?} should carry a colored icon badge");
             let (lay, _) = layout_rows(&rs);
             let n = |_i: usize| 0usize;
             let btn = control_rect(&rs[idx].ctl, 0, lay[idx]);
