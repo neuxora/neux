@@ -106,6 +106,7 @@ mod win_app {
     use crate::render::pages::runtime::{PageEffect, PagesRuntime};
     use crate::render::quick::ask::{self as askui, AskEffect, AskUi};
     use crate::render::quick::clip_pill::{self, ClipAction, ClipPill};
+    use crate::render::quick::shot_pill::{self, ShotAction, ShotImage, ShotPill};
     use crate::render::quick::ocr_toast::{self, OcrToast, ToastAction, ToastKind};
     use crate::render::text_input::{classify_key, KeyAction};
     use crate::services::ask as ask_svc;
@@ -226,6 +227,9 @@ mod win_app {
         ocr_toast: Option<OcrToast>,
         /// Smart clipboard suggestion pill (4 s), its id counter, and a URL to open after the borrow.
         clip_pill: Option<ClipPill>,
+        /// G2 screenshot pill (same tier as `clip_pill`; the newer one wins).
+        shot_pill: Option<ShotPill>,
+        shot_gate: shot_pill::FreshGate,
         clip_seq: u64,
         pending_url: Option<String>,
         ocr_running: bool,
@@ -856,7 +860,7 @@ mod win_app {
                 (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
             } else if !self.pages.peeks.is_empty() {
                 (4, PILL_REMINDER)
-            } else if self.clip_pill.is_some() {
+            } else if self.clip_pill.is_some() || self.shot_pill.is_some() {
                 (4, PILL_REMINDER)
             } else if self.settings.general.live_activities && self.activities.primary().is_some() {
                 (3, crate::render::tokens::PILL_ACTIVITY)
@@ -896,6 +900,8 @@ mod win_app {
                 3
             } else if self.clip_pill.is_some() {
                 4
+            } else if self.shot_pill.is_some() {
+                10
             } else if self.settings.general.live_activities && self.activities.primary().is_some() {
                 5
             } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
@@ -937,6 +943,7 @@ mod win_app {
             self.overlay_state.set_expanded(expanded);
             if expanded {
                 self.clip_pill = None;
+                self.shot_pill = None;
             }
             if !expanded {
                 self.ask = None;
@@ -985,7 +992,53 @@ mod win_app {
 
         /// Hover must not auto-expand the island over a reminder peek or the OCR toast.
         fn hover_open_allowed(&self) -> bool {
-            self.pages.peeks.is_empty() && self.ocr_toast.is_none() && self.clip_pill.is_none()
+            self.pages.peeks.is_empty()
+                && self.ocr_toast.is_none()
+                && self.clip_pill.is_none()
+                && self.shot_pill.is_none()
+        }
+
+        /// G2: a bitmap (no text) hit the clipboard -> screenshot pill. Reads the DIB on the UI
+        /// thread (OpenClipboard does not pump messages); skips when muted / expanded / duplicate.
+        fn on_clipboard_image(&mut self) {
+            if !self.settings.shelf.screenshot_pill || self.overlay_state.is_expanded() || self.in_flow_mute() {
+                return;
+            }
+            let Some((bgra, w, h)) = crate::platform::ocr::read_clipboard_dib_as_bgra() else {
+                return;
+            };
+            let (w, h) = (w as u32, h as u32);
+            if !self.shot_gate.check(w, h, shot_pill::pixel_hash(&bgra), Instant::now()) {
+                return;
+            }
+            self.clip_pill = None;
+            self.shot_pill = Some(ShotPill::new(ShotImage { bgra: Arc::new(bgra), w, h }));
+            self.sync_target_springs();
+        }
+
+        fn run_shot_action(&mut self, act: ShotAction) {
+            let Some(p) = self.shot_pill.take() else { return };
+            let (bgra, w, h) = (p.img.bgra.clone(), p.img.w, p.img.h);
+            let bus = self.bus.clone();
+            match act {
+                ShotAction::Shelf => {
+                    let shelf = Arc::clone(&self.shelf);
+                    self.tokio_rt.spawn_blocking(move || {
+                        let _ = shelf.add_png(&bus, &bgra, w, h);
+                    });
+                }
+                ShotAction::Text if !self.ocr_running => {
+                    self.ocr_running = true;
+                    self.ocr_toast = Some(OcrToast::new(ToastKind::Capturing));
+                    self.tokio_rt.spawn_blocking(move || {
+                        let r = crate::platform::ocr::ocr_bgra_to_result(&bgra, w as i32, h as i32);
+                        bus.emit(AppEvent::OcrResult(r));
+                    });
+                }
+                ShotAction::Text => {}
+            }
+            self.sync_target_springs();
+            self.render_frame();
         }
 
         /// New clipboard text -> suggestion pill (never while expanded, muted by Flow mode, or on replay).
@@ -1020,6 +1073,7 @@ mod win_app {
                     bus.emit(AppEvent::ClipConverted { id, result });
                 });
             }
+            self.shot_pill = None;
             self.clip_pill = Some(ClipPill::new(id, sugg));
             self.sync_target_springs();
         }
@@ -1154,6 +1208,14 @@ mod win_app {
                 }
             } else if self.clip_pill.as_ref().is_some_and(|p| p.expired(now)) {
                 self.clip_pill = None;
+                self.sync_target_springs();
+            }
+            if self.pointer_inside {
+                if let Some(p) = self.shot_pill.as_mut() {
+                    p.since = now;
+                }
+            } else if self.shot_pill.as_ref().is_some_and(|p| p.expired(now)) {
+                self.shot_pill = None;
                 self.sync_target_springs();
             }
         }
@@ -1763,6 +1825,10 @@ mod win_app {
                 if let Some(p) = self.clip_pill.as_mut() {
                     clip_pill::draw(&self.compositor, &mut self.motion, &pill, p, self.hover_logical, compact_opacity);
                 }
+            } else if compact_opacity > 0.02 && self.mode == 4 && self.shot_pill.is_some() {
+                if let Some(p) = self.shot_pill.as_mut() {
+                    shot_pill::draw(&self.compositor, &mut self.motion, &pill, p, self.hover_logical, compact_opacity);
+                }
             } else if compact_opacity > 0.02 && self.mode == 3 && self.activities.primary().is_some() {
                 if let Some((a, extra)) = self.activities.primary() {
                     use crate::services::activities::ActState;
@@ -2215,6 +2281,10 @@ mod win_app {
                         self.on_clipboard_items(items);
                         need_render = true;
                     }
+                    AppEvent::ClipboardImage => {
+                        self.on_clipboard_image();
+                        need_render = true;
+                    }
                     AppEvent::ClipConverted { id, result } => {
                         if self.clip_pill.as_ref().is_some_and(|p| p.id == id) {
                             match result {
@@ -2480,6 +2550,10 @@ mod win_app {
                     if self.pages.peeks.is_empty() {
                         if let Some(act) = self.clip_pill.as_ref().and_then(|p| p.click(lx, ly)) {
                             self.run_clip_action(act);
+                            return;
+                        }
+                        if let Some(act) = self.shot_pill.as_ref().and_then(|p| p.click(lx, ly)) {
+                            self.run_shot_action(act);
                             return;
                         }
                     }
@@ -2788,6 +2862,8 @@ mod win_app {
                 ocr_toast: None,
                 activities: Default::default(),
                 clip_pill: None,
+                shot_pill: None,
+                shot_gate: Default::default(),
                 clip_seq: 0,
                 pending_url: None,
                 ocr_running: false,

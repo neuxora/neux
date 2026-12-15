@@ -84,7 +84,13 @@ fn run_smart_ocr_blocking() -> SmartOcrResult {
         };
     };
 
-    match run_winrt_ocr(&bgra_bytes, width, height) {
+    ocr_bgra_to_result(&bgra_bytes, width, height)
+}
+
+/// Run WinRT OCR on a BGRA bitmap and copy any recognized text to the clipboard.
+#[cfg(windows)]
+pub fn ocr_bgra_to_result(bgra_bytes: &[u8], width: i32, height: i32) -> SmartOcrResult {
+    match run_winrt_ocr(bgra_bytes, width, height) {
         Ok(text) => {
             let trimmed = text.trim().to_string();
             let copied = if !trimmed.is_empty() {
@@ -118,7 +124,7 @@ fn run_smart_ocr_blocking() -> SmartOcrResult {
 }
 
 #[cfg(windows)]
-fn read_clipboard_dib_as_bgra() -> Option<(Vec<u8>, i32, i32)> {
+pub fn read_clipboard_dib_as_bgra()-> Option<(Vec<u8>, i32, i32)> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
     use windows::Win32::System::DataExchange::{

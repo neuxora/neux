@@ -250,6 +250,8 @@ pub struct ShelfSettings {
     pub clipboard_keep: bool,
     /// Suggestion pill after copying an amount, expression, URL or time.
     pub smart_clipboard: bool,
+    /// G2: pill with Shelf / Text chips when a screenshot lands on the clipboard.
+    pub screenshot_pill: bool,
 }
 
 impl Default for ShelfSettings {
@@ -260,6 +262,7 @@ impl Default for ShelfSettings {
             clipboard_max: 50,
             clipboard_keep: true,
             smart_clipboard: true,
+            screenshot_pill: true,
         }
     }
 }

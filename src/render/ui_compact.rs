@@ -325,7 +325,7 @@ pub struct ActivityView<'a> {
 }
 
 #[cfg(windows)]
-pub use win::{control_button, draw_activity, draw_compact_pill, draw_privacy_dots, Face};
+pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, draw_privacy_dots, Face};
 
 #[cfg(windows)]
 mod win {
@@ -733,7 +733,7 @@ mod win {
     }
 
     /// Album art clipped to a squircle (geometric-mask layer + DrawBitmap).
-    unsafe fn draw_art(
+    pub unsafe fn draw_art(
         comp: &NativeCompositor,
         bmp: &ID2D1Bitmap,
         r: (f32, f32, f32, f32),
