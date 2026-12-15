@@ -237,9 +237,38 @@ pub fn page_offsets(t: f32, dir: i32) -> (f32, f32, f32, f32) {
     (-d * PAGE_SLIDE_PX * t, 1.0 - t, d * PAGE_SLIDE_PX * (1.0 - t), t)
 }
 
+// ---- F6 liquid transitions ----
+
+/// Peak width overshoot / height dip of the shell squash-and-stretch between compact layouts.
+pub const LIQUID_DW: f32 = 0.06;
+pub const LIQUID_DH: f32 = -0.08;
+/// Peak blur radius (px) of the content dissolve.
+pub const LIQUID_BLUR: f32 = 6.0;
+
+/// Shell `(dw_frac, dh_frac)` for liquid progress `p` (0 = just changed, 1 = rest): a bell that
+/// peaks mid-transition and is exactly zero at both ends. `p` is the output of a spring, so the
+/// settle is spring-shaped, not a hard keyframe.
+pub fn liquid_offsets(p: f32) -> (f32, f32) {
+    let b = (p.clamp(0.0, 1.0) * std::f32::consts::PI).sin().max(0.0);
+    (LIQUID_DW * b, LIQUID_DH * b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn liquid_zero_at_ends_and_bounded_peak() {
+        assert_eq!(liquid_offsets(1.0).0.abs() < 1e-5, true);
+        assert!(liquid_offsets(1.0).1.abs() < 1e-5);
+        assert!(liquid_offsets(0.0).0.abs() < 1e-5 && liquid_offsets(0.0).1.abs() < 1e-5);
+        let (dw, dh) = liquid_offsets(0.5);
+        assert!((dw - LIQUID_DW).abs() < 1e-5 && (dh - LIQUID_DH).abs() < 1e-5);
+        for i in -10..=30 {
+            let (w, h) = liquid_offsets(i as f32 / 20.0);
+            assert!((0.0..=LIQUID_DW + 1e-5).contains(&w) && (LIQUID_DH - 1e-5..=0.0).contains(&h));
+        }
+    }
 
     fn run(m: &mut Motion, secs: f32) {
         let mut t = 0.0;
