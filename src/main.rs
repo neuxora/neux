@@ -247,6 +247,8 @@ mod win_app {
         dock_open: bool,
         /// Last non-gap compact lyric pill width (preserved across instrumental gaps).
         last_lyric_width: f32,
+        /// F6: compact layout key of the previous frame (`u8::MAX` while expanded).
+        layout_key: u8,
         // ---- D6 ----
         /// Expanded Music mute button toggle state.
         music_muted: bool,
@@ -853,6 +855,32 @@ mod win_app {
             (mode, pill.for_style(classic))
         }
 
+        /// F6: which compact layout is showing (`u8::MAX` while expanded). Mirrors the priority
+        /// chain of `compute_target_mode_and_pill`.
+        fn compact_layout_key(&self) -> u8 {
+            if self.overlay_state.is_expanded() {
+                u8::MAX
+            } else if self.active_hud.is_some() {
+                0
+            } else if self.active_popup.is_some() {
+                1
+            } else if self.ocr_toast.is_some() {
+                2
+            } else if !self.pages.peeks.is_empty() {
+                3
+            } else if self.clip_pill.is_some() {
+                4
+            } else if self.settings.general.live_activities && self.activities.primary().is_some() {
+                5
+            } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
+                6 + self.settings.music.compact_lyrics as u8
+            } else if self.settings.general.minimal {
+                8
+            } else {
+                9
+            }
+        }
+
         fn sync_target_springs(&mut self) {
             let prev_mode = self.mode;
             let (next_mode, target_pill) = self.compute_target_mode_and_pill();
@@ -1440,9 +1468,17 @@ mod win_app {
         fn current_pill_rect(&self) -> PillRect {
             // Hover "bump" (design-spec §7): +BUMP_DW width, +BUMP_DH height while hovering compact.
             let bump = self.motion.value("bump");
+            // F6: liquid squash-and-stretch between compact layouts (zero when expanded / reduced).
+            let (ldw, ldh) = if self.layout_key == u8::MAX || self.settings.appearance.reduced_motion {
+                (0.0, 0.0)
+            } else {
+                crate::render::motion::liquid_offsets(self.motion.value("liquid"))
+            };
             let mut pill = PillRect::centered(
-                self.springs.width.value + self.springs.hud_bounce.value + crate::render::tokens::BUMP_DW * bump,
-                self.springs.height.value + crate::render::tokens::BUMP_DH * bump,
+                self.springs.width.value * (1.0 + ldw)
+                    + self.springs.hud_bounce.value
+                    + crate::render::tokens::BUMP_DW * bump,
+                self.springs.height.value * (1.0 + ldh) + crate::render::tokens::BUMP_DH * bump,
                 self.springs.corner_radius.value,
                 self.springs.top_offset.value,
                 self.is_classic(),
@@ -1505,6 +1541,18 @@ mod win_app {
             let reduced = self.settings.appearance.reduced_motion;
             self.motion.configure(reduced, self.settings.appearance.fast_animation);
             self.compositor.reduced_motion.set(reduced);
+            // F6: a compact -> compact layout change restarts the liquid spring (never on expand/collapse).
+            let key = self.compact_layout_key();
+            if key != self.layout_key {
+                let compact_swap = key != u8::MAX && self.layout_key != u8::MAX && !reduced;
+                self.motion.snap("liquid", if compact_swap { 0.0 } else { 1.0 });
+                self.layout_key = key;
+            }
+            let liquid_p = if reduced {
+                1.0
+            } else {
+                self.motion.spring("liquid", 1.0, MotionPreset::Content).clamp(0.0, 1.0)
+            };
             self.motion.step(dt);
             {
                 // ---- D3 ----
@@ -1754,7 +1802,16 @@ mod win_app {
                 };
                 // Compact content exits first: scale -> 0.92, blur -> 6 px (opacity is in the vm).
                 let e = 1.0 - compact_opacity;
-                let fx = LayerFx::new(1.0, 1.0 - 0.08 * e, (0.0, 0.0), 6.0 * e, pill_center(&pill));
+                // F6: between compact layouts the same layer also carries the liquid dissolve
+                // (blur 6 -> 0, fade in); one blur per frame, so it is a single layer for all layouts.
+                let lq = 1.0 - liquid_p;
+                let fx = LayerFx::new(
+                    1.0 - 0.5 * lq,
+                    1.0 - 0.08 * e,
+                    (0.0, 0.0),
+                    crate::render::motion::LIQUID_BLUR * e.max(lq),
+                    pill_center(&pill),
+                );
                 self.compositor.with_layer(fx, |c| {
                     draw_compact_pill(c, &pill, &vm, album_bmp.as_ref())
                 });
@@ -2589,6 +2646,7 @@ mod win_app {
                 indicator_hot: false,
                 dock_open: false,
                 last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
+                layout_key: u8::MAX,
                 music_muted: false,
                 notes_store: crate::services::notes::NotesStore::load(),
                 notes_selected: 0,
