@@ -1,0 +1,1389 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+pub mod platform;
+pub mod render;
+pub mod services;
+
+#[cfg(windows)]
+fn main() {
+    if let Err(e) = win_app::run() {
+        eprintln!("XarrIsland error: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("XarrIsland native engine targets Windows.");
+}
+
+#[cfg(windows)]
+mod win_app {
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use chrono::Local;
+    use windows::core::{implement, w};
+    use windows::Win32::Foundation::{
+        GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINTL, WPARAM,
+    };
+    use windows::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, IDataObject, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::System::Ole::{
+        IDropTarget, IDropTarget_Impl, OleInitialize, OleUninitialize, RegisterDragDrop,
+        RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+    };
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+        LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow, TranslateMessage,
+        CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, SW_SHOWNOACTIVATE, WM_DESTROY, WM_DISPLAYCHANGE,
+        WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
+        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_POPUP,
+    };
+
+    use crate::platform::autostart;
+    use crate::platform::clipboard::{ClipboardItem, ClipboardService};
+    use crate::platform::shelf::{
+        drop_has_payload, extract_drop_payload, DropPayload, ShelfItem, ShelfStore,
+    };
+    use crate::platform::events::{
+        AppEvent, EventBus, OverlayRuntimeState, TrayCommand, WM_APP_TRAY, WM_APP_WAKE,
+    };
+    use crate::platform::fullscreen::spawn_fullscreen_watcher;
+    use crate::platform::input_hook::spawn_input_hook;
+    use crate::platform::media::{extrapolate_position, ArtCache, MediaController, MediaState};
+    use crate::platform::monitors::{
+        enumerate_monitors, reposition_overlay_window, MonitorController,
+    };
+    use crate::platform::notifications::NotificationService;
+    use crate::platform::system_hud::{
+        query_battery_status, spawn_system_hud_watchers, BatteryStatus, HudEventPayload,
+        PopupEventPayload,
+    };
+    use crate::platform::tray::{
+        add_tray_icon, register_taskbar_created_message, remove_tray_icon, show_tray_context_menu,
+    };
+    use crate::render::compositor::{windows_transparency_enabled, NativeCompositor, PillRect};
+    use crate::render::spring::{rubber_band_kick, NotchSprings, SpringPreset};
+    use crate::render::tokens::{
+        FLOATING_TOP_OFFSET, PILL_COMPACT_IDLE, PILL_COMPACT_LYRICS, PILL_COMPACT_MEDIA,
+        PILL_EXPANDED, PILL_HUD, PILL_MINIMAL, PILL_POPUP,
+    };
+    use crate::render::ui_compact::{draw_compact_pill, CompactViewModel};
+    use crate::render::tokens::shelf_layout::DRAG_THRESHOLD;
+    use crate::render::ui_expanded::{
+        draw_expanded_notch, exceeds_drag_threshold, seek_ms_from_x, ExpandedHitTargets,
+        ExpandedViewModel,
+    };
+    use crate::services::lrclib::{current_lyric_index, lead_ms, search_lyrics, LyricsResult};
+    use crate::services::store::{SettingsState, SettingsStore};
+    use crate::services::ServiceRegistry;
+
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    const TIMER_ANIM: usize = 1;
+    const TIMER_CLOCK: usize = 2;
+    const TIMER_HOVER_OPEN: usize = 3;
+    const TIMER_HOVER_CLOSE: usize = 4;
+    const TIMER_HUD_DISMISS: usize = 5;
+    const TIMER_POPUP_DISMISS: usize = 6;
+
+    const ANIM_FRAME_MS: u32 = 16;
+    const CLOCK_TICK_MS: u32 = 1000;
+    const HOVER_OPEN_DELAY_MS: u32 = 180;
+    const HOVER_CLOSE_DELAY_MS: u32 = 360;
+    const HUD_DISMISS_MS: u32 = 1400;
+    const POPUP_DISMISS_MS: u32 = 2800;
+
+    struct AppState {
+        hwnd: HWND,
+        taskbar_created_msg: u32,
+        compositor: NativeCompositor,
+        springs: NotchSprings,
+        settings_store: Arc<SettingsStore>,
+        settings: SettingsState,
+        bus: EventBus,
+        overlay_state: Arc<OverlayRuntimeState>,
+        monitor_ctrl: Arc<MonitorController>,
+        media_ctrl: Arc<MediaController>,
+        service_registry: Arc<ServiceRegistry>,
+        tokio_rt: tokio::runtime::Runtime,
+        media: MediaState,
+        /// When `media` was last received from SMTC (basis for position extrapolation).
+        media_snapshot_at: Instant,
+        /// Scrub preview position while dragging the seek bar.
+        seek_drag_ms: Option<u64>,
+        battery: BatteryStatus,
+        active_hud: Option<HudEventPayload>,
+        active_popup: Option<PopupEventPayload>,
+        lyrics: Option<LyricsResult>,
+        lyrics_track_key: String,
+        active_page_idx: usize,
+        mode: u8,
+        pointer_inside: bool,
+        tracking_leave: bool,
+        hover_logical: Option<(f32, f32)>,
+        expanded_hits: ExpandedHitTargets,
+        anim_timer_active: bool,
+        start_time: Instant,
+        last_frame: Instant,
+        clock_text: String,
+        date_text: String,
+        win_transparency: bool,
+        shelf: Arc<ShelfStore>,
+        clipboard: Arc<ClipboardService>,
+        shelf_items: Vec<ShelfItem>,
+        clip_items: Vec<ClipboardItem>,
+        /// 0 = Shelf, 1 = Clipboard.
+        shelf_tab: u8,
+        /// Inbound OLE drag hovering the overlay.
+        drop_active: bool,
+        /// (page idx, was expanded) to restore if the drag leaves without dropping.
+        drop_restore: Option<(usize, bool)>,
+        /// Our own outbound DoDragDrop is running (ignore self-drops).
+        dragging_out: bool,
+        /// Pressed shelf card: (item id, press x, press y) in logical px.
+        shelf_press: Option<(String, f32, f32)>,
+    }
+
+    thread_local! {
+        static APP: RefCell<Option<AppState>> = const { RefCell::new(None) };
+    }
+
+    /// Work deferred until the `APP` borrow is released (these re-enter `wnd_proc`).
+    enum Deferred {
+        Open(Arc<ShelfStore>, String),
+        Drag(Arc<ShelfStore>, String),
+    }
+
+    /// Run `f` on the app state if it is not currently borrowed.
+    fn with_app<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+        APP.with(|c| c.try_borrow_mut().ok().and_then(|mut b| b.as_mut().map(f)))
+    }
+
+    /// OLE drop target: files (CF_HDROP) and text/URLs (CF_UNICODETEXT) land on the Shelf.
+    #[implement(IDropTarget)]
+    struct OverlayDropTarget {
+        accepting: Cell<bool>,
+    }
+
+    impl IDropTarget_Impl for OverlayDropTarget_Impl {
+        fn DragEnter(
+            &self,
+            pdataobj: Option<&IDataObject>,
+            _key: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            let has = pdataobj.is_some_and(drop_has_payload);
+            let ok = has
+                && with_app(|app| {
+                    if app.dragging_out {
+                        return false;
+                    }
+                    app.begin_drop_hover();
+                    true
+                })
+                .unwrap_or(false);
+            self.accepting.set(ok);
+            unsafe { *pdweffect = if ok { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+            Ok(())
+        }
+
+        fn DragOver(
+            &self,
+            _key: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            let e = if self.accepting.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+            unsafe { *pdweffect = e };
+            Ok(())
+        }
+
+        fn DragLeave(&self) -> windows::core::Result<()> {
+            if self.accepting.replace(false) {
+                with_app(|app| app.end_drop_hover());
+            }
+            Ok(())
+        }
+
+        fn Drop(
+            &self,
+            pdataobj: Option<&IDataObject>,
+            _key: MODIFIERKEYS_FLAGS,
+            _pt: &POINTL,
+            pdweffect: *mut DROPEFFECT,
+        ) -> windows::core::Result<()> {
+            let accepted = self.accepting.replace(false);
+            let payload = if accepted {
+                pdataobj.map(extract_drop_payload).unwrap_or_default()
+            } else {
+                DropPayload::default()
+            };
+            if accepted {
+                with_app(|app| app.finish_drop(payload));
+            }
+            unsafe { *pdweffect = if accepted { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+            Ok(())
+        }
+    }
+
+    fn set_dragging_out(v: bool) {
+        with_app(|a| {
+            a.dragging_out = v;
+            if !v {
+                a.render_frame();
+            }
+        });
+    }
+
+    impl AppState {
+        fn visible_pages(&self) -> Vec<String> {
+            let pages: Vec<String> = self
+                .settings
+                .pages
+                .order
+                .iter()
+                .filter(|p| !self.settings.pages.hidden.contains(p))
+                .cloned()
+                .collect();
+            if pages.is_empty() {
+                vec!["music".to_string()]
+            } else {
+                pages
+            }
+        }
+
+        /// Playback position: scrub preview while dragging, else SMTC snapshot extrapolated.
+        fn live_position_ms(&self) -> u64 {
+            if let Some(p) = self.seek_drag_ms {
+                return p;
+            }
+            extrapolate_position(
+                self.media.position_ms,
+                self.media.duration_ms,
+                self.media.playing,
+                self.media_snapshot_at.elapsed().as_millis() as u64,
+            )
+        }
+
+        fn current_lyric_index(&self) -> Option<usize> {
+            if !self.settings.music.show_lyrics || !self.media.has_session {
+                return None;
+            }
+            let res = self.lyrics.as_ref()?;
+            current_lyric_index(
+                &res.synced,
+                self.live_position_ms(),
+                lead_ms(self.settings.music.lyrics_earlier),
+            )
+        }
+
+        fn current_lyric_line(&self) -> Option<&str> {
+            let i = self.current_lyric_index()?;
+            Some(self.lyrics.as_ref()?.synced[i].text.as_str())
+        }
+
+        /// Previous / current / next synced lines for the expanded music page.
+        fn lyric_window(&self) -> [Option<&str>; 3] {
+            let (Some(i), Some(res)) = (self.current_lyric_index(), self.lyrics.as_ref()) else {
+                return [None; 3];
+            };
+            let get = |j: Option<usize>| {
+                j.and_then(|j| res.synced.get(j))
+                    .map(|l| l.text.as_str())
+                    .filter(|t| !t.is_empty())
+            };
+            [get(i.checked_sub(1)), get(Some(i)), get(Some(i + 1))]
+        }
+
+        fn on_music_page(&self) -> bool {
+            self.visible_pages()
+                .get(self.active_page_idx)
+                .is_some_and(|p| p == "music")
+        }
+
+        fn on_shelf_page(&self) -> bool {
+            self.visible_pages()
+                .get(self.active_page_idx)
+                .is_some_and(|p| p == "shelf")
+        }
+
+        /// Active tab, forced to Shelf when clipboard history is disabled.
+        fn effective_shelf_tab(&self) -> u8 {
+            if self.settings.shelf.clipboard_enabled {
+                self.shelf_tab
+            } else {
+                0
+            }
+        }
+
+        /// OLE DragEnter: auto-expand, jump to the shelf page, show the drop zone.
+        fn begin_drop_hover(&mut self) {
+            self.drop_active = true;
+            self.drop_restore = Some((self.active_page_idx, self.overlay_state.is_expanded()));
+            self.shelf_tab = 0;
+            if let Some(i) = self.visible_pages().iter().position(|p| p == "shelf") {
+                self.active_page_idx = i;
+            }
+            self.pointer_inside = true;
+            unsafe {
+                let _ = KillTimer(self.hwnd, TIMER_HOVER_CLOSE);
+            }
+            self.set_expanded(true);
+            self.render_frame();
+        }
+
+        /// OLE DragLeave: revert page / expansion.
+        fn end_drop_hover(&mut self) {
+            self.drop_active = false;
+            if let Some((idx, was_expanded)) = self.drop_restore.take() {
+                self.active_page_idx = idx;
+                if !was_expanded {
+                    self.set_expanded(false);
+                }
+            }
+            self.pointer_inside = false;
+            self.render_frame();
+        }
+
+        /// OLE Drop: shelve files or text/URL; stay expanded on the shelf page.
+        fn finish_drop(&mut self, payload: DropPayload) {
+            self.drop_active = false;
+            self.drop_restore = None;
+            if !payload.files.is_empty() {
+                let _ = self.shelf.add_files(&self.bus, payload.files);
+            } else if let Some(t) = payload.text {
+                let _ = self.shelf.add_text(&self.bus, t, None);
+            }
+            self.pointer_inside = true;
+            self.render_frame();
+        }
+
+        /// Press on a shelf card (not its remove button): arm click / drag; caller must SetCapture.
+        fn begin_shelf_press(&mut self, lx: f32, ly: f32) -> bool {
+            if !self.overlay_state.is_expanded() || self.expanded_hits.shelf_remove.iter().any(|(_, r)| r.contains(lx, ly)) {
+                return false;
+            }
+            let hit = self.expanded_hits.shelf_cards.iter().find(|(_, r)| r.contains(lx, ly)).map(|&(i, _)| i);
+            let Some(item) = hit.and_then(|i| self.shelf_items.get(i)) else {
+                return false;
+            };
+            self.shelf_press = Some((item.id.clone(), lx, ly));
+            true
+        }
+
+        /// Tabs, Clear, remove (x), clipboard pin / copy. Returns true if consumed.
+        fn handle_shelf_click(&mut self, lx: f32, ly: f32) -> bool {
+            let h = &self.expanded_hits;
+            if h.tab_shelf.contains(lx, ly) && self.on_shelf_page() {
+                self.shelf_tab = 0;
+            } else if h.tab_clipboard.contains(lx, ly) && self.settings.shelf.clipboard_enabled && self.on_shelf_page() {
+                self.shelf_tab = 1;
+            } else if h.clear_btn.contains(lx, ly) && self.on_shelf_page() {
+                if self.effective_shelf_tab() == 1 {
+                    let _ = self.clipboard.clear(&self.bus, true);
+                } else {
+                    let _ = self.shelf.clear(&self.bus);
+                }
+            } else if let Some(&(i, _)) = h.shelf_remove.iter().find(|(_, r)| r.contains(lx, ly)) {
+                if let Some(it) = self.shelf_items.get(i) {
+                    let _ = self.shelf.remove(&self.bus, &it.id);
+                }
+            } else if let Some(&(i, _)) = h.clip_pins.iter().find(|(_, r)| r.contains(lx, ly)) {
+                if let Some(it) = self.clip_items.get(i) {
+                    let _ = self.clipboard.pin(&self.bus, &it.id, !it.pinned);
+                }
+            } else if let Some(&(i, _)) = h.clip_rows.iter().find(|(_, r)| r.contains(lx, ly)) {
+                if let Some(it) = self.clip_items.get(i) {
+                    let _ = self.clipboard.copy(&it.id);
+                }
+            } else {
+                return false;
+            }
+            self.render_frame();
+            true
+        }
+
+        fn is_classic(&self) -> bool {
+            !self
+                .settings
+                .appearance
+                .notch_style
+                .eq_ignore_ascii_case("floating")
+        }
+
+        fn desired_top_offset(&self) -> f32 {
+            if self.is_classic() {
+                0.0
+            } else {
+                FLOATING_TOP_OFFSET
+            }
+        }
+
+        fn compute_target_mode_and_pill(&self) -> (u8, crate::render::tokens::PillGeometry) {
+            if self.overlay_state.is_expanded() {
+                return (6, PILL_EXPANDED);
+            }
+            if self.active_hud.is_some() {
+                return (5, PILL_HUD);
+            }
+            if self.active_popup.is_some() {
+                return (5, PILL_POPUP);
+            }
+            if self.media.has_session && !self.media.title.is_empty() {
+                if self.current_lyric_line().is_some() {
+                    return (0, PILL_COMPACT_LYRICS);
+                }
+                return (1, PILL_COMPACT_MEDIA);
+            }
+            if self.settings.general.minimal {
+                return (2, PILL_MINIMAL);
+            }
+            (1, PILL_COMPACT_IDLE)
+        }
+
+        fn sync_target_springs(&mut self) {
+            let prev_mode = self.mode;
+            let (next_mode, target_pill) = self.compute_target_mode_and_pill();
+            let preset = SpringPreset::for_transition(prev_mode, next_mode);
+            self.mode = next_mode;
+            self.overlay_state
+                .mode
+                .store(next_mode, std::sync::atomic::Ordering::Relaxed);
+            self.springs.transition_to(
+                target_pill,
+                next_mode == 6,
+                self.desired_top_offset(),
+                preset,
+            );
+            self.ensure_anim_timer();
+        }
+
+        fn set_expanded(&mut self, expanded: bool) {
+            if self.overlay_state.is_expanded() == expanded {
+                return;
+            }
+            self.overlay_state.set_expanded(expanded);
+            self.sync_target_springs();
+        }
+
+        fn needs_continuous_animation(&self) -> bool {
+            if !self.springs.is_settled() {
+                return true;
+            }
+            if self.settings.appearance.reduced_motion {
+                return false;
+            }
+            // Equalizer bars animate while media is actively playing in compact mode.
+            if self.media.has_session && self.media.playing && !self.overlay_state.is_expanded() {
+                return true;
+            }
+            // Seek bar + synced lyrics advance while expanded on the music page.
+            if self.media.has_session
+                && self.media.playing
+                && self.overlay_state.is_expanded()
+                && self.on_music_page()
+            {
+                return true;
+            }
+            // Gentle mascot breathing in compact idle mode.
+            if !self.overlay_state.is_expanded()
+                && !self.settings.general.minimal
+                && self.settings.general.mascot
+                && !self.media.has_session
+                && self.active_hud.is_none()
+                && self.active_popup.is_none()
+            {
+                return true;
+            }
+            false
+        }
+
+        fn ensure_anim_timer(&mut self) {
+            if !self.anim_timer_active {
+                unsafe {
+                    let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
+                }
+                self.anim_timer_active = true;
+                self.last_frame = Instant::now();
+            }
+        }
+
+        fn stop_anim_timer_if_idle(&mut self) {
+            if self.anim_timer_active && !self.needs_continuous_animation() {
+                unsafe {
+                    let _ = KillTimer(self.hwnd, TIMER_ANIM);
+                }
+                self.anim_timer_active = false;
+            }
+        }
+
+        fn refresh_clock(&mut self) {
+            let now = Local::now();
+            self.clock_text = now.format("%H:%M").to_string();
+            self.date_text = now.format("%a %d").to_string();
+        }
+
+        fn reposition_and_resize(&mut self) {
+            if let Ok(geom) = reposition_overlay_window(
+                self.hwnd.0 as isize,
+                None,
+                &self.settings,
+                &self.monitor_ctrl,
+                self.overlay_state.is_expanded(),
+            ) {
+                let _ = self.compositor.resize(
+                    geom.width.max(1) as u32,
+                    geom.height.max(1) as u32,
+                    geom.effective_scale as f32,
+                );
+            }
+        }
+
+        fn current_pill_rect(&self) -> PillRect {
+            PillRect::centered(
+                self.springs.width.value + self.springs.hud_bounce.value,
+                self.springs.height.value,
+                self.springs.corner_radius.value,
+                self.springs.top_offset.value,
+                self.is_classic(),
+            )
+        }
+
+        fn render_frame(&mut self) {
+            // Lyric line appearing/disappearing switches compact pill width.
+            if self.compute_target_mode_and_pill().0 != self.mode {
+                self.sync_target_springs();
+            }
+            let now = Instant::now();
+            let dt = now.duration_since(self.last_frame).as_secs_f32();
+            self.last_frame = now;
+
+            self.springs.step(
+                dt,
+                self.settings.appearance.fast_animation,
+                self.settings.appearance.reduced_motion,
+            );
+
+            let pill = self.current_pill_rect();
+            self.compositor.update_hit_region(&pill);
+
+            let want_glass = self.settings.appearance.glass
+                && self.win_transparency
+                && !self.battery.battery_saver;
+            let glass_active = self.compositor.update_glass_backdrop(&pill, want_glass);
+
+            // Resolve cached album art GPU bitmap if SMTC provided an art hash.
+            let art_bytes = self
+                .media
+                .art_hash
+                .as_deref()
+                .and_then(|h| self.media_ctrl.art_cache.get(h))
+                .map(|a| a.bytes);
+            let album_bmp = self
+                .compositor
+                .resolve_album_art(self.media.art_hash.as_deref(), art_bytes.as_deref());
+
+            let expand_t = self.springs.expand_t();
+            let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0);
+            let expanded_opacity = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
+            let anim_secs = self.start_time.elapsed().as_secs_f32();
+
+            self.compositor.begin_frame();
+            self.compositor
+                .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint);
+
+            if compact_opacity > 0.02 {
+                let lyric = self.current_lyric_line();
+                let vm = CompactViewModel {
+                    settings: &self.settings,
+                    media: &self.media,
+                    battery: &self.battery,
+                    active_hud: self.active_hud.as_ref(),
+                    active_popup: self.active_popup.as_ref(),
+                    hud_level_anim: self.springs.hud_level.value,
+                    synced_lyric_line: lyric,
+                    clock_text: &self.clock_text,
+                    date_text: &self.date_text,
+                    anim_time_secs: anim_secs,
+                    opacity: compact_opacity,
+                };
+                draw_compact_pill(&self.compositor, &pill, &vm, album_bmp.as_ref());
+            }
+
+            if expanded_opacity > 0.05 {
+                let pages = self.visible_pages();
+                if self.active_page_idx >= pages.len() {
+                    self.active_page_idx = 0;
+                }
+                if self.on_shelf_page() {
+                    for it in &self.shelf_items {
+                        if let Some(h) = &it.icon_hash {
+                            self.compositor.resolve_icon(h, &self.media_ctrl.art_cache);
+                        }
+                    }
+                }
+                let shelf_tab = self.effective_shelf_tab();
+                let vm = ExpandedViewModel {
+                    shelf_items: &self.shelf_items,
+                    clip_items: &self.clip_items,
+                    shelf_tab,
+                    clipboard_enabled: self.settings.shelf.clipboard_enabled,
+                    drop_active: self.drop_active,
+                    icons: &self.compositor.icon_bitmaps,
+                    settings: &self.settings,
+                    media: &self.media,
+                    position_ms: self.live_position_ms(),
+                    lyric_lines: self.lyric_window(),
+                    visible_pages: &pages,
+                    active_page_idx: self.active_page_idx,
+                    hover_logical: self.hover_logical,
+                    opacity: expanded_opacity,
+                };
+                self.expanded_hits =
+                    draw_expanded_notch(&self.compositor, &pill, &vm, album_bmp.as_ref());
+            } else {
+                self.expanded_hits = ExpandedHitTargets::default();
+            }
+
+            let _ = self.compositor.end_frame();
+            self.stop_anim_timer_if_idle();
+        }
+
+        fn maybe_fetch_lyrics(&mut self) {
+            if !self.settings.music.show_lyrics
+                || !self.media.has_session
+                || self.media.title.is_empty()
+            {
+                return;
+            }
+            let key = format!("{}::{}", self.media.title, self.media.artist);
+            if key == self.lyrics_track_key {
+                return;
+            }
+            self.lyrics_track_key = key.clone();
+            self.lyrics = None;
+
+            let title = self.media.title.clone();
+            let artist = self.media.artist.clone();
+            let album = if self.media.album.is_empty() {
+                None
+            } else {
+                Some(self.media.album.clone())
+            };
+            let dur = if self.media.duration_ms > 0 {
+                Some(self.media.duration_ms as f64 / 1000.0)
+            } else {
+                None
+            };
+            let bus = self.bus.clone();
+            self.tokio_rt.spawn(async move {
+                if let Ok(Some(res)) = search_lyrics(&title, &artist, album.as_deref(), dur).await {
+                    bus.emit(AppEvent::LyricsUpdated {
+                        track_key: key,
+                        lyrics: res,
+                    });
+                }
+            });
+        }
+
+        fn process_events(&mut self) {
+            let events = self.bus.drain();
+            let mut need_render = false;
+
+            for ev in events {
+                match ev {
+                    AppEvent::MediaChanged(state) => {
+                        self.media = state;
+                        self.media_snapshot_at = Instant::now();
+                        self.maybe_fetch_lyrics();
+                        self.sync_target_springs();
+                        need_render = true;
+                    }
+                    AppEvent::BatteryChanged(bat) => {
+                        self.battery = bat;
+                        need_render = true;
+                    }
+                    AppEvent::Hud(hud) => {
+                        // Transient indicators never show over the expanded island.
+                        if self.overlay_state.is_expanded() {
+                            continue;
+                        }
+                        let target_pct = (hud.value * 100.0).clamp(0.0, 100.0);
+                        self.springs.hud_level.set_target(target_pct, SpringPreset::Hud);
+                        // Rubber-band: level key at 0%/100% kicks the pill width, spring settles it.
+                        if let Some(v) = rubber_band_kick(hud.at_bound.as_deref()) {
+                            self.springs.hud_bounce.velocity = v;
+                            self.springs.hud_bounce.set_target(0.0, SpringPreset::Hud);
+                        }
+                        self.active_hud = Some(hud);
+                        // Newest wins: a HUD replaces any popup.
+                        self.active_popup = None;
+                        unsafe {
+                            let _ = KillTimer(self.hwnd, TIMER_POPUP_DISMISS);
+                            // SetTimer on an existing id restarts the 1400ms countdown.
+                            let _ = SetTimer(self.hwnd, TIMER_HUD_DISMISS, HUD_DISMISS_MS, None);
+                        }
+                        self.sync_target_springs();
+                        self.ensure_anim_timer();
+                        need_render = true;
+                    }
+                    AppEvent::Popup(p) => {
+                        if self.overlay_state.is_expanded() {
+                            continue;
+                        }
+                        self.active_popup = Some(p);
+                        self.active_hud = None;
+                        unsafe {
+                            let _ = KillTimer(self.hwnd, TIMER_HUD_DISMISS);
+                            let _ = SetTimer(self.hwnd, TIMER_POPUP_DISMISS, POPUP_DISMISS_MS, None);
+                        }
+                        self.sync_target_springs();
+                        need_render = true;
+                    }
+                    AppEvent::PageNav { direction } => {
+                        let count = self.visible_pages().len().max(1);
+                        if direction == "prev" {
+                            self.active_page_idx = (self.active_page_idx + count - 1) % count;
+                        } else {
+                            self.active_page_idx = (self.active_page_idx + 1) % count;
+                        }
+                        need_render = true;
+                    }
+                    AppEvent::TrayAction(cmd) => {
+                        self.handle_tray_command(cmd);
+                        need_render = true;
+                    }
+                    AppEvent::SettingsChanged => {
+                        self.settings = self.settings_store.get();
+                        self.service_registry
+                            .sync_with_settings(&self.bus, &self.settings);
+                        self.reposition_and_resize();
+                        self.sync_target_springs();
+                        need_render = true;
+                    }
+                    AppEvent::MonitorsChanged => {
+                        self.reposition_and_resize();
+                        need_render = true;
+                    }
+                    AppEvent::LyricsUpdated { track_key, lyrics } => {
+                        if track_key == self.lyrics_track_key {
+                            self.lyrics = Some(lyrics);
+                            self.sync_target_springs();
+                            need_render = true;
+                        }
+                    }
+                    AppEvent::ShelfUpdated(items) => {
+                        self.shelf_items = items;
+                        need_render = true;
+                    }
+                    AppEvent::ClipboardUpdated(items) => {
+                        self.clip_items = items;
+                        need_render = true;
+                    }
+                    AppEvent::RequestExit => unsafe {
+                        let _ = DestroyWindow(self.hwnd);
+                        return;
+                    },
+                    _ => {}
+                }
+            }
+
+            if need_render {
+                self.render_frame();
+            }
+        }
+
+        fn handle_tray_command(&mut self, cmd: TrayCommand) {
+            match cmd {
+                TrayCommand::ToggleMinimal => {
+                    let next = !self.settings.general.minimal;
+                    let _ = self
+                        .settings_store
+                        .update_patch(serde_json::json!({ "general": { "minimal": next } }));
+                    self.settings = self.settings_store.get();
+                    self.sync_target_springs();
+                }
+                TrayCommand::SetNotchStyle(style) => {
+                    let _ = self
+                        .settings_store
+                        .update_patch(serde_json::json!({ "appearance": { "notchStyle": style } }));
+                    self.settings = self.settings_store.get();
+                    self.reposition_and_resize();
+                    self.sync_target_springs();
+                }
+                TrayCommand::ToggleGlass => {
+                    let next = !self.settings.appearance.glass;
+                    let _ = self
+                        .settings_store
+                        .update_patch(serde_json::json!({ "appearance": { "glass": next } }));
+                    self.settings = self.settings_store.get();
+                }
+                TrayCommand::ToggleMascot => {
+                    let next = !self.settings.general.mascot;
+                    let _ = self
+                        .settings_store
+                        .update_patch(serde_json::json!({ "general": { "mascot": next } }));
+                    self.settings = self.settings_store.get();
+                }
+                TrayCommand::SetNotchSize(size) => {
+                    let _ = self
+                        .settings_store
+                        .update_patch(serde_json::json!({ "general": { "size": size } }));
+                    self.settings = self.settings_store.get();
+                    self.reposition_and_resize();
+                }
+                TrayCommand::SetMonitorPrimary => {
+                    let _ = self.settings_store.update_patch(
+                        serde_json::json!({ "display": { "monitorMode": "primary", "specificMonitorId": null } }),
+                    );
+                    self.settings = self.settings_store.get();
+                    self.reposition_and_resize();
+                }
+                TrayCommand::SetMonitorFollowCursor => {
+                    let _ = self.settings_store.update_patch(
+                        serde_json::json!({ "display": { "monitorMode": "follow_cursor" } }),
+                    );
+                    self.settings = self.settings_store.get();
+                    self.reposition_and_resize();
+                }
+                TrayCommand::SetMonitorSpecific(id) => {
+                    let _ = self.settings_store.update_patch(
+                        serde_json::json!({ "display": { "monitorMode": "specific", "specificMonitorId": id } }),
+                    );
+                    self.settings = self.settings_store.get();
+                    self.reposition_and_resize();
+                }
+                TrayCommand::ToggleAutostart => {
+                    let next = !autostart::is_enabled();
+                    let _ = autostart::set_enabled(next);
+                    let _ = self
+                        .settings_store
+                        .update_patch(serde_json::json!({ "general": { "launchAtStartup": next } }));
+                    self.settings = self.settings_store.get();
+                }
+                TrayCommand::ToggleExpand => {
+                    let next = !self.overlay_state.is_expanded();
+                    self.set_expanded(next);
+                }
+                TrayCommand::Exit => unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                },
+            }
+        }
+
+        fn seek_ms_at(&self, lx: f32) -> u64 {
+            let r = self.expanded_hits.seek_bar;
+            seek_ms_from_x(lx, r.left, r.right, self.media.duration_ms)
+        }
+
+        /// Starts a seek-bar drag if (lx, ly) hits the bar; caller must SetCapture on true.
+        fn begin_seek(&mut self, lx: f32, ly: f32) -> bool {
+            if !self.overlay_state.is_expanded()
+                || !self.media.has_session
+                || self.media.duration_ms == 0
+                || !self.expanded_hits.seek_bar.contains(lx, ly)
+            {
+                return false;
+            }
+            self.seek_drag_ms = Some(self.seek_ms_at(lx));
+            self.render_frame();
+            true
+        }
+
+        /// Commits the drag via SMTC; optimistic position until the next poll. Returns true if a drag ended.
+        fn finish_seek(&mut self, lx: f32) -> bool {
+            let Some(_) = self.seek_drag_ms.take() else {
+                return false;
+            };
+            let target = self.seek_ms_at(lx);
+            let _ = self.media_ctrl.seek(target);
+            self.media.position_ms = target;
+            self.media_snapshot_at = Instant::now();
+            self.render_frame();
+            true
+        }
+
+        fn handle_left_click(&mut self, lx: f32, ly: f32) {
+            if !self.overlay_state.is_expanded() {
+                if self.current_pill_rect().contains_logical(lx, ly) {
+                    self.set_expanded(true);
+                    self.render_frame();
+                }
+                return;
+            }
+
+            if self.handle_shelf_click(lx, ly) {
+                return;
+            }
+
+            // Expanded interactive hit targets
+            if self.expanded_hits.prev_track.contains(lx, ly) {
+                let _ = self.media_ctrl.prev_track();
+            } else if self.expanded_hits.toggle_play.contains(lx, ly) {
+                let _ = self.media_ctrl.toggle_play();
+            } else if self.expanded_hits.next_track.contains(lx, ly) {
+                let _ = self.media_ctrl.next_track();
+            } else if self.expanded_hits.prev_page.contains(lx, ly) {
+                let count = self.visible_pages().len().max(1);
+                self.active_page_idx = (self.active_page_idx + count - 1) % count;
+                self.render_frame();
+            } else if self.expanded_hits.next_page.contains(lx, ly) {
+                let count = self.visible_pages().len().max(1);
+                self.active_page_idx = (self.active_page_idx + 1) % count;
+                self.render_frame();
+            } else {
+                for &(idx, rect) in &self.expanded_hits.page_dots {
+                    if rect.contains(lx, ly) {
+                        self.active_page_idx = idx;
+                        self.render_frame();
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn run() -> Result<(), String> {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let _ = OleInitialize(None);
+
+            // Single-instance guard (`Local\XarrIsland.SingleInstance`).
+            let mutex_name = w!("Local\\XarrIsland.SingleInstance");
+            let _mutex = CreateMutexW(None, false, mutex_name);
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CoUninitialize();
+                return Ok(());
+            }
+
+            let settings_store = Arc::new(SettingsStore::open_default());
+            let settings = settings_store.get();
+            let bus = EventBus::new();
+            let overlay_state = Arc::new(OverlayRuntimeState::new());
+            let monitor_ctrl = Arc::new(MonitorController::new());
+            let art_cache = Arc::new(ArtCache::default());
+            let media_ctrl = Arc::new(MediaController::new(Arc::clone(&art_cache)));
+
+            let service_registry = Arc::new(ServiceRegistry::new());
+            let clipboard_svc = Arc::new(ClipboardService::new(
+                settings.shelf.clipboard_max,
+                settings.shelf.clipboard_keep,
+            ));
+            let notif_svc = Arc::new(NotificationService::new());
+            service_registry.register(clipboard_svc.clone());
+            service_registry.register(notif_svc);
+            let shelf_store = Arc::new(ShelfStore::open_default(
+                Arc::clone(&art_cache),
+                settings.shelf.clear_on_startup,
+            ));
+
+            let tokio_rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .map_err(|e| format!("tokio runtime failed: {e}"))?;
+
+            // Determine initial overlay geometry on target monitor.
+            let monitors = enumerate_monitors();
+            let target_mon = monitor_ctrl
+                .select_monitor(&monitors, &settings, None, false)
+                .ok_or("no monitors detected")?;
+            let geom = crate::platform::monitors::compute_overlay_geometry(&target_mon, &settings);
+            monitor_ctrl.set_last_geometry(geom.clone());
+
+            let hinstance = GetModuleHandleW(None).unwrap_or_default();
+            let class_name = w!("XarrIslandOverlayWindow");
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinstance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+
+            let ex_style = WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOOLWINDOW
+                | WS_EX_TOPMOST;
+            let hwnd = CreateWindowExW(
+                ex_style,
+                class_name,
+                w!("XarrIsland"),
+                WS_POPUP,
+                geom.x,
+                geom.y,
+                geom.width,
+                geom.height,
+                None,
+                None,
+                hinstance,
+                None,
+            )
+            .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
+
+            overlay_state.set_hwnd(hwnd.0 as isize);
+            bus.attach_hwnd(hwnd.0 as isize);
+
+            let compositor = NativeCompositor::new(
+                hwnd,
+                geom.width.max(1) as u32,
+                geom.height.max(1) as u32,
+                geom.effective_scale as f32,
+            )?;
+
+            let taskbar_created_msg = register_taskbar_created_message();
+            let _ = add_tray_icon(hwnd);
+
+            let init_pill = if settings.general.minimal {
+                PILL_MINIMAL
+            } else {
+                PILL_COMPACT_IDLE
+            };
+            let top_off = if settings
+                .appearance
+                .notch_style
+                .eq_ignore_ascii_case("floating")
+            {
+                FLOATING_TOP_OFFSET
+            } else {
+                0.0
+            };
+
+            let mut app_state = AppState {
+                hwnd,
+                taskbar_created_msg,
+                compositor,
+                springs: NotchSprings::new(init_pill, top_off),
+                settings_store: Arc::clone(&settings_store),
+                settings: settings.clone(),
+                bus: bus.clone(),
+                overlay_state: Arc::clone(&overlay_state),
+                monitor_ctrl: Arc::clone(&monitor_ctrl),
+                media_ctrl: Arc::clone(&media_ctrl),
+                service_registry: Arc::clone(&service_registry),
+                tokio_rt,
+                media: MediaState::default(),
+                media_snapshot_at: Instant::now(),
+                seek_drag_ms: None,
+                battery: query_battery_status(),
+                active_hud: None,
+                active_popup: None,
+                lyrics: None,
+                lyrics_track_key: String::new(),
+                active_page_idx: 0,
+                mode: if settings.general.minimal { 2 } else { 1 },
+                pointer_inside: false,
+                tracking_leave: false,
+                hover_logical: None,
+                expanded_hits: ExpandedHitTargets::default(),
+                anim_timer_active: false,
+                start_time: Instant::now(),
+                last_frame: Instant::now(),
+                clock_text: String::new(),
+                date_text: String::new(),
+                win_transparency: windows_transparency_enabled(),
+                shelf_items: shelf_store.list(),
+                clip_items: clipboard_svc.list(),
+                shelf: Arc::clone(&shelf_store),
+                clipboard: Arc::clone(&clipboard_svc),
+                shelf_tab: 0,
+                drop_active: false,
+                drop_restore: None,
+                dragging_out: false,
+                shelf_press: None,
+            };
+            app_state.refresh_clock();
+            app_state.render_frame();
+
+            APP.with(|cell| {
+                *cell.borrow_mut() = Some(app_state);
+            });
+
+            // Inbound drag-and-drop (files / text) onto the overlay.
+            let drop_target: IDropTarget = OverlayDropTarget {
+                accepting: Cell::new(false),
+            }
+            .into();
+            let _ = RegisterDragDrop(hwnd, &drop_target);
+
+            // Show without stealing focus and start 1-second clock timer.
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetTimer(hwnd, TIMER_CLOCK, CLOCK_TICK_MS, None);
+
+            // Spawn background platform services.
+            media_ctrl.spawn_watcher(bus.clone());
+            spawn_fullscreen_watcher(
+                bus.clone(),
+                Arc::clone(&overlay_state),
+                Arc::clone(&settings_store),
+            );
+            spawn_input_hook(
+                bus.clone(),
+                Arc::clone(&overlay_state),
+                Arc::clone(&settings_store),
+            );
+            spawn_system_hud_watchers(bus.clone(), Arc::clone(&settings_store));
+            service_registry.sync_with_settings(&bus, &settings);
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            service_registry.stop_all();
+            let _ = RevokeDragDrop(hwnd);
+            drop(drop_target);
+            remove_tray_icon(hwnd);
+            APP.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            OleUninitialize();
+            CoUninitialize();
+            Ok(())
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let mut handled = false;
+        let mut release_capture = false;
+        let mut deferred: Option<Deferred> = None;
+
+        APP.with(|cell| {
+            // Win32 calls like SetWindowRgn/SetCapture/ShowWindow send messages synchronously
+            // back into wnd_proc while APP is borrowed; let DefWindowProcW handle those.
+            let Ok(mut borrow) = cell.try_borrow_mut() else {
+                return;
+            };
+            let Some(app) = borrow.as_mut() else {
+                return;
+            };
+
+            if app.taskbar_created_msg != 0 && msg == app.taskbar_created_msg {
+                let _ = add_tray_icon(hwnd);
+                handled = true;
+                return;
+            }
+
+            match msg {
+                WM_APP_WAKE => {
+                    app.process_events();
+                    handled = true;
+                }
+                WM_APP_TRAY => {
+                    let tray_evt = (lparam.0 & 0xFFFF) as u32;
+                    if tray_evt == WM_RBUTTONUP {
+                        let monitors = enumerate_monitors();
+                        let auto = autostart::is_enabled();
+                        if let Some(cmd) =
+                            show_tray_context_menu(hwnd, &app.settings, &monitors, auto)
+                        {
+                            app.handle_tray_command(cmd);
+                            app.render_frame();
+                        }
+                    } else if tray_evt == WM_LBUTTONUP {
+                        app.handle_tray_command(TrayCommand::ToggleExpand);
+                        app.render_frame();
+                    }
+                    handled = true;
+                }
+                WM_TIMER => {
+                    match wparam.0 {
+                        TIMER_ANIM => {
+                            app.render_frame();
+                        }
+                        TIMER_CLOCK => {
+                            app.refresh_clock();
+                            app.win_transparency = windows_transparency_enabled();
+                            if app.settings.display.monitor_mode == "follow_cursor" {
+                                app.reposition_and_resize();
+                            }
+                            if !app.anim_timer_active {
+                                app.render_frame();
+                            }
+                        }
+                        TIMER_HOVER_OPEN => {
+                            let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
+                            if app.pointer_inside && !app.settings.appearance.open_click {
+                                app.set_expanded(true);
+                                app.render_frame();
+                            }
+                        }
+                        TIMER_HOVER_CLOSE => {
+                            let _ = KillTimer(hwnd, TIMER_HOVER_CLOSE);
+                            if !app.pointer_inside && app.overlay_state.is_expanded() {
+                                app.set_expanded(false);
+                                app.render_frame();
+                            }
+                        }
+                        TIMER_HUD_DISMISS => {
+                            let _ = KillTimer(hwnd, TIMER_HUD_DISMISS);
+                            app.active_hud = None;
+                            app.sync_target_springs();
+                            app.render_frame();
+                        }
+                        TIMER_POPUP_DISMISS => {
+                            let _ = KillTimer(hwnd, TIMER_POPUP_DISMISS);
+                            app.active_popup = None;
+                            app.sync_target_springs();
+                            app.render_frame();
+                        }
+                        _ => {}
+                    }
+                    handled = true;
+                }
+                WM_MOUSEMOVE => {
+                    let px = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let lx = px / app.compositor.effective_scale;
+                    let ly = py / app.compositor.effective_scale;
+                    app.hover_logical = Some((lx, ly));
+
+                    if app.seek_drag_ms.is_some() {
+                        app.seek_drag_ms = Some(app.seek_ms_at(lx));
+                        if !app.anim_timer_active {
+                            app.render_frame();
+                        }
+                        handled = true;
+                        return;
+                    }
+
+                    if let Some((id, x0, y0)) = app.shelf_press.clone() {
+                        if exceeds_drag_threshold(lx - x0, ly - y0, DRAG_THRESHOLD) {
+                            app.shelf_press = None;
+                            deferred = Some(Deferred::Drag(Arc::clone(&app.shelf), id));
+                            release_capture = true;
+                        }
+                        handled = true;
+                        return;
+                    }
+
+                    if !app.tracking_leave {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = TrackMouseEvent(&mut tme);
+                        app.tracking_leave = true;
+                    }
+
+                    let inside = app.current_pill_rect().contains_logical(lx, ly);
+                    if inside && !app.pointer_inside {
+                        app.pointer_inside = true;
+                        let _ = KillTimer(hwnd, TIMER_HOVER_CLOSE);
+                        if !app.overlay_state.is_expanded() && !app.settings.appearance.open_click {
+                            let _ = SetTimer(hwnd, TIMER_HOVER_OPEN, HOVER_OPEN_DELAY_MS, None);
+                        }
+                    }
+
+                    if app.overlay_state.is_expanded() && !app.anim_timer_active {
+                        app.render_frame();
+                    }
+                    handled = true;
+                }
+                WM_MOUSELEAVE => {
+                    app.tracking_leave = false;
+                    app.pointer_inside = false;
+                    app.hover_logical = None;
+                    let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
+                    if app.overlay_state.is_expanded() {
+                        let _ = SetTimer(hwnd, TIMER_HOVER_CLOSE, HOVER_CLOSE_DELAY_MS, None);
+                    }
+                    handled = true;
+                }
+                WM_LBUTTONDOWN => {
+                    let px = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+                    let lx = px / app.compositor.effective_scale;
+                    let ly = py / app.compositor.effective_scale;
+                    if app.begin_seek(lx, ly) {
+                        let _ = SetCapture(hwnd);
+                    } else if app.begin_shelf_press(lx, ly) {
+                        let _ = SetCapture(hwnd);
+                    } else {
+                        app.handle_left_click(lx, ly);
+                    }
+                    handled = true;
+                }
+                WM_LBUTTONUP => {
+                    let px = (lparam.0 & 0xFFFF) as i16 as f32;
+                    let lx = px / app.compositor.effective_scale;
+                    if let Some((id, _, _)) = app.shelf_press.take() {
+                        // Click without drag: open. ShellExecute may pump messages, so defer.
+                        deferred = Some(Deferred::Open(Arc::clone(&app.shelf), id));
+                        release_capture = true;
+                    } else if app.finish_seek(lx) {
+                        // ReleaseCapture sends WM_CAPTURECHANGED synchronously (re-entrant
+                        // borrow of APP), so it is called after the borrow ends.
+                        release_capture = true;
+                    }
+                    handled = true;
+                }
+                WM_CAPTURECHANGED => {
+                    // Capture lost mid-drag (alt-tab, etc.): cancel without seeking.
+                    app.shelf_press = None;
+                    if app.seek_drag_ms.take().is_some() {
+                        app.render_frame();
+                    }
+                    handled = true;
+                }
+                WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                    app.reposition_and_resize();
+                    app.render_frame();
+                    handled = true;
+                }
+                WM_DESTROY => {
+                    let _ = KillTimer(hwnd, TIMER_ANIM);
+                    let _ = KillTimer(hwnd, TIMER_CLOCK);
+                    PostQuitMessage(0);
+                    handled = true;
+                }
+                _ => {}
+            }
+        });
+
+        if release_capture {
+            let _ = ReleaseCapture();
+        }
+        match deferred {
+            Some(Deferred::Open(shelf, id)) => {
+                let _ = shelf.open_item(&id);
+            }
+            Some(Deferred::Drag(shelf, id)) => {
+                // DoDragDrop pumps messages: APP must be unborrowed.
+                set_dragging_out(true);
+                let _ = shelf.start_drag_blocking(vec![id]);
+                set_dragging_out(false);
+            }
+            None => {}
+        }
+        if handled {
+            LRESULT(0)
+        } else {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+}

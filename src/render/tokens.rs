@@ -1,0 +1,208 @@
+//! Centralized visual design tokens for XarrIsland's native Direct2D / DirectWrite renderer.
+//! Dimensions and geometry follow Nusa 1.3.4 verified constants and Apple HIG contrast/craft standards.
+
+/// Logical overlay canvas size (verified from Nusa 1.3.4).
+pub const CANVAS_LOGICAL_W: f32 = 740.0;
+pub const CANVAS_LOGICAL_H: f32 = 320.0;
+
+/// Maximum active hit-test region clamped inside the canvas (verified from Nusa 1.3.4).
+pub const MAX_ACTIVE_LOGICAL_W: f32 = 704.0;
+pub const MAX_ACTIVE_LOGICAL_H: f32 = 318.0;
+
+/// Floating style top margin in logical px (verified from Nusa 1.3.4).
+pub const FLOATING_TOP_OFFSET: f32 = 10.0;
+
+/// Classic style concave ear curve radius in logical px.
+pub const CLASSIC_EAR_RADIUS: f32 = 12.0;
+
+/// Pill dimensions by state (logical px).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PillGeometry {
+    pub width: f32,
+    pub height: f32,
+    pub corner_radius: f32,
+}
+
+pub const PILL_MINIMAL: PillGeometry = PillGeometry {
+    width: 124.0,
+    height: 28.0,
+    corner_radius: 14.0,
+};
+
+pub const PILL_COMPACT_IDLE: PillGeometry = PillGeometry {
+    width: 214.0,
+    height: 36.0,
+    corner_radius: 18.0,
+};
+
+pub const PILL_COMPACT_MEDIA: PillGeometry = PillGeometry {
+    width: 268.0,
+    height: 36.0,
+    corner_radius: 18.0,
+};
+
+pub const PILL_COMPACT_LYRICS: PillGeometry = PillGeometry {
+    width: 344.0,
+    height: 36.0,
+    corner_radius: 18.0,
+};
+
+pub const PILL_HUD: PillGeometry = PillGeometry {
+    width: 248.0,
+    height: 44.0,
+    corner_radius: 22.0,
+};
+
+/// System popup pill (Battery / Wi-Fi / Bluetooth): title left, subtitle right.
+pub const PILL_POPUP: PillGeometry = PillGeometry {
+    width: 304.0,
+    height: 44.0,
+    corner_radius: 22.0,
+};
+
+/// Rubber-band overshoot: initial width velocity (px/s) kicked into the HUD bounce spring.
+pub const HUD_BOUNCE_VELOCITY: f32 = 260.0;
+
+pub const PILL_PEEK: PillGeometry = PillGeometry {
+    width: 320.0,
+    height: 52.0,
+    corner_radius: 24.0,
+};
+
+pub const PILL_EXPANDED: PillGeometry = PillGeometry {
+    width: 440.0,
+    height: 276.0,
+    corner_radius: 28.0,
+};
+
+/// Expanded music page layout (logical px).
+pub mod music_layout {
+    pub const ART_SIZE: f32 = 76.0;
+    pub const SEEK_BAR_H: f32 = 4.0;
+    /// Extra vertical grab area above/below the seek bar.
+    pub const SEEK_HIT_PAD: f32 = 8.0;
+    pub const TIME_LABEL_H: f32 = 16.0;
+    pub const TIME_LABEL_W: f32 = 52.0;
+    pub const LYRIC_LINE_H: f32 = 18.0;
+    pub const LYRIC_OPACITY_DIM: f32 = 0.5;
+}
+
+/// Expanded Shelf / Clipboard page layout (logical px).
+pub mod shelf_layout {
+    pub const TAB_H: f32 = 22.0;
+    pub const TAB_W: f32 = 76.0;
+    pub const CLEAR_W: f32 = 54.0;
+    /// Gap between the toolbar row and the page body.
+    pub const BODY_GAP: f32 = 10.0;
+    pub const CARD_W: f32 = 90.0;
+    pub const CARD_H: f32 = 112.0;
+    pub const CARD_GAP: f32 = 8.0;
+    pub const CARD_RADIUS: f32 = 14.0;
+    pub const ICON_SIZE: f32 = 40.0;
+    pub const REMOVE_SIZE: f32 = 18.0;
+    pub const NAME_MAX_CHARS: usize = 14;
+    pub const ROW_H: f32 = 28.0;
+    pub const ROW_GAP: f32 = 4.0;
+    pub const PIN_W: f32 = 52.0;
+    pub const ROW_TEXT_MAX_CHARS: usize = 46;
+    /// Pointer travel (logical px) before a card press becomes an outbound drag.
+    pub const DRAG_THRESHOLD: f32 = 4.0;
+    pub const DROP_ZONE_RADIUS: f32 = 16.0;
+    pub const DROP_STROKE_W: f32 = 1.5;
+}
+
+/// RGBA color tuple in linear/sRGB 0.0..=1.0 range for Direct2D `D2D1_COLOR_F`.
+#[derive(Debug, Clone, Copy)]
+pub struct Rgba {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Rgba {
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    pub const fn hex(rgb: u32, a: f32) -> Self {
+        Self {
+            r: ((rgb >> 16) & 0xFF) as f32 / 255.0,
+            g: ((rgb >> 8) & 0xFF) as f32 / 255.0,
+            b: (rgb & 0xFF) as f32 / 255.0,
+            a,
+        }
+    }
+
+    pub const fn with_alpha(self, a: f32) -> Self {
+        Self { a, ..self }
+    }
+
+    #[cfg(windows)]
+    pub fn to_d2d(self) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+        windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+            r: self.r,
+            g: self.g,
+            b: self.b,
+            a: self.a,
+        }
+    }
+}
+
+/// High-contrast obsidian & frosted-glass palette (WCAG AA/AAA compliant text on dark surfaces).
+pub mod colors {
+    use super::Rgba;
+
+    /// Solid obsidian fallback background (#0B0C10).
+    pub const OBSIDIAN_SOLID: Rgba = Rgba::hex(0x0B0C10, 0.96);
+    /// Frosted glass tint overlay over WinRT HostBackdropBrush.
+    pub const GLASS_TINT_BASE: Rgba = Rgba::hex(0x0E1016, 0.62);
+    /// Subtle inner surface card for expanded controls.
+    pub const SURFACE_ELEVATED: Rgba = Rgba::hex(0xFFFFFF, 0.075);
+    pub const SURFACE_ELEVATED_HOVER: Rgba = Rgba::hex(0xFFFFFF, 0.13);
+
+    /// Crisp 1px specular hairline border (top-edge brighter for Apple Liquid Glass craft).
+    pub const BORDER_HAIRLINE: Rgba = Rgba::hex(0xFFFFFF, 0.11);
+    pub const BORDER_SPECULAR_TOP: Rgba = Rgba::hex(0xFFFFFF, 0.22);
+
+    /// Primary & secondary text (high contrast on obsidian).
+    pub const TEXT_PRIMARY: Rgba = Rgba::hex(0xF8FAFC, 0.96);
+    pub const TEXT_SECONDARY: Rgba = Rgba::hex(0xCBD5E1, 0.72);
+    pub const TEXT_MUTED: Rgba = Rgba::hex(0x94A3B8, 0.56);
+
+    /// Accent & semantic colors.
+    pub const ACCENT_BLUE: Rgba = Rgba::hex(0x60A5FA, 1.0);
+    pub const ACCENT_GREEN: Rgba = Rgba::hex(0x34D399, 1.0);
+    pub const ACCENT_AMBER: Rgba = Rgba::hex(0xFBBF24, 1.0);
+    pub const ACCENT_ROSE: Rgba = Rgba::hex(0xFB7185, 1.0);
+
+    /// Equalizer bar color.
+    pub const EQ_BAR_ACTIVE: Rgba = Rgba::hex(0x60A5FA, 0.95);
+    pub const EQ_BAR_IDLE: Rgba = Rgba::hex(0x94A3B8, 0.45);
+
+    /// Page dots.
+    pub const DOT_ACTIVE: Rgba = Rgba::hex(0xF8FAFC, 0.95);
+    pub const DOT_INACTIVE: Rgba = Rgba::hex(0xFFFFFF, 0.28);
+
+    /// Segmented-toggle selected segment and drop-zone glow.
+    pub const SEGMENT_ACTIVE: Rgba = Rgba::hex(0xFFFFFF, 0.22);
+    pub const DROP_ZONE_FILL: Rgba = Rgba::hex(0x60A5FA, 0.14);
+    pub const DROP_ZONE_STROKE: Rgba = Rgba::hex(0x60A5FA, 0.85);
+
+    /// Progress track & fill.
+    pub const TRACK_BG: Rgba = Rgba::hex(0xFFFFFF, 0.14);
+    pub const TRACK_FILL: Rgba = Rgba::hex(0xF8FAFC, 0.92);
+}
+
+/// DirectWrite typography scale (logical px / DIPs).
+pub mod typography {
+    pub const FONT_FAMILY: &str = "Segoe UI";
+    pub const CLOCK_SIZE: f32 = 13.0;
+    pub const DATE_SIZE: f32 = 11.5;
+    pub const COMPACT_TITLE_SIZE: f32 = 12.0;
+    pub const COMPACT_LYRICS_SIZE: f32 = 12.0;
+    pub const EXPANDED_TITLE_SIZE: f32 = 15.0;
+    pub const EXPANDED_SUBTITLE_SIZE: f32 = 12.5;
+    pub const CAPTION_SIZE: f32 = 11.0;
+    pub const HUD_LABEL_SIZE: f32 = 12.5;
+}

@@ -1,0 +1,666 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+pub const DEFAULT_PAGE_ORDER: [&str; 8] = [
+    "music", "shelf", "pomodoro", "todo", "water", "today", "widgets", "prayer",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SettingsState {
+    pub schema_version: u32,
+    pub general: GeneralSettings,
+    pub display: DisplaySettings,
+    pub appearance: AppearanceSettings,
+    pub pages: PagesSettings,
+    pub hud: HudSettings,
+    pub music: MusicSettings,
+    pub shelf: ShelfSettings,
+    pub pomodoro: PomodoroSettings,
+    pub todo: TodoSettings,
+    pub water: WaterSettings,
+    pub today: TodaySettings,
+    pub widgets: WidgetsSettings,
+    pub prayer: PrayerSettings,
+    pub ask_xarr: AskXarrSettings,
+    pub updates: UpdatesSettings,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            general: GeneralSettings::default(),
+            display: DisplaySettings::default(),
+            appearance: AppearanceSettings::default(),
+            pages: PagesSettings::default(),
+            hud: HudSettings::default(),
+            music: MusicSettings::default(),
+            shelf: ShelfSettings::default(),
+            pomodoro: PomodoroSettings::default(),
+            todo: TodoSettings::default(),
+            water: WaterSettings::default(),
+            today: TodaySettings::default(),
+            widgets: WidgetsSettings::default(),
+            prayer: PrayerSettings::default(),
+            ask_xarr: AskXarrSettings::default(),
+            updates: UpdatesSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GeneralSettings {
+    pub launch_at_startup: bool,
+    pub language: String,
+    /// "auto" | "100" | "115" | "130" | "150"
+    pub size: String,
+    pub minimal: bool,
+    pub mascot: bool,
+    pub show_clock: bool,
+    /// "battery" | "water" | "tasks" | "none"
+    pub status_ring: String,
+    pub sound: bool,
+    pub hide_fullscreen: bool,
+    pub fullscreen_allowlist: Vec<String>,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            launch_at_startup: false,
+            language: "en".to_string(),
+            size: "auto".to_string(),
+            minimal: false,
+            mascot: true,
+            show_clock: true,
+            status_ring: "battery".to_string(),
+            sound: true,
+            hide_fullscreen: true,
+            fullscreen_allowlist: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DisplaySettings {
+    /// "primary" | "follow_cursor" | "specific"
+    pub monitor_mode: String,
+    pub specific_monitor_id: Option<String>,
+    pub offset_x: i32,
+    pub offset_y: i32,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self {
+            monitor_mode: "primary".to_string(),
+            specific_monitor_id: None,
+            offset_x: 0,
+            offset_y: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppearanceSettings {
+    /// "classic" | "floating"
+    pub notch_style: String,
+    pub glass: bool,
+    /// 0..100 opacity percentage for glass tint
+    pub glass_tint: u8,
+    pub open_click: bool,
+    pub page_icons: bool,
+    pub fast_animation: bool,
+    pub motion_blur: bool,
+    /// "obsidian" | "frost" | "midnight" | "custom"
+    pub theme_id: String,
+    pub accent_color: String,
+    pub corner_radius_scale: f32,
+    pub reduced_motion: bool,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            notch_style: "classic".to_string(),
+            glass: true,
+            glass_tint: 85,
+            open_click: false,
+            page_icons: true,
+            fast_animation: false,
+            motion_blur: true,
+            theme_id: "obsidian".to_string(),
+            accent_color: "#60a5fa".to_string(),
+            corner_radius_scale: 1.0,
+            reduced_motion: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PagesSettings {
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+}
+
+impl Default for PagesSettings {
+    fn default() -> Self {
+        Self {
+            order: DEFAULT_PAGE_ORDER.iter().map(|s| (*s).to_string()).collect(),
+            hidden: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HudSettings {
+    pub volume: bool,
+    pub brightness: bool,
+    pub caps_lock: bool,
+    pub input_language: bool,
+    pub popup_battery: bool,
+    pub popup_wifi: bool,
+    pub popup_bluetooth: bool,
+}
+
+impl Default for HudSettings {
+    fn default() -> Self {
+        Self {
+            volume: true,
+            brightness: true,
+            caps_lock: true,
+            input_language: true,
+            popup_battery: true,
+            popup_wifi: true,
+            popup_bluetooth: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MusicSettings {
+    pub show_lyrics: bool,
+    /// Lead offset in seconds: 0.0, 0.3, 0.6, 1.0
+    pub lyrics_earlier: f32,
+}
+
+impl Default for MusicSettings {
+    fn default() -> Self {
+        Self {
+            show_lyrics: true,
+            lyrics_earlier: 0.3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShelfSettings {
+    pub clear_on_startup: bool,
+    pub clipboard_enabled: bool,
+    pub clipboard_max: u32,
+    pub clipboard_keep: bool,
+}
+
+impl Default for ShelfSettings {
+    fn default() -> Self {
+        Self {
+            clear_on_startup: false,
+            clipboard_enabled: true,
+            clipboard_max: 50,
+            clipboard_keep: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PomodoroSettings {
+    pub focus_min: u32,
+    pub short_break_min: u32,
+    pub long_break_min: u32,
+}
+
+impl Default for PomodoroSettings {
+    fn default() -> Self {
+        Self {
+            focus_min: 25,
+            short_break_min: 5,
+            long_break_min: 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TodoSettings {
+    pub remind_start: bool,
+    pub remind_end: bool,
+    pub snooze_min: u32,
+    pub ordered: bool,
+    pub week_monday: bool,
+    pub calendar_week: bool,
+    pub calendar_ics_url: String,
+}
+
+impl Default for TodoSettings {
+    fn default() -> Self {
+        Self {
+            remind_start: true,
+            remind_end: true,
+            snooze_min: 10,
+            ordered: false,
+            week_monday: true,
+            calendar_week: false,
+            calendar_ics_url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WaterSettings {
+    pub enabled: bool,
+    pub goal_ml: u32,
+    pub bottle_ml: u32,
+    pub start_hour: u8,
+    pub end_hour: u8,
+}
+
+impl Default for WaterSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            goal_ml: 2000,
+            bottle_ml: 250,
+            start_hour: 8,
+            end_hour: 22,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TodaySettings {
+    pub notifications: bool,
+    pub notification_preview: bool,
+}
+
+impl Default for TodaySettings {
+    fn default() -> Self {
+        Self {
+            notifications: true,
+            notification_preview: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetsSettings {
+    pub left: String,
+    pub right: String,
+    pub world_clock_cities: Vec<String>,
+    pub countdown_event: String,
+}
+
+impl Default for WidgetsSettings {
+    fn default() -> Self {
+        Self {
+            left: "weather".to_string(),
+            right: "this_week".to_string(),
+            world_clock_cities: vec!["America/New_York".to_string(), "Asia/Tokyo".to_string()],
+            countdown_event: "new_year".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrayerAdjustments {
+    pub subuh: i32,
+    pub dzuhur: i32,
+    pub ashar: i32,
+    pub maghrib: i32,
+    pub isya: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrayerSettings {
+    pub enabled: bool,
+    /// "city" | "auto"
+    pub location_mode: String,
+    pub city: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub method: String,
+    pub reminder: bool,
+    pub early_reminder: bool,
+    pub sound: bool,
+    pub pause_media: bool,
+    pub adjustments: PrayerAdjustments,
+}
+
+impl Default for PrayerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            location_mode: "city".to_string(),
+            city: "Jakarta".to_string(),
+            lat: -6.2088,
+            lon: 106.8456,
+            method: "kemenag".to_string(),
+            reminder: true,
+            early_reminder: true,
+            sound: true,
+            pause_media: false,
+            adjustments: PrayerAdjustments::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AskXarrSettings {
+    pub translate_from: String,
+    pub translate_to: String,
+    pub model: String,
+}
+
+impl Default for AskXarrSettings {
+    fn default() -> Self {
+        Self {
+            translate_from: "auto".to_string(),
+            translate_to: "en".to_string(),
+            model: "gemini-2.5-flash".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdatesSettings {
+    pub auto_check: bool,
+    pub channel: String,
+}
+
+impl Default for UpdatesSettings {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            channel: "stable".to_string(),
+        }
+    }
+}
+
+/// Resolve `%APPDATA%\XarrIsland` (falling back to current dir if env is unset).
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        PathBuf::from(appdata).join("XarrIsland")
+    } else if let Ok(home) = std::env::var("USERPROFILE") {
+        PathBuf::from(home)
+            .join("AppData")
+            .join("Roaming")
+            .join("XarrIsland")
+    } else {
+        PathBuf::from(".xarrisland")
+    }
+}
+
+/// Resolve `%LOCALAPPDATA%\XarrIsland`.
+pub fn local_data_dir() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        PathBuf::from(local).join("XarrIsland")
+    } else if let Ok(home) = std::env::var("USERPROFILE") {
+        PathBuf::from(home)
+            .join("AppData")
+            .join("Local")
+            .join("XarrIsland")
+    } else {
+        app_data_dir().join("local")
+    }
+}
+
+/// Atomic JSON write: write to `.tmp` in same directory, then rename into place.
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    }
+    let tmp_path = path.with_extension("json.tmp");
+    let json =
+        serde_json::to_string_pretty(value).map_err(|e| format!("serialize failed: {e}"))?;
+    fs::write(&tmp_path, json).map_err(|e| format!("write tmp failed: {e}"))?;
+    // On Windows, fs::rename fails if target exists in some cases; handle cleanly.
+    if let Err(rename_err) = fs::rename(&tmp_path, path) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp_path, path)
+                .map_err(|e| format!("rename failed after remove: {e} (orig: {rename_err})"))?;
+        } else {
+            return Err(format!("rename failed: {rename_err}"));
+        }
+    }
+    Ok(())
+}
+
+/// Deep-merge `patch` into `base` JSON object.
+pub fn merge_json(base: &mut Value, patch: Value) {
+    match (base, patch) {
+        (Value::Object(base_map), Value::Object(patch_map)) => {
+            for (k, v) in patch_map {
+                if let Some(existing) = base_map.get_mut(&k) {
+                    merge_json(existing, v);
+                } else {
+                    base_map.insert(k, v);
+                }
+            }
+        }
+        (base_slot, patch_val) => {
+            *base_slot = patch_val;
+        }
+    }
+}
+
+/// Migrate older or partially populated settings JSON into `SettingsState` v1.
+pub fn migrate_settings(mut raw: Value) -> SettingsState {
+    let mut base = serde_json::to_value(SettingsState::default()).unwrap_or(Value::Null);
+    if let Some(obj) = raw.as_object_mut() {
+        let ver = obj
+            .get("schemaVersion")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if ver < CURRENT_SCHEMA_VERSION as u64 {
+            obj.insert(
+                "schemaVersion".to_string(),
+                Value::from(CURRENT_SCHEMA_VERSION),
+            );
+        }
+    }
+    merge_json(&mut base, raw);
+    let mut state: SettingsState = serde_json::from_value(base).unwrap_or_default();
+    sanitize_settings(&mut state);
+    state
+}
+
+fn sanitize_settings(state: &mut SettingsState) {
+    state.schema_version = CURRENT_SCHEMA_VERSION;
+    state.appearance.glass_tint = state.appearance.glass_tint.min(100);
+    state.appearance.corner_radius_scale = state.appearance.corner_radius_scale.clamp(0.5, 2.0);
+    state.shelf.clipboard_max = state.shelf.clipboard_max.clamp(5, 50);
+    // Ensure all 8 default pages are present in order without duplicates.
+    let mut seen = Vec::with_capacity(DEFAULT_PAGE_ORDER.len());
+    for page in &state.pages.order {
+        if DEFAULT_PAGE_ORDER.contains(&page.as_str()) && !seen.contains(page) {
+            seen.push(page.clone());
+        }
+    }
+    for page in DEFAULT_PAGE_ORDER {
+        if !seen.iter().any(|p| p == page) {
+            seen.push(page.to_string());
+        }
+    }
+    state.pages.order = seen;
+}
+
+/// Thread-safe settings store backed by `%APPDATA%\XarrIsland\settings.json`.
+pub struct SettingsStore {
+    path: PathBuf,
+    state: RwLock<SettingsState>,
+}
+
+impl SettingsStore {
+    pub fn open_default() -> Self {
+        let path = app_data_dir().join("settings.json");
+        Self::open_at(path)
+    }
+
+    pub fn open_at(path: PathBuf) -> Self {
+        let state = if path.exists() {
+            match fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            {
+                Some(val) => migrate_settings(val),
+                None => SettingsState::default(),
+            }
+        } else {
+            let defaults = SettingsState::default();
+            let _ = write_json_atomic(&path, &defaults);
+            defaults
+        };
+
+        Self {
+            path,
+            state: RwLock::new(state),
+        }
+    }
+
+    pub fn get(&self) -> SettingsState {
+        self.state
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn update_patch(&self, patch: Value) -> Result<SettingsState, String> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        let mut merged =
+            serde_json::to_value(&*guard).map_err(|e| format!("serialize current failed: {e}"))?;
+        merge_json(&mut merged, patch);
+        let mut next: SettingsState =
+            serde_json::from_value(merged).map_err(|e| format!("invalid settings patch: {e}"))?;
+        sanitize_settings(&mut next);
+        write_json_atomic(&self.path, &next)?;
+        *guard = next.clone();
+        Ok(next)
+    }
+
+    pub fn reset(&self) -> Result<SettingsState, String> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        let defaults = SettingsState::default();
+        write_json_atomic(&self.path, &defaults)?;
+        *guard = defaults.clone();
+        Ok(defaults)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn default_settings_has_schema_v1_and_eight_pages() {
+        let s = SettingsState::default();
+        assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(s.pages.order.len(), 8);
+        assert_eq!(s.pages.order[0], "music");
+        assert_eq!(s.pages.order[7], "prayer");
+        assert_eq!(s.general.size, "auto");
+        assert_eq!(s.appearance.notch_style, "classic");
+        assert!(s.general.hide_fullscreen);
+    }
+
+    #[test]
+    fn migrate_settings_fills_missing_fields_and_upgrades_version() {
+        let legacy = json!({
+            "schemaVersion": 0,
+            "general": {
+                "minimal": true,
+                "size": "115"
+            },
+            "appearance": {
+                "glassTint": 180
+            },
+            "pages": {
+                "order": ["prayer", "music"]
+            }
+        });
+        let migrated = migrate_settings(legacy);
+        assert_eq!(migrated.schema_version, 1);
+        assert!(migrated.general.minimal);
+        assert_eq!(migrated.general.size, "115");
+        assert!(migrated.general.hide_fullscreen); // default preserved
+        assert_eq!(migrated.appearance.glass_tint, 100); // clamped
+        assert_eq!(migrated.pages.order.len(), 8);
+        assert_eq!(migrated.pages.order[0], "prayer");
+        assert_eq!(migrated.pages.order[1], "music");
+    }
+
+    #[test]
+    fn atomic_store_roundtrip_patch_and_reset() {
+        let tmp = std::env::temp_dir().join(format!(
+            "xarrisland_store_test_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+
+        let store = SettingsStore::open_at(tmp.clone());
+        assert!(tmp.exists());
+
+        let updated = store
+            .update_patch(json!({
+                "general": { "minimal": true },
+                "appearance": { "notchStyle": "floating", "glassTint": 72 },
+                "shelf": { "clipboardMax": 25 }
+            }))
+            .expect("patch should succeed");
+        assert!(updated.general.minimal);
+        assert_eq!(updated.appearance.notch_style, "floating");
+        assert_eq!(updated.appearance.glass_tint, 72);
+        assert_eq!(updated.shelf.clipboard_max, 25);
+
+        // Reload from disk
+        let reloaded = SettingsStore::open_at(tmp.clone()).get();
+        assert_eq!(reloaded, updated);
+
+        // Reset restores defaults
+        let reset = store.reset().expect("reset should succeed");
+        assert_eq!(reset, SettingsState::default());
+
+        let _ = fs::remove_file(&tmp);
+    }
+}

@@ -1,0 +1,596 @@
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+use crate::platform::events::{AppEvent, EventBus};
+use crate::services::store::{SettingsState, SettingsStore};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudEventPayload {
+    /// "volume" | "brightness" | "caps_lock" | "input_language"
+    pub kind: String,
+    /// Normalized 0.0..=1.0 (or 0.0 / 1.0 for toggles)
+    pub value: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// "min" | "max" | null for rubber-band bounce at 0% / 100%
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_bound: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PopupEventPayload {
+    /// "battery" | "wifi" | "bluetooth"
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryStatus {
+    pub percent: u8,
+    pub charging: bool,
+    pub plugged_in: bool,
+    pub battery_saver: bool,
+    pub remaining_secs: Option<u32>,
+    pub has_battery: bool,
+}
+
+impl Default for BatteryStatus {
+    fn default() -> Self {
+        Self {
+            percent: 100,
+            charging: false,
+            plugged_in: true,
+            battery_saver: false,
+            remaining_secs: None,
+            has_battery: false,
+        }
+    }
+}
+
+/// Query current Windows battery state via `GetSystemPowerStatus`.
+pub fn query_battery_status() -> BatteryStatus {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+        unsafe {
+            let mut status = SYSTEM_POWER_STATUS::default();
+            if GetSystemPowerStatus(&mut status).is_err() {
+                return BatteryStatus::default();
+            }
+            let has_battery = (status.BatteryFlag & 128) == 0 && status.BatteryFlag != 255;
+            let percent = if status.BatteryLifePercent <= 100 {
+                status.BatteryLifePercent
+            } else {
+                100
+            };
+            let plugged_in = status.ACLineStatus == 1;
+            let charging = (status.BatteryFlag & 8) != 0;
+            let battery_saver = status.SystemStatusFlag != 0;
+            let remaining_secs = if status.BatteryLifeTime != u32::MAX {
+                Some(status.BatteryLifeTime)
+            } else {
+                None
+            };
+
+            BatteryStatus {
+                percent,
+                charging,
+                plugged_in,
+                battery_saver,
+                remaining_secs,
+                has_battery,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        BatteryStatus::default()
+    }
+}
+
+/// Query default audio render endpoint volume scalar (0.0..=1.0) and mute flag via WASAPI.
+#[cfg(windows)]
+pub fn query_wasapi_volume() -> Option<(f32, bool)> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+
+    unsafe {
+        let co_res = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let result = (|| -> windows::core::Result<(f32, bool)> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+            let level = endpoint.GetMasterVolumeLevelScalar()?;
+            let muted = endpoint.GetMute()?.as_bool();
+            Ok((level.clamp(0.0, 1.0), muted))
+        })();
+        if co_res.is_ok() {
+            CoUninitialize();
+        }
+        result.ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn query_wasapi_volume() -> Option<(f32, bool)> {
+    Some((0.5, false))
+}
+
+/// Settings gate for the 4 transient HUDs (`volume|brightness|caps_lock|input_language`).
+pub fn hud_enabled(settings: &SettingsState, kind: &str) -> bool {
+    match kind {
+        "volume" => settings.hud.volume,
+        "brightness" => settings.hud.brightness,
+        "caps_lock" => settings.hud.caps_lock,
+        "input_language" => settings.hud.input_language,
+        _ => false,
+    }
+}
+
+/// Settings gate for the 3 system popups (`battery|wifi|bluetooth`).
+pub fn popup_enabled(settings: &SettingsState, kind: &str) -> bool {
+    match kind {
+        "battery" => settings.hud.popup_battery,
+        "wifi" => settings.hud.popup_wifi,
+        "bluetooth" => settings.hud.popup_bluetooth,
+        _ => false,
+    }
+}
+
+fn popup(kind: &str, title: &str, subtitle: String, level: Option<u8>, state: &str) -> PopupEventPayload {
+    PopupEventPayload {
+        kind: kind.to_string(),
+        title: title.to_string(),
+        subtitle,
+        level,
+        state: state.to_string(),
+    }
+}
+
+/// Pure battery transition -> popup (charger plugged/unplugged, low/critical, full).
+pub fn battery_popup(prev: &BatteryStatus, bat: &BatteryStatus) -> Option<PopupEventPayload> {
+    if !bat.has_battery {
+        return None;
+    }
+    let p = bat.percent;
+    if bat.plugged_in && !prev.plugged_in {
+        Some(popup("battery", "Charger connected", format!("{p}% · Charging"), Some(p), "charging"))
+    } else if !bat.plugged_in && prev.plugged_in {
+        Some(popup("battery", "Charger unplugged", format!("{p}% remaining"), Some(p), "discharging"))
+    } else if !bat.plugged_in && p <= 10 && prev.percent > 10 {
+        Some(popup("battery", "Battery critical", format!("{p}% · Connect charger soon"), Some(p), "critical"))
+    } else if !bat.plugged_in && p <= 20 && prev.percent > 20 {
+        Some(popup("battery", "Low battery", format!("{p}% remaining"), Some(p), "low"))
+    } else if bat.plugged_in && p == 100 && prev.percent < 100 {
+        Some(popup("battery", "Fully charged", "You can unplug".to_string(), Some(100), "full"))
+    } else {
+        None
+    }
+}
+
+/// Wi-Fi popup from connectivity ("internet" | "no_internet" | other) and SSID/profile name.
+pub fn wifi_popup(connectivity: &str, ssid: &str) -> PopupEventPayload {
+    let (title, state, fallback) = match connectivity {
+        "internet" => ("Wi-Fi connected", "connected", "Network"),
+        "no_internet" => ("No internet access", "limited", "Network"),
+        _ => ("Wi-Fi disconnected", "disconnected", "Not connected"),
+    };
+    let subtitle = if ssid.is_empty() { fallback } else { ssid };
+    popup("wifi", title, subtitle.to_string(), None, state)
+}
+
+/// Bluetooth popup from device-count change. The enumerated ids are raw PnP paths (no friendly
+/// name available here), so the title stays generic.
+pub fn bluetooth_popup(prev_count: usize, count: usize) -> Option<PopupEventPayload> {
+    let (sub, state) = match count.cmp(&prev_count) {
+        std::cmp::Ordering::Greater => ("Connected", "connected"),
+        std::cmp::Ordering::Less => ("Disconnected", "disconnected"),
+        std::cmp::Ordering::Equal => return None,
+    };
+    Some(popup("bluetooth", "Bluetooth audio", sub.to_string(), None, state))
+}
+
+pub fn emit_volume_hud(bus: &EventBus, settings: &SettingsState, key_dir: Option<i8>) {
+    if !hud_enabled(settings, "volume") {
+        return;
+    }
+    if let Some((level, muted)) = query_wasapi_volume() {
+        let at_bound = if level <= 0.005 && key_dir == Some(-1) {
+            Some("min".to_string())
+        } else if level >= 0.995 && key_dir == Some(1) {
+            Some("max".to_string())
+        } else {
+            None
+        };
+        bus.emit(AppEvent::Hud(HudEventPayload {
+            kind: "volume".to_string(),
+            value: level,
+            muted: Some(muted),
+            active: None,
+            label: Some(format!("{}%", (level * 100.0).round() as u32)),
+            at_bound,
+        }));
+    }
+}
+
+pub fn emit_caps_lock_hud(bus: &EventBus, settings: &SettingsState, active: bool) {
+    if !hud_enabled(settings, "caps_lock") {
+        return;
+    }
+    bus.emit(AppEvent::Hud(HudEventPayload {
+        kind: "caps_lock".to_string(),
+        value: if active { 1.0 } else { 0.0 },
+        muted: None,
+        active: Some(active),
+        label: Some(if active {
+            "Caps Lock On".to_string()
+        } else {
+            "Caps Lock Off".to_string()
+        }),
+        at_bound: None,
+    }));
+}
+
+pub fn emit_input_language_hud(bus: &EventBus, settings: &SettingsState, label: String) {
+    if !hud_enabled(settings, "input_language") {
+        return;
+    }
+    bus.emit(AppEvent::Hud(HudEventPayload {
+        kind: "input_language".to_string(),
+        value: 1.0,
+        muted: None,
+        active: Some(true),
+        label: Some(label),
+        at_bound: None,
+    }));
+}
+
+/// Spawn background watchers for Brightness (`RegisterPowerSettingNotification`),
+/// Battery (`GetSystemPowerStatus`), Wi-Fi (`NetworkInformation`), and Bluetooth (`BTHENUM`).
+pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStore>) {
+    // 1. Brightness watcher (dedicated Win32 message window for WM_POWERBROADCAST).
+    {
+        let bus = bus.clone();
+        let store = Arc::clone(&settings_store);
+        std::thread::Builder::new()
+            .name("xarr-brightness-hud".to_string())
+            .spawn(move || {
+                #[cfg(windows)]
+                run_brightness_listener(bus, store);
+            })
+            .ok();
+    }
+
+    // 2. Battery, Wi-Fi, and Bluetooth popup/telemetry poller.
+    std::thread::Builder::new()
+        .name("xarr-system-popups".to_string())
+        .spawn(move || {
+            let mut prev_battery = query_battery_status();
+            bus.emit(AppEvent::BatteryChanged(prev_battery.clone()));
+
+            let mut prev_net = query_network_state();
+            let mut prev_bt = query_connected_bt_devices();
+            let mut tick: u64 = 0;
+
+            loop {
+                std::thread::sleep(Duration::from_secs(3));
+                tick = tick.wrapping_add(1);
+                let settings = settings_store.get();
+
+                // Battery telemetry & popups (every 3s)
+                let bat = query_battery_status();
+                if bat != prev_battery {
+                    bus.emit(AppEvent::BatteryChanged(bat.clone()));
+                    if popup_enabled(&settings, "battery") {
+                        if let Some(p) = battery_popup(&prev_battery, &bat) {
+                            bus.emit(AppEvent::Popup(p));
+                        }
+                    }
+                    prev_battery = bat;
+                }
+
+                // Wi-Fi / Network state check (every 3s)
+                let net = query_network_state();
+                if net != prev_net {
+                    if popup_enabled(&settings, "wifi") {
+                        bus.emit(AppEvent::Popup(wifi_popup(&net.connectivity, &net.profile_name)));
+                    }
+                    prev_net = net;
+                }
+
+                // Bluetooth audio device presence check (every 6s)
+                if tick % 2 == 0 {
+                    let bt = query_connected_bt_devices();
+                    if bt != prev_bt {
+                        if popup_enabled(&settings, "bluetooth") {
+                            if let Some(p) = bluetooth_popup(prev_bt.len(), bt.len()) {
+                                bus.emit(AppEvent::Popup(p));
+                            }
+                        }
+                        prev_bt = bt;
+                    }
+                }
+            }
+        })
+        .ok();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct NetworkSnapshot {
+    connectivity: String,
+    profile_name: String,
+}
+
+#[cfg(windows)]
+fn query_network_state() -> NetworkSnapshot {
+    use windows::Networking::Connectivity::{NetworkConnectivityLevel, NetworkInformation};
+
+    let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else {
+        return NetworkSnapshot {
+            connectivity: "disconnected".to_string(),
+            profile_name: String::new(),
+        };
+    };
+
+    let profile_name = profile
+        .ProfileName()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let connectivity = match profile.GetNetworkConnectivityLevel() {
+        Ok(NetworkConnectivityLevel::InternetAccess) => "internet",
+        Ok(NetworkConnectivityLevel::LocalAccess)
+        | Ok(NetworkConnectivityLevel::ConstrainedInternetAccess) => "no_internet",
+        _ => "disconnected",
+    };
+
+    NetworkSnapshot {
+        connectivity: connectivity.to_string(),
+        profile_name,
+    }
+}
+
+#[cfg(not(windows))]
+fn query_network_state() -> NetworkSnapshot {
+    NetworkSnapshot {
+        connectivity: "internet".to_string(),
+        profile_name: "Network".to_string(),
+    }
+}
+
+/// Enumerate active Bluetooth device instances via `CM_Get_Device_ID_ListW("BTHENUM")`.
+#[cfg(windows)]
+fn query_connected_bt_devices() -> Vec<String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_GETIDLIST_FILTER_ENUMERATOR,
+        CM_GETIDLIST_FILTER_PRESENT, CR_SUCCESS,
+    };
+
+    unsafe {
+        let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+        let filter = w!("BTHENUM");
+        let mut buf_len = 0u32;
+        if CM_Get_Device_ID_List_SizeW(&mut buf_len, PCWSTR(filter.as_ptr()), flags) != CR_SUCCESS
+            || buf_len == 0
+        {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; buf_len as usize];
+        if CM_Get_Device_ID_ListW(PCWSTR(filter.as_ptr()), &mut buf, flags) != CR_SUCCESS {
+            return Vec::new();
+        }
+        // Parse multi-SZ string list, filtering for A2DP/HFP/HSP audio profile entries.
+        let mut devices = Vec::new();
+        for part in buf.split(|&c| c == 0) {
+            if part.is_empty() {
+                continue;
+            }
+            let id = String::from_utf16_lossy(part);
+            let upper = id.to_uppercase();
+            if upper.contains("0000110B") || upper.contains("0000111E") || upper.contains("00001108")
+            {
+                devices.push(id);
+            }
+        }
+        devices.sort();
+        devices.dedup();
+        devices
+    }
+}
+
+#[cfg(not(windows))]
+fn query_connected_bt_devices() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn run_brightness_listener(bus: EventBus, settings_store: Arc<SettingsStore>) {
+    use std::sync::OnceLock;
+    use windows::core::{w, GUID};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Power::{
+        RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        RegisterClassW, TranslateMessage, DEVICE_NOTIFY_WINDOW_HANDLE, HWND_MESSAGE, MSG,
+        PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, WNDCLASSW,
+    };
+
+    // GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS = aded5e82-b909-4619-9949-f5d71dac0bcb
+    const GUID_VIDEO_BRIGHTNESS: GUID = GUID::from_u128(0xaded5e82_b909_4619_9949_f5d71dac0bcb);
+
+    struct BrightnessCtx {
+        bus: EventBus,
+        store: Arc<SettingsStore>,
+        initialized: std::sync::atomic::AtomicBool,
+    }
+
+    static BRIGHTNESS_CTX: OnceLock<BrightnessCtx> = OnceLock::new();
+    let _ = BRIGHTNESS_CTX.set(BrightnessCtx {
+        bus,
+        store: settings_store,
+        initialized: std::sync::atomic::AtomicBool::new(false),
+    });
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_POWERBROADCAST && wparam.0 as u32 == PBT_POWERSETTINGCHANGE {
+            let setting = &*(lparam.0 as *const POWERBROADCAST_SETTING);
+            if setting.PowerSetting == GUID_VIDEO_BRIGHTNESS && setting.DataLength >= 4 {
+                let pct = *(setting.Data.as_ptr() as *const u32);
+                if let Some(ctx) = BRIGHTNESS_CTX.get() {
+                    // Skip the very first registration callback so startup doesn't flash a brightness HUD.
+                    if ctx
+                        .initialized
+                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                    {
+                        let settings = ctx.store.get();
+                        if hud_enabled(&settings, "brightness") {
+                            let val = (pct.min(100) as f32) / 100.0;
+                            let at_bound = if pct == 0 {
+                                Some("min".to_string())
+                            } else if pct >= 100 {
+                                Some("max".to_string())
+                            } else {
+                                None
+                            };
+                            ctx.bus.emit(AppEvent::Hud(HudEventPayload {
+                                kind: "brightness".to_string(),
+                                value: val,
+                                muted: None,
+                                active: None,
+                                label: Some(format!("{}%", pct.min(100))),
+                                at_bound,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    unsafe {
+        let hinstance = GetModuleHandleW(None).unwrap_or_default();
+        let class_name = w!("XarrIslandBrightnessWatcher");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let Ok(hwnd) = CreateWindowExW(
+            Default::default(),
+            class_name,
+            w!(""),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            None,
+            hinstance,
+            None,
+        ) else {
+            return;
+        };
+
+        let notif = RegisterPowerSettingNotification(
+            windows::Win32::Foundation::HANDLE(hwnd.0),
+            &GUID_VIDEO_BRIGHTNESS,
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        );
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        if let Ok(h) = notif {
+            let _ = UnregisterPowerSettingNotification(h);
+        }
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bat(percent: u8, plugged_in: bool) -> BatteryStatus {
+        BatteryStatus { percent, plugged_in, charging: plugged_in, has_battery: true, ..Default::default() }
+    }
+
+    #[test]
+    fn toggles_gate_each_hud_and_popup() {
+        let mut s = SettingsState::default();
+        assert!(hud_enabled(&s, "volume") && popup_enabled(&s, "wifi"));
+        s.hud.volume = false;
+        s.hud.brightness = false;
+        s.hud.caps_lock = false;
+        s.hud.input_language = false;
+        s.hud.popup_battery = false;
+        s.hud.popup_wifi = false;
+        s.hud.popup_bluetooth = false;
+        for k in ["volume", "brightness", "caps_lock", "input_language", "bogus"] {
+            assert!(!hud_enabled(&s, k), "{k}");
+        }
+        for k in ["battery", "wifi", "bluetooth", "bogus"] {
+            assert!(!popup_enabled(&s, k), "{k}");
+        }
+    }
+
+    #[test]
+    fn battery_popup_text_and_state() {
+        let p = battery_popup(&bat(50, false), &bat(50, true)).unwrap();
+        assert_eq!((p.title.as_str(), p.subtitle.as_str(), p.state.as_str()), ("Charger connected", "50% · Charging", "charging"));
+        let p = battery_popup(&bat(50, true), &bat(49, false)).unwrap();
+        assert_eq!((p.title.as_str(), p.subtitle.as_str()), ("Charger unplugged", "49% remaining"));
+        assert_eq!(battery_popup(&bat(21, false), &bat(20, false)).unwrap().state, "low");
+        assert_eq!(battery_popup(&bat(11, false), &bat(10, false)).unwrap().state, "critical");
+        assert_eq!(battery_popup(&bat(99, true), &bat(100, true)).unwrap().state, "full");
+        assert!(battery_popup(&bat(50, false), &bat(49, false)).is_none());
+        let mut nb = bat(50, true);
+        nb.has_battery = false;
+        assert!(battery_popup(&bat(50, false), &nb).is_none());
+    }
+
+    #[test]
+    fn wifi_and_bluetooth_popup_text() {
+        let p = wifi_popup("internet", "HomeNet");
+        assert_eq!((p.title.as_str(), p.subtitle.as_str()), ("Wi-Fi connected", "HomeNet"));
+        let p = wifi_popup("disconnected", "");
+        assert_eq!((p.title.as_str(), p.subtitle.as_str(), p.state.as_str()), ("Wi-Fi disconnected", "Not connected", "disconnected"));
+        assert_eq!(bluetooth_popup(0, 1).unwrap().subtitle, "Connected");
+        assert_eq!(bluetooth_popup(2, 1).unwrap().state, "disconnected");
+        assert!(bluetooth_popup(1, 1).is_none());
+    }
+}
