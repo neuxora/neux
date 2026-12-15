@@ -133,6 +133,8 @@ pub struct AppearanceSettings {
     /// "classic" | "floating"
     pub notch_style: String,
     pub glass: bool,
+    /// "regular" | "clear" (iOS 26 Liquid Glass material style)
+    pub glass_style: String,
     /// 0..100 opacity percentage for glass tint
     pub glass_tint: u8,
     pub open_click: bool,
@@ -160,7 +162,8 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             notch_style: "classic".to_string(),
-            glass: false,
+            glass: true,
+            glass_style: "regular".to_string(),
             glass_tint: 85,
             open_click: false,
             page_icons: true,
@@ -554,6 +557,9 @@ pub fn migrate_settings(mut raw: Value) -> SettingsState {
 
 fn sanitize_settings(state: &mut SettingsState) {
     state.schema_version = CURRENT_SCHEMA_VERSION;
+    if !matches!(state.appearance.glass_style.as_str(), "regular" | "clear") {
+        state.appearance.glass_style = "regular".to_string();
+    }
     state.appearance.glass_tint = state.appearance.glass_tint.min(100);
     state.appearance.corner_radius_scale = state.appearance.corner_radius_scale.clamp(0.5, 2.0);
     state.shelf.clipboard_max = state.shelf.clipboard_max.clamp(5, 50);
@@ -735,5 +741,30 @@ mod tests {
             serde_json::from_str(r#"{"showLyrics":true,"lyricsEarlier":0.6}"#).unwrap();
         assert!(parsed.show_lyrics);
         assert!(parsed.compact_lyrics);
+    }
+
+    #[test]
+    fn appearance_glass_defaults_and_sanitization() {
+        let defaults = AppearanceSettings::default();
+        assert!(defaults.glass);
+        assert_eq!(defaults.glass_style, "regular");
+
+        // Backward-compatible deserialize when `glassStyle` is missing in legacy JSON.
+        let legacy: AppearanceSettings =
+            serde_json::from_str(r#"{"notchStyle":"floating","glass":true,"glassTint":70}"#)
+                .unwrap();
+        assert_eq!(legacy.glass_style, "regular");
+
+        // Valid "clear" persists through migration/sanitization.
+        let clear = migrate_settings(json!({
+            "appearance": { "glassStyle": "clear" }
+        }));
+        assert_eq!(clear.appearance.glass_style, "clear");
+
+        // Invalid glassStyle falls back to "regular".
+        let invalid = migrate_settings(json!({
+            "appearance": { "glassStyle": "frosted_invalid" }
+        }));
+        assert_eq!(invalid.appearance.glass_style, "regular");
     }
 }

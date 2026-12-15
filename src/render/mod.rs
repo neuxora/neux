@@ -1,4 +1,5 @@
 pub mod compositor;
+pub mod fonts;
 pub mod gestures;
 pub mod icons;
 pub mod motion;

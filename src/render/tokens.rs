@@ -399,6 +399,8 @@ pub mod colors {
     pub const OBSIDIAN_SOLID: Rgba = ISLAND_BG;
     /// Glass tint base (black); alpha comes from `appearance.glass_tint`.
     pub const GLASS_TINT_BASE: Rgba = Rgba::hex(0x000000, 0.85);
+    /// Pure white specular highlight base for Liquid Glass gloss and rim light.
+    pub const GLASS_SPECULAR: Rgba = Rgba::hex(0xFFFFFF, 1.0);
 
     // ---- Text: white at 100 / 62 / 38 % ----
     pub const TEXT_PRIMARY: Rgba = Rgba::hex(0xFFFFFF, 1.0);
@@ -460,6 +462,118 @@ pub mod colors {
     /// Calendar highlights.
     pub const CAL_TODAY: Rgba = Rgba::hex(0x0A84FF, 0.9);
     pub const CAL_SELECTED: Rgba = FILL_PRESSED;
+}
+
+/// iOS 26 Liquid Glass material style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlassStyle {
+    /// Smoked dark glass with high contrast legibility over any wallpaper.
+    Regular,
+    /// Higher-translucency crystal glass with stronger specular rim catch.
+    Clear,
+}
+
+impl GlassStyle {
+    pub fn parse(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("clear") {
+            Self::Clear
+        } else {
+            Self::Regular
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Regular => "regular",
+            Self::Clear => "clear",
+        }
+    }
+
+    /// Base dark tint alpha for `tint_pct` (`0..=100`).
+    pub fn base_alpha(self, tint_pct: u8) -> f32 {
+        let t = (tint_pct.min(100) as f32) / 100.0;
+        let (min_a, max_a) = match self {
+            Self::Regular => (liquid_glass::REGULAR_ALPHA_MIN, liquid_glass::REGULAR_ALPHA_MAX),
+            Self::Clear => (liquid_glass::CLEAR_ALPHA_MIN, liquid_glass::CLEAR_ALPHA_MAX),
+        };
+        min_a + (max_a - min_a) * t
+    }
+
+    /// Top inner gloss gradient peak alpha.
+    pub const fn gloss_top_alpha(self) -> f32 {
+        match self {
+            Self::Regular => liquid_glass::GLOSS_TOP_ALPHA_REGULAR,
+            Self::Clear => liquid_glass::GLOSS_TOP_ALPHA_CLEAR,
+        }
+    }
+
+    /// Dual specular rim gradient stops: `(top_catch, mid_falloff, bottom_bounce)`.
+    pub const fn rim_alphas(self) -> (f32, f32, f32) {
+        match self {
+            Self::Regular => (
+                liquid_glass::RIM_TOP_ALPHA_REGULAR,
+                liquid_glass::RIM_MID_ALPHA_REGULAR,
+                liquid_glass::RIM_BOTTOM_ALPHA_REGULAR,
+            ),
+            Self::Clear => (
+                liquid_glass::RIM_TOP_ALPHA_CLEAR,
+                liquid_glass::RIM_MID_ALPHA_CLEAR,
+                liquid_glass::RIM_BOTTOM_ALPHA_CLEAR,
+            ),
+        }
+    }
+
+    /// Cursor-reactive radial specular sheen peak alpha along the rim.
+    pub const fn sheen_alpha(self) -> f32 {
+        match self {
+            Self::Regular => liquid_glass::SHEEN_CENTER_ALPHA_REGULAR,
+            Self::Clear => liquid_glass::SHEEN_CENTER_ALPHA_CLEAR,
+        }
+    }
+}
+
+/// Centralized iOS 26 Liquid Glass material constants.
+pub mod liquid_glass {
+    use super::{colors, GlassStyle, Rgba};
+
+    /// Base tint alpha range for `GlassStyle::Regular` across `glass_tint = 0..=100`.
+    pub const REGULAR_ALPHA_MIN: f32 = 0.54;
+    pub const REGULAR_ALPHA_MAX: f32 = 0.92;
+    /// Base tint alpha range for `GlassStyle::Clear` across `glass_tint = 0..=100`.
+    pub const CLEAR_ALPHA_MIN: f32 = 0.34;
+    pub const CLEAR_ALPHA_MAX: f32 = 0.68;
+
+    /// Top inner glass gloss gradient height as a fraction of the pill height.
+    pub const GLOSS_HEIGHT_FRAC: f32 = 0.38;
+    pub const GLOSS_TOP_ALPHA_REGULAR: f32 = 0.14;
+    pub const GLOSS_TOP_ALPHA_CLEAR: f32 = 0.20;
+    pub const GLOSS_MID_ALPHA_FACTOR: f32 = 0.30;
+
+    /// Dual specular rim stroke width and gradient stop alphas (top catch, mid, bottom bounce).
+    pub const RIM_STROKE_W: f32 = 1.0;
+    pub const RIM_TOP_ALPHA_REGULAR: f32 = 0.34;
+    pub const RIM_MID_ALPHA_REGULAR: f32 = 0.06;
+    pub const RIM_BOTTOM_ALPHA_REGULAR: f32 = 0.14;
+    pub const RIM_TOP_ALPHA_CLEAR: f32 = 0.44;
+    pub const RIM_MID_ALPHA_CLEAR: f32 = 0.08;
+    pub const RIM_BOTTOM_ALPHA_CLEAR: f32 = 0.20;
+
+    /// Cursor-reactive radial specular sheen along the rim.
+    pub const SHEEN_RADIUS: f32 = 92.0;
+    pub const SHEEN_STROKE_W: f32 = 1.25;
+    pub const SHEEN_CENTER_ALPHA_REGULAR: f32 = 0.52;
+    pub const SHEEN_CENTER_ALPHA_CLEAR: f32 = 0.68;
+    pub const SHEEN_MID_ALPHA_FACTOR: f32 = 0.28;
+
+    /// Resolve the shell fill color, falling back to opaque `ISLAND_BG` when transparency is off
+    /// (glass disabled, Windows Reduce Transparency, or Battery Saver).
+    pub fn resolved_shell_fill(glass_active: bool, style: GlassStyle, tint_pct: u8) -> Rgba {
+        if glass_active {
+            colors::GLASS_TINT_BASE.with_alpha(style.base_alpha(tint_pct))
+        } else {
+            colors::ISLAND_BG
+        }
+    }
 }
 
 /// Activities that have an accent color (design-spec §3).
@@ -892,5 +1006,45 @@ mod tests {
         // Huge widths clamp to LYRIC_W_MAX (480).
         assert_eq!(lyric_mode_width(600.0, 80.0), LYRIC_W_MAX);
         assert_eq!(lyric_mode_width(400.0, 80.0), LYRIC_W_MAX);
+    }
+
+    #[test]
+    fn glass_style_parse_and_alpha_ranges() {
+        assert_eq!(GlassStyle::parse("regular"), GlassStyle::Regular);
+        assert_eq!(GlassStyle::parse("clear"), GlassStyle::Clear);
+        assert_eq!(GlassStyle::parse("CLEAR"), GlassStyle::Clear);
+        assert_eq!(GlassStyle::parse("unknown"), GlassStyle::Regular);
+        assert_eq!(GlassStyle::Regular.as_str(), "regular");
+        assert_eq!(GlassStyle::Clear.as_str(), "clear");
+
+        // Monotonic alpha within expected bounds; Clear is always more translucent than Regular.
+        let r0 = GlassStyle::Regular.base_alpha(0);
+        let r85 = GlassStyle::Regular.base_alpha(85);
+        let r100 = GlassStyle::Regular.base_alpha(100);
+        let c0 = GlassStyle::Clear.base_alpha(0);
+        let c85 = GlassStyle::Clear.base_alpha(85);
+        let c100 = GlassStyle::Clear.base_alpha(100);
+        assert!((r0 - liquid_glass::REGULAR_ALPHA_MIN).abs() < 1e-5);
+        assert!((r100 - liquid_glass::REGULAR_ALPHA_MAX).abs() < 1e-5);
+        assert!((c0 - liquid_glass::CLEAR_ALPHA_MIN).abs() < 1e-5);
+        assert!((c100 - liquid_glass::CLEAR_ALPHA_MAX).abs() < 1e-5);
+        assert!(r0 < r85 && r85 < r100);
+        assert!(c0 < c85 && c85 < c100);
+        assert!(c85 < r85);
+        // Out-of-range tint clamps to 100.
+        assert!((GlassStyle::Regular.base_alpha(200) - r100).abs() < 1e-5);
+    }
+
+    #[test]
+    fn liquid_glass_reduced_transparency_falls_back_opaque() {
+        let opaque_reg = liquid_glass::resolved_shell_fill(false, GlassStyle::Regular, 0);
+        let opaque_clr = liquid_glass::resolved_shell_fill(false, GlassStyle::Clear, 0);
+        assert_eq!(opaque_reg.a, 1.0);
+        assert_eq!(opaque_clr.a, 1.0);
+        assert_eq!(opaque_reg.r, 0.0);
+        assert_eq!(opaque_clr.r, 0.0);
+
+        let glass_clr = liquid_glass::resolved_shell_fill(true, GlassStyle::Clear, 50);
+        assert!(glass_clr.a < 0.60 && glass_clr.a > 0.40);
     }
 }

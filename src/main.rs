@@ -1777,8 +1777,16 @@ mod win_app {
             } else {
                 crate::render::tokens::Rgba::new(0.0, 0.0, 0.0, 0.0)
             };
-            self.compositor
-                .draw_pill_shell(&shell, glass_active, self.settings.appearance.glass_tint);
+            let glass_style =
+                crate::render::tokens::GlassStyle::parse(&self.settings.appearance.glass_style);
+            self.compositor.draw_pill_shell(
+                &shell,
+                glass_active,
+                glass_style,
+                self.settings.appearance.glass_tint,
+                self.hover_logical,
+                reduced,
+            );
 
             // D6/D9 ambient album-art bottom gradient glow (unified lyrics toggle in expanded & compact).
             let lyrics_active = self.music_lyrics_active();

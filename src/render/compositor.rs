@@ -267,7 +267,8 @@ pub fn icon_bmp_to_pbgra(bmp: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(windows)]
 mod win_impl {
     use super::*;
-    use crate::render::tokens::{colors, typography, Rgba, TextStyle};
+    use crate::render::fonts::{load_app_fonts, system_family_exists, ResolvedFonts};
+    use crate::render::tokens::{colors, liquid_glass, GlassStyle, Rgba, TextStyle};
     use std::cell::{Cell, RefCell};
     use windows::core::{Interface, HSTRING, PCWSTR};
     use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
@@ -293,7 +294,8 @@ mod win_impl {
         D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR,
         D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-        D2D1_PROPERTY_TYPE_UNKNOWN, D2D1_STROKE_STYLE_PROPERTIES1,
+        D2D1_PROPERTY_TYPE_UNKNOWN, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+        D2D1_STROKE_STYLE_PROPERTIES1,
     };
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -305,7 +307,7 @@ mod win_impl {
         DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
     };
     use windows::Win32::Graphics::DirectWrite::{
-        DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
+        DWriteCreateFactory, IDWriteFactory, IDWriteInlineObject,
         IDWriteTextFormat, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
         DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -356,7 +358,9 @@ mod win_impl {
         ramp: Vec<IDWriteTextFormat>,
         ellipsis: Vec<IDWriteInlineObject>,
         tnum: IDWriteTypography,
-        /// Resolved families ("Segoe UI Variable Text/Display" or the "Segoe UI" fallback).
+        /// Active resolved font bundle (SF Pro -> bundled in-memory Inter -> Segoe UI).
+        pub fonts: ResolvedFonts,
+        /// Resolved family names exposed for convenience.
         pub family_text: String,
         pub family_display: String,
     }
@@ -369,29 +373,7 @@ mod win_impl {
         Trailing,
     }
 
-    fn family_exists(factory: &IDWriteFactory, name: &str) -> bool {
-        unsafe {
-            let mut coll: Option<IDWriteFontCollection> = None;
-            if factory.GetSystemFontCollection(&mut coll, false).is_err() {
-                return false;
-            }
-            let Some(coll) = coll else { return false };
-            let wide = HSTRING::from(name);
-            let (mut idx, mut exists) = (0u32, BOOL(0));
-            coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists).is_ok() && exists.as_bool()
-        }
-    }
-
-    /// First installed family of `wanted`, else "Segoe UI".
-    fn pick_family(factory: &IDWriteFactory, wanted: &str) -> String {
-        if family_exists(factory, wanted) {
-            wanted.to_string()
-        } else {
-            typography::FONT_FAMILY.to_string()
-        }
-    }
-
-    fn make_format(
+    fn make_system_format(
         factory: &IDWriteFactory,
         family: &str,
         size: f32,
@@ -422,11 +404,9 @@ mod win_impl {
     impl TextFormats {
         fn new(factory: &IDWriteFactory) -> Result<Self, String> {
             use crate::render::tokens::{BODY, CAPTION, COMPACT, DISPLAY, TITLE};
-            let fam_text = pick_family(factory, typography::FAMILY_TEXT);
-            let fam_display = pick_family(factory, typography::FAMILY_DISPLAY);
-            let fam_for = |size: f32| if size >= 20.0 { fam_display.as_str() } else { fam_text.as_str() };
+            let fonts = load_app_fonts(factory);
             let make = |t: crate::render::tokens::TypeToken, align: DWRITE_TEXT_ALIGNMENT| {
-                make_format(factory, fam_for(t.size), t.size, t.weight, align)
+                fonts.create_text_format(factory, t.size, t.weight, align)
             };
             let al = [
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -458,8 +438,10 @@ mod win_impl {
                 t
             };
             let tok = |t: crate::render::tokens::TypeToken, w: Option<u16>, a| {
-                make_format(factory, fam_for(t.size), t.size, w.unwrap_or(t.weight), a)
+                fonts.create_text_format(factory, t.size, w.unwrap_or(t.weight), a)
             };
+            let fam_text = fonts.family_text.clone();
+            let fam_display = fonts.family_display.clone();
             Ok(Self {
                 clock: tok(COMPACT, None, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 date: tok(CAPTION, None, DWRITE_TEXT_ALIGNMENT_LEADING)?,
@@ -475,8 +457,9 @@ mod win_impl {
                 ramp,
                 ellipsis,
                 tnum,
-                family_text: fam_text.clone(),
-                family_display: fam_display.clone(),
+                fonts,
+                family_text: fam_text,
+                family_display: fam_display,
             })
         }
 
@@ -796,7 +779,7 @@ mod win_impl {
                         None,
                     )
                     .map_err(|e| format!("CreateStrokeStyle failed: {e}"))?;
-                let icon_fluent = family_exists(&dwrite_factory, crate::render::icons::FONT_FLUENT);
+                let icon_fluent = system_family_exists(&dwrite_factory, crate::render::icons::FONT_FLUENT);
 
                 Ok(Self {
                     hwnd,
@@ -1019,25 +1002,166 @@ mod win_impl {
             }
         }
 
-        /// Draw the island shell: pure black, continuous corners, **no stroke**. Notch style = flush
-        /// top + concave ears + squircle bottom corners; Pill style = floating squircle capsule.
-        /// Glass (when active) is the host backdrop tinted black at `glass_tint_pct`, never gray.
-        pub fn draw_pill_shell(&self, pill: &PillRect, glass_active: bool, glass_tint_pct: u8) {
+        /// Draw the island shell: continuous corners (Notch or Pill).
+        /// When `glass_active` is true, renders iOS 26 Liquid Glass over the WinRT HostBackdropBrush:
+        /// Regular/Clear dark tint fill + top inner glass gloss gradient + dual specular rim stroke
+        /// + cursor-reactive radial specular sheen along the rim (skipped when `reduced_motion`).
+        /// When `glass_active` is false (glass off, Reduce Transparency, or Battery Saver), falls
+        /// back to pure opaque `ISLAND_BG`.
+        pub fn draw_pill_shell(
+            &self,
+            pill: &PillRect,
+            glass_active: bool,
+            glass_style: GlassStyle,
+            glass_tint_pct: u8,
+            hover_logical: Option<(f32, f32)>,
+            reduced_motion: bool,
+        ) {
             let Ok(geom) = self.path_geometry(&pill.outline()) else {
                 return;
             };
             if let Some(sh) = pill.shadow {
                 self.draw_shadow(pill, &geom, sh);
             }
-            let fill = if glass_active {
-                // Floor 0.42: white text must stay readable over bright wallpapers at 0% tint.
-                colors::GLASS_TINT_BASE.with_alpha((glass_tint_pct as f32 / 100.0).clamp(0.42, 1.0))
-            } else {
-                colors::ISLAND_BG
-            };
+            let fill = liquid_glass::resolved_shell_fill(glass_active, glass_style, glass_tint_pct);
             unsafe {
                 self.text_brush.SetColor(&fill.to_d2d());
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
+            }
+            if !glass_active {
+                return;
+            }
+
+            let cx = pill.left + pill.width * 0.5;
+            // 1. Top inner glass gloss gradient (clipped cleanly to the squircle outline).
+            let gloss_a = glass_style.gloss_top_alpha();
+            let gloss_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: colors::GLASS_SPECULAR.with_alpha(gloss_a).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.45,
+                    color: colors::GLASS_SPECULAR
+                        .with_alpha(gloss_a * liquid_glass::GLOSS_MID_ALPHA_FACTOR)
+                        .to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d(),
+                },
+            ];
+            let gloss_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: cx, y: pill.top },
+                endPoint: D2D_POINT_2F {
+                    x: cx,
+                    y: pill.top + pill.height * liquid_glass::GLOSS_HEIGHT_FRAC,
+                },
+            };
+            unsafe {
+                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &gloss_stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) {
+                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&gloss_props, None, &coll) {
+                        self.d2d_ctx.FillGeometry(&geom, &brush, None);
+                    }
+                }
+            }
+
+            // 2. Dual specular rim stroke: bright top light catch -> soft mid -> subtle bottom bounce.
+            let (top_a, mid_a, bot_a) = glass_style.rim_alphas();
+            let rim_stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: colors::GLASS_SPECULAR.with_alpha(top_a).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.48,
+                    color: colors::GLASS_SPECULAR.with_alpha(mid_a).to_d2d(),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: colors::GLASS_SPECULAR.with_alpha(bot_a).to_d2d(),
+                },
+            ];
+            let rim_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: D2D_POINT_2F { x: cx, y: pill.top },
+                endPoint: D2D_POINT_2F { x: cx, y: pill.bottom() },
+            };
+            unsafe {
+                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &rim_stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) {
+                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&rim_props, None, &coll) {
+                        self.d2d_ctx.DrawGeometry(
+                            &geom,
+                            &brush,
+                            liquid_glass::RIM_STROKE_W,
+                            &self.round_stroke,
+                        );
+                    }
+                }
+            }
+
+            // 3. Cursor-reactive radial specular sheen gliding along the rim when hovered.
+            if !reduced_motion {
+                if let Some((hx, hy)) = hover_logical {
+                    let r = liquid_glass::SHEEN_RADIUS;
+                    if hx >= pill.left - r
+                        && hx <= pill.right() + r
+                        && hy >= pill.top - r
+                        && hy <= pill.bottom() + r
+                    {
+                        let peak_a = glass_style.sheen_alpha();
+                        let sheen_stops = [
+                            D2D1_GRADIENT_STOP {
+                                position: 0.0,
+                                color: colors::GLASS_SPECULAR.with_alpha(peak_a).to_d2d(),
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: 0.45,
+                                color: colors::GLASS_SPECULAR
+                                    .with_alpha(peak_a * liquid_glass::SHEEN_MID_ALPHA_FACTOR)
+                                    .to_d2d(),
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: 1.0,
+                                color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d(),
+                            },
+                        ];
+                        let sheen_props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                            center: D2D_POINT_2F { x: hx, y: hy },
+                            gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                            radiusX: r,
+                            radiusY: r,
+                        };
+                        unsafe {
+                            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                                &self.d2d_ctx,
+                                &sheen_stops,
+                                D2D1_GAMMA_2_2,
+                                D2D1_EXTEND_MODE_CLAMP,
+                            ) {
+                                if let Ok(brush) =
+                                    self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &coll)
+                                {
+                                    self.d2d_ctx.DrawGeometry(
+                                        &geom,
+                                        &brush,
+                                        liquid_glass::SHEEN_STROKE_W,
+                                        &self.round_stroke,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1310,7 +1434,7 @@ mod win_impl {
             } else {
                 crate::render::icons::FONT_MDL2
             };
-            let f = make_format(&self._dwrite_factory, family, size, 400, DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
+            let f = make_system_format(&self._dwrite_factory, family, size, 400, DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
             self.icon_formats.borrow_mut().insert(key, f.clone());
             Some(f)
         }
