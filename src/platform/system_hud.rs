@@ -190,6 +190,27 @@ pub fn battery_popup(prev: &BatteryStatus, bat: &BatteryStatus) -> Option<PopupE
     }
 }
 
+/// True when a popup should use the Celestial Liquid Glass Prayer Time card (`280x72`).
+pub fn is_prayer_card(p: &PopupEventPayload) -> bool {
+    p.kind == "prayer"
+}
+
+/// Build a Celestial Prayer Time card payload (used by both live prayer reminders and Settings preview).
+pub fn prayer_card_payload(prayer_name: &str, time_hhmm: &str, early: bool) -> PopupEventPayload {
+    let subtitle = if early {
+        "10 menit lagi".to_string()
+    } else {
+        "Saatnya menunaikan shalat".to_string()
+    };
+    PopupEventPayload {
+        kind: "prayer".to_string(),
+        title: format!("Waktu {prayer_name}"),
+        subtitle,
+        level: None,
+        state: format!("{}|{}", prayer_name.to_ascii_lowercase(), time_hhmm),
+    }
+}
+
 /// True for the taller iOS MagSafe-style Charging Card popup variant (battery charging / full).
 pub fn is_charging_card(p: &PopupEventPayload) -> bool {
     p.kind == "battery" && (p.state == "charging" || p.state == "full")
@@ -763,5 +784,20 @@ mod tests {
         let prev100 = preview_charging_card(140);
         assert!(is_charging_card(&prev100));
         assert_eq!((prev100.kind.as_str(), prev100.level, prev100.state.as_str()), ("battery", Some(100), "full"));
+    }
+
+    #[test]
+    fn prayer_card_payload_formats_indonesian_copy_and_state() {
+        let now_p = prayer_card_payload("Maghrib", "17:58", false);
+        assert!(is_prayer_card(&now_p));
+        assert_eq!(now_p.title, "Waktu Maghrib");
+        assert_eq!(now_p.subtitle, "Saatnya menunaikan shalat");
+        assert_eq!(now_p.state, "maghrib|17:58");
+
+        let early_p = prayer_card_payload("Subuh", "04:15", true);
+        assert!(is_prayer_card(&early_p));
+        assert_eq!(early_p.title, "Waktu Subuh");
+        assert_eq!(early_p.subtitle, "10 menit lagi");
+        assert_eq!(early_p.state, "subuh|04:15");
     }
 }

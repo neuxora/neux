@@ -508,6 +508,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Remind 10 minutes early", "/prayer/earlyReminder"),
             toggle("Reminder sound", "/prayer/sound"),
             toggle("Pause media", "/prayer/pauseMedia"),
+            row("Preview Prayer Card", Ctl::Button("Preview", Action::Preview(PreviewKind::PrayerCard))),
             group_slider("TIME ADJUSTMENTS", "Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
             slider("Dzuhur adjustment", "/prayer/adjustments/dzuhur", -30.0, 30.0, 1.0, " min"),
             slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),

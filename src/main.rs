@@ -85,12 +85,9 @@ mod win_app {
         enumerate_monitors, reposition_overlay_window, MonitorController,
     };
     use crate::platform::notifications::{NotificationItem, NotificationService};
-    use crate::platform::system_hud::PopupEventPayload as PrayerPopup;
     use crate::render::pages::{prayer as prayer_page, today as today_page, widgets as widgets_page};
     use crate::services::agenda::{bucket_week, week_lines, AgendaStore};
-    use crate::services::prayer_runtime::{
-        PrayerRuntime, Reminder, ReminderKind, EARLY_MINUTES, PRAYER_NAMES,
-    };
+    use crate::services::prayer_runtime::{PrayerRuntime, Reminder, ReminderKind, PRAYER_NAMES};
     use crate::services::widgets::{next_widget, WeatherStore};
     use crate::platform::system_hud::{
         query_battery_status, spawn_system_hud_watchers, BatteryStatus, HudEventPayload,
@@ -787,33 +784,29 @@ mod win_app {
             }
         }
 
-        /// Early / at-time reminder as a peek pill (popup), plus optional SMTC auto-pause.
+        /// Early / at-time reminder as a Celestial Prayer Time Card, plus optional SMTC auto-pause & chime.
         fn fire_prayer_reminder(&mut self, r: Reminder) {
             let s = &self.settings.prayer;
             let name = PRAYER_NAMES[r.idx];
             let hhmm = self.prayer_rt.day.times[r.idx].format("%H:%M").to_string();
-            let popup = match r.kind {
-                ReminderKind::Early => Some((format!("{name} in {EARLY_MINUTES} min"), "limited")),
+            let payload = match r.kind {
+                ReminderKind::Early => Some(crate::platform::system_hud::prayer_card_payload(name, &hhmm, true)),
                 ReminderKind::AtTime => {
                     if s.pause_media && self.media.playing {
                         self.media_ctrl.pause_detached();
                     }
                     if s.reminder {
-                        // TODO(sound): adhan audio (`prayer.sound`) needs an audio asset; not played yet.
-                        Some((format!("{name} time"), "connected"))
+                        if s.sound {
+                            self.chime();
+                        }
+                        Some(crate::platform::system_hud::prayer_card_payload(name, &hhmm, false))
                     } else {
                         None
                     }
                 }
             };
-            if let Some((title, state)) = popup {
-                self.bus.emit(AppEvent::Popup(PrayerPopup {
-                    kind: "prayer".to_string(),
-                    title,
-                    subtitle: hhmm,
-                    level: None,
-                    state: state.to_string(),
-                }));
+            if let Some(p) = payload {
+                self.bus.emit(AppEvent::Popup(p));
             }
         }
 
@@ -904,9 +897,20 @@ mod win_app {
             } else if self.active_hud.is_some() {
                 (5, PILL_HUD)
             } else if let Some(p) = &self.active_popup {
-                let card = crate::platform::system_hud::is_bluetooth_card(p)
-                    || crate::platform::system_hud::is_charging_card(p);
-                (5, if card { crate::render::tokens::PILL_POPUP_CARD } else { PILL_POPUP })
+                if crate::platform::system_hud::is_prayer_card(p) {
+                    (
+                        5,
+                        crate::render::tokens::PillGeometry {
+                            width: 280.0,
+                            height: 72.0,
+                            corner_radius: 22.0,
+                        },
+                    )
+                } else {
+                    let card = crate::platform::system_hud::is_bluetooth_card(p)
+                        || crate::platform::system_hud::is_charging_card(p);
+                    (5, if card { crate::render::tokens::PILL_POPUP_CARD } else { PILL_POPUP })
+                }
             } else if self.ocr_toast.is_some() {
                 (4, crate::render::tokens::ask_layout::PILL_OCR_TOAST)
             } else if !self.pages.peeks.is_empty() {
@@ -1195,6 +1199,20 @@ mod win_app {
                             state: if on { "caffeine_on" } else { "caffeine_off" }.to_string(),
                         },
                         2400,
+                    );
+                }
+                PreviewKind::PrayerCard => {
+                    let next = self.prayer_rt.next(Local::now().naive_local());
+                    let hhmm = next.at.format("%H:%M").to_string();
+                    self.set_expanded(false);
+                    self.chime();
+                    self.show_transient_popup(
+                        crate::platform::system_hud::prayer_card_payload(
+                            PRAYER_NAMES[next.idx],
+                            &hhmm,
+                            false,
+                        ),
+                        6000,
                     );
                 }
             }
@@ -2648,13 +2666,16 @@ mod win_app {
                             continue;
                         }
                         let p_is_privacy = p.kind == "privacy";
+                        let p_is_prayer = crate::platform::system_hud::is_prayer_card(&p);
                         let p_is_card = crate::platform::system_hud::is_bluetooth_card(&p)
                             || crate::platform::system_hud::is_charging_card(&p);
                         self.active_popup = Some(p);
                         self.active_hud = None;
                         unsafe {
                             let _ = KillTimer(self.hwnd, TIMER_HUD_DISMISS);
-                            let ms = if p_is_privacy {
+                            let ms = if p_is_prayer {
+                                6000
+                            } else if p_is_privacy {
                                 2500
                             } else if p_is_card {
                                 3000

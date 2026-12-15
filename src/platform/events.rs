@@ -96,6 +96,7 @@ pub enum PreviewKind {
     ColorPicker,
     QuickMirror,
     CaffeineToggle,
+    PrayerCard,
 }
 
 /// Typed application events pushed from background threads to the Win32 render/message loop.

@@ -950,6 +950,110 @@ mod win {
             _ => (SymbolEffect::None, 0.0),
         };
         let reduced = comp.reduced_motion.get();
+        if crate::platform::system_hud::is_prayer_card(p) {
+            // Celestial Liquid Glass Prayer Time Card: time-of-day sky glow, expanding aura
+            // ripple rings, animated crescent moon/sun, subtle twinkling stars, and HH:MM pill.
+            let (pkey, time_hhmm) = p
+                .state
+                .split_once('|')
+                .unwrap_or((p.state.as_str(), ""));
+            let (sky_a, sky_b, prayer_ic, starry) = match pkey {
+                "subuh" => (Rgba::hex(0x3B4CCA, 1.0), Rgba::hex(0x64D2FF, 1.0), Icon::Moon, true),
+                "dzuhur" => (Rgba::hex(0x0A84FF, 1.0), Rgba::hex(0xFFD60A, 1.0), Icon::Sun, false),
+                "ashar" => (Rgba::hex(0xFF9F0A, 1.0), Rgba::hex(0xFFD60A, 1.0), Icon::Sun, false),
+                "maghrib" => (Rgba::hex(0xFF5E3A, 1.0), Rgba::hex(0xBF5AF2, 1.0), Icon::Moon, true),
+                _ => (Rgba::hex(0x5E5CE6, 1.0), Rgba::hex(0xA5B4FC, 1.0), Icon::Moon, true),
+            };
+            // Soft celestial ambient sky wash inside the card.
+            comp.draw_pill_ambient_glow(pill, sky_a, 0.28 * alpha);
+
+            let gc = (left + 18.0, cy);
+            // Two staggered expanding aura ripple rings behind the celestial icon.
+            if !reduced {
+                for phase_off in [0.0f32, 0.5] {
+                    let frac = (vm.anim_time_secs * 0.55 + phase_off).rem_euclid(1.0);
+                    let rr = 14.0 + frac * 14.0;
+                    let ra = (1.0 - frac).powi(2) * 0.36 * alpha;
+                    if ra > 0.01 {
+                        comp.stroke_squircle(
+                            (gc.0 - rr, cy - rr, gc.0 + rr, cy + rr),
+                            rr,
+                            1.25,
+                            sky_b.with_alpha(ra),
+                        );
+                    }
+                }
+            }
+            let breathe = if reduced {
+                0.24
+            } else {
+                0.20 + 0.08 * (vm.anim_time_secs * 2.4).sin().abs()
+            };
+            let ic_eff = if prayer_ic == Icon::Sun {
+                SymbolEffect::Rotate
+            } else {
+                SymbolEffect::Bounce
+            };
+            let ic_t = if prayer_ic == Icon::Sun {
+                vm.anim_time_secs * 0.22
+            } else {
+                vm.anim_time_secs.rem_euclid(2.2)
+            };
+            comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
+                cc.fill_squircle(
+                    (gc.0 - 17.0, cy - 17.0, gc.0 + 17.0, cy + 17.0),
+                    17.0,
+                    sky_a.with_alpha(breathe).fade(alpha),
+                );
+                cc.stroke_squircle(
+                    (gc.0 - 17.0, cy - 17.0, gc.0 + 17.0, cy + 17.0),
+                    17.0,
+                    1.0,
+                    sky_b.with_alpha(0.38 * alpha),
+                );
+                icons::draw_animated(cc, prayer_ic, gc, 20.0, sky_b, alpha, ic_eff, ic_t, reduced);
+            });
+
+            // Subtle twinkling starlight dots in the upper sky for Subuh / Maghrib / Isya.
+            if starry {
+                const STARS: [(f32, f32, f32); 4] = [
+                    (0.56, 0.22, 0.0),
+                    (0.68, 0.17, 1.3),
+                    (0.80, 0.25, 2.6),
+                    (0.90, 0.19, 3.8),
+                ];
+                for &(fx_pos, fy_pos, phase) in &STARS {
+                    let shimmer = if reduced {
+                        0.45
+                    } else {
+                        0.20 + 0.65 * (0.5 + 0.5 * (vm.anim_time_secs * 2.6 + phase).sin())
+                    };
+                    let sx = pill.left + pill.width * fx_pos;
+                    let sy = pill.top + pill.height * fy_pos;
+                    comp.fill_squircle(
+                        (sx - 1.2, sy - 1.2, sx + 1.2, sy + 1.2),
+                        1.2,
+                        sky_b.with_alpha(shimmer * alpha),
+                    );
+                }
+            }
+
+            let mut r_edge = right;
+            if !time_hhmm.is_empty() {
+                let tw = comp.measure_text(time_hhmm, TextStyle::Compact, true).ceil() + 14.0;
+                let pl = right - tw;
+                let pt = cy - 11.0;
+                let pb = cy + 11.0;
+                comp.fill_squircle((pl, pt, right, pb), 11.0, sky_a.with_alpha(0.28 * alpha));
+                comp.stroke_squircle((pl, pt, right, pb), 11.0, 1.0, sky_b.with_alpha(0.34 * alpha));
+                put(comp, time_hhmm, TextStyle::Compact, (pl, right), cy, colors::TEXT_PRIMARY, alpha, Align::Center, true);
+                r_edge = pl - cl::GAP;
+            }
+            let x = gc.0 + 18.0 + cl::GAP + 2.0;
+            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
+            return;
+        }
         if crate::platform::system_hud::is_charging_card(p) {
             // iOS MagSafe-style Charging Card: glowing green badge + animated lightning bolt,
             // Charging / Fully Charged title + subtitle, and green progress ring + bold NN%.
