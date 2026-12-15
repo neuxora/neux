@@ -864,7 +864,7 @@ mod win_app {
                 (4, PILL_REMINDER)
             } else if self.clip_pill.is_some() || self.shot_pill.is_some() {
                 (4, PILL_REMINDER)
-            } else if self.settings.general.live_activities && self.activities.primary().is_some() {
+            } else if self.activities.primary(self.settings.general.live_activities).is_some() {
                 (3, crate::render::tokens::PILL_ACTIVITY)
             } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
                 if self.settings.music.compact_lyrics {
@@ -904,7 +904,7 @@ mod win_app {
                 4
             } else if self.shot_pill.is_some() {
                 10
-            } else if self.settings.general.live_activities && self.activities.primary().is_some() {
+            } else if self.activities.primary(self.settings.general.live_activities).is_some() {
                 5
             } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
                 6 + self.settings.music.compact_lyrics as u8
@@ -1055,6 +1055,8 @@ mod win_app {
                 || !self.settings.shelf.smart_clipboard
                 || self.overlay_state.is_expanded()
                 || self.in_flow_mute()
+                || self.ocr_running
+                || self.ocr_toast.is_some()
             {
                 return;
             }
@@ -1379,24 +1381,36 @@ mod win_app {
                 PageAction::NoteAdd => {
                     self.submit_note_input();
                 }
-                other => match self.pages.page_action(other, &self.settings) {
-                    PageEffect::None => {}
-                    PageEffect::FocusInput => {
-                        self.notes_focused = false;
-                        self.begin_input();
+                other => {
+                    let reset_focus_summary = matches!(
+                        other,
+                        PageAction::FocusToggle | PageAction::FocusReset | PageAction::FocusSkip
+                    );
+                    match self.pages.page_action(other, &self.settings) {
+                        PageEffect::None => {}
+                        PageEffect::FocusInput => {
+                            self.notes_focused = false;
+                            self.begin_input();
+                        }
+                        PageEffect::CalViewChanged { week } => {
+                            let _ = self
+                                .settings_store
+                                .update_patch(serde_json::json!({ "todo": { "calendarWeek": week } }));
+                            self.settings = self.settings_store.get();
+                        }
                     }
-                    PageEffect::CalViewChanged { week } => {
-                        let _ = self
-                            .settings_store
-                            .update_patch(serde_json::json!({ "todo": { "calendarWeek": week } }));
-                        self.settings = self.settings_store.get();
+                    if reset_focus_summary {
+                        self.focus_summary.start();
                     }
-                },
+                }
             }
             self.render_frame();
         }
 
         fn handle_peek_action(&mut self, act: crate::render::pages::PeekAction) {
+            if act == crate::render::pages::PeekAction::StartFocus {
+                self.focus_summary.start();
+            }
             if let Some(url) = self.pages.peek_action(act, &self.settings) {
                 self.pending_url = Some(url);
             }
@@ -1534,7 +1548,7 @@ mod win_app {
                 return true;
             }
             // Live Activity indeterminate spinner.
-            if self.mode == 3 && self.activities.spinner_visible() {
+            if self.mode == 3 && self.activities.spinner_visible(self.settings.general.live_activities) {
                 return true;
             }
             // Gentle mascot breathing in compact idle mode.
@@ -1854,8 +1868,11 @@ mod win_app {
                 if let Some(p) = self.shot_pill.as_mut() {
                     shot_pill::draw(&self.compositor, &mut self.motion, &pill, p, self.hover_logical, compact_opacity);
                 }
-            } else if compact_opacity > 0.02 && self.mode == 3 && self.activities.primary().is_some() {
-                if let Some((a, extra)) = self.activities.primary() {
+            } else if compact_opacity > 0.02
+                && self.mode == 3
+                && self.activities.primary(self.settings.general.live_activities).is_some()
+            {
+                if let Some((a, extra)) = self.activities.primary(self.settings.general.live_activities) {
                     use crate::services::activities::ActState;
                     // Done / Failed icon pops 0.8 -> 1 with overshoot; rests at 0.8 while running.
                     let finished = a.state != ActState::Running;
@@ -2594,8 +2611,10 @@ mod win_app {
                 }
                 if self.current_pill_rect().contains_logical(lx, ly) {
                     // G3: a finished download's pill opens the file (via Deferred::OpenUrl).
-                    let act = if self.mode == 3 && self.settings.general.live_activities {
-                        self.activities.primary().and_then(|(a, _)| a.action.clone())
+                    let act = if self.mode == 3 {
+                        self.activities
+                            .primary(self.settings.general.live_activities)
+                            .and_then(|(a, _)| a.action.clone())
                     } else {
                         None
                     };
@@ -3087,7 +3106,9 @@ mod win_app {
                             if !app.activities.tick_timers(Instant::now()).is_empty() {
                                 app.chime();
                             }
-                            app.activities.prune(Instant::now());
+                            if app.activities.prune(Instant::now()) {
+                                app.sync_target_springs();
+                            }
                             app.tick_pages();
                             app.tick_c2();
                             app.tick_quick();

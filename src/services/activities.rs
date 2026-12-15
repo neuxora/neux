@@ -141,14 +141,24 @@ impl Activities {
         self.items.len() != n
     }
 
-    /// Most recently updated activity and the number of others.
-    pub fn primary(&self) -> Option<(&Activity, usize)> {
-        self.items.iter().max_by_key(|a| a.updated).map(|a| (a, self.items.len() - 1))
+    /// Most recently updated visible activity and the number of others.
+    /// G6 countdown timers remain visible even when `include_external` (`general.live_activities`) is false.
+    pub fn primary(&self, include_external: bool) -> Option<(&Activity, usize)> {
+        let mut count = 0usize;
+        let mut best: Option<&Activity> = None;
+        for a in self.items.iter().filter(|a| include_external || a.countdown.is_some()) {
+            count += 1;
+            if best.is_none_or(|b| a.updated >= b.updated) {
+                best = Some(a);
+            }
+        }
+        best.map(|a| (a, count - 1))
     }
 
-    /// True while the primary entry is an indeterminate running spinner.
-    pub fn spinner_visible(&self) -> bool {
-        self.primary().is_some_and(|(a, _)| a.state == ActState::Running && a.value.is_none())
+    /// True while the primary visible entry is an indeterminate running spinner.
+    pub fn spinner_visible(&self, include_external: bool) -> bool {
+        self.primary(include_external)
+            .is_some_and(|(a, _)| a.state == ActState::Running && a.value.is_none())
     }
 }
 
@@ -229,16 +239,16 @@ mod tests {
     fn upsert_and_primary() {
         let t0 = Instant::now();
         let mut a = Activities::default();
-        assert!(a.primary().is_none());
+        assert!(a.primary(true).is_none());
         a.apply(msg("a", Some(10), ActState::Running), t0);
         a.apply(msg("b", None, ActState::Running), t0 + Duration::from_secs(1));
-        let (p, others) = a.primary().unwrap();
+        let (p, others) = a.primary(true).unwrap();
         assert_eq!((p.id.as_str(), others), ("b", 1));
-        assert!(a.spinner_visible());
+        assert!(a.spinner_visible(true));
         a.apply(msg("a", Some(50), ActState::Running), t0 + Duration::from_secs(2));
-        let (p, _) = a.primary().unwrap();
+        let (p, _) = a.primary(true).unwrap();
         assert_eq!((p.id.as_str(), p.value), ("a", Some(50)));
-        assert!(!a.spinner_visible());
+        assert!(!a.spinner_visible(true));
     }
 
     #[test]
@@ -247,10 +257,10 @@ mod tests {
         let mut a = Activities::default();
         a.apply(msg("a", Some(80), ActState::Running), t0);
         a.apply(ActivityMsg { value: None, ..msg("a", None, ActState::Done) }, t0);
-        assert_eq!(a.primary().unwrap().0.value, Some(80));
+        assert_eq!(a.primary(true).unwrap().0.value, Some(80));
         assert!(!a.prune(t0 + Duration::from_secs(3)));
         assert!(a.prune(t0 + Duration::from_secs(5)));
-        assert!(a.primary().is_none());
+        assert!(a.primary(true).is_none());
     }
 
     #[test]
@@ -261,13 +271,26 @@ mod tests {
         a.start_timer(Some("tea".into()), Duration::from_secs(100), t0);
         assert!(a.tick_timers(t0 + Duration::from_secs(50)).is_empty());
         assert!(!a.prune(t0 + Duration::from_secs(700)), "countdown not stale");
-        let p = a.primary().unwrap().0;
+        let p = a.primary(true).unwrap().0;
         assert_eq!((p.id.as_str(), p.label.as_str(), p.value), ("timer:2", "tea", Some(50)));
         assert_eq!(p.remaining_secs(t0 + Duration::from_secs(50)), Some(50));
         assert_eq!(a.tick_timers(t0 + Duration::from_secs(100)), vec!["tea".to_string()]);
         assert!(a.tick_timers(t0 + Duration::from_secs(101)).is_empty(), "fires once");
         a.clear_timers();
-        assert!(a.primary().is_none());
+        assert!(a.primary(true).is_none());
+    }
+
+    #[test]
+    fn timers_stay_visible_when_live_activities_off() {
+        let t0 = Instant::now();
+        let mut a = Activities::default();
+        a.apply(msg("dl:file.zip", None, ActState::Running), t0);
+        assert!(a.primary(false).is_none());
+        a.start_timer(Some("tea".into()), Duration::from_secs(60), t0 + Duration::from_secs(1));
+        let (p, extra) = a.primary(false).unwrap();
+        assert_eq!((p.id.as_str(), extra), ("timer:1", 0));
+        let (_, extra_all) = a.primary(true).unwrap();
+        assert_eq!(extra_all, 1);
     }
 
     #[test]
@@ -279,6 +302,6 @@ mod tests {
         assert!(a.prune(t0 + Duration::from_secs(601)));
         a.apply(msg("b", None, ActState::Running), t0);
         a.apply(ActivityMsg { clear: true, ..msg("b", None, ActState::Running) }, t0);
-        assert!(a.primary().is_none());
+        assert!(a.primary(true).is_none());
     }
 }
