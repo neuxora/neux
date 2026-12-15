@@ -18,6 +18,10 @@ pub struct CompactViewModel<'a> {
     pub date_text: &'a str,
     pub anim_time_secs: f32,
     pub opacity: f32,
+    /// Water / tasks status-ring progress `(0..=1, color)`; None draws the battery ring.
+    pub ring_progress: Option<(f32, crate::render::tokens::Rgba)>,
+    /// Remaining Pomodoro time shown in place of the date while the timer runs.
+    pub focus_label: Option<&'a str>,
 }
 
 #[cfg(windows)]
@@ -306,7 +310,11 @@ pub fn draw_compact_pill(
         // Status Ring (Battery)
         if vm.settings.general.status_ring != "none" {
             let ring_cx = cursor_x + 7.0;
-            draw_status_ring(comp, ring_cx, cy, vm.battery, alpha);
+            if let Some((frac, col)) = vm.ring_progress {
+                crate::render::pages::common::draw_arc_ring(comp, ring_cx, cy, 6.5, 2.0, frac, col, alpha);
+            } else {
+                draw_status_ring(comp, ring_cx, cy, vm.battery, alpha);
+            }
             cursor_x += 22.0;
         }
 
@@ -330,7 +338,7 @@ pub fn draw_compact_pill(
                 );
             }
             if let Ok(date_brush) = comp.create_brush(colors::TEXT_SECONDARY.with_alpha(colors::TEXT_SECONDARY.a * alpha).to_d2d()) {
-                let wide_date: Vec<u16> = vm.date_text.encode_utf16().collect();
+                let wide_date: Vec<u16> = vm.focus_label.unwrap_or(vm.date_text).encode_utf16().collect();
                 let rect = D2D_RECT_F {
                     left: cursor_x + 44.0,
                     top: pill.top,

@@ -174,6 +174,8 @@ mod win_impl {
         pub caption_center: IDWriteTextFormat,
         pub caption_right: IDWriteTextFormat,
         pub hud_label: IDWriteTextFormat,
+        /// Large centered numerals (timer / water amount).
+        pub display: IDWriteTextFormat,
     }
 
     impl TextFormats {
@@ -253,6 +255,11 @@ mod win_impl {
                     typography::HUD_LABEL_SIZE,
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_TEXT_ALIGNMENT_TRAILING,
+                )?,
+                display: make(
+                    typography::DISPLAY_SIZE,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?,
             })
         }
@@ -609,6 +616,22 @@ mod win_impl {
             };
             if let Ok(b) = bmp {
                 self.icon_bitmaps.insert(hash.to_string(), b.into());
+            }
+        }
+
+        /// Laid-out width of `text` in logical px (used to place the text-field caret).
+        pub fn text_width(&self, text: &str, fmt: &IDWriteTextFormat) -> f32 {
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            unsafe {
+                let Ok(layout) = self._dwrite_factory.CreateTextLayout(&wide, fmt, 4096.0, 64.0) else {
+                    return 0.0;
+                };
+                let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+                if layout.GetMetrics(&mut m).is_ok() {
+                    m.widthIncludingTrailingWhitespace
+                } else {
+                    0.0
+                }
             }
         }
 

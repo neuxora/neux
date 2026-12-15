@@ -75,6 +75,63 @@ pub const PILL_EXPANDED: PillGeometry = PillGeometry {
     corner_radius: 28.0,
 };
 
+/// Reminder peek (task / water): title line + action buttons.
+pub const PILL_REMINDER: PillGeometry = PillGeometry {
+    width: 400.0,
+    height: 66.0,
+    corner_radius: 26.0,
+};
+
+/// Shared page chrome (logical px).
+pub mod page_layout {
+    pub const PAD: f32 = 18.0;
+    pub const BTN_H: f32 = 26.0;
+    pub const BTN_W: f32 = 58.0;
+    pub const ROW_H: f32 = 24.0;
+    pub const FIELD_H: f32 = 28.0;
+    pub const FIELD_RADIUS: f32 = 14.0;
+    pub const CARET_W: f32 = 1.5;
+}
+
+/// Pomodoro page.
+pub mod focus_layout {
+    pub const RING_R: f32 = 62.0;
+    pub const RING_W: f32 = 7.0;
+    pub const DOT_R: f32 = 4.0;
+    pub const DOT_GAP: f32 = 16.0;
+    pub const CTRL_W: f32 = 62.0;
+    pub const CTRL_GAP: f32 = 6.0;
+}
+
+/// To-do & Calendar page.
+pub mod todo_layout {
+    pub const LIST_W: f32 = 196.0;
+    pub const COL_GAP: f32 = 12.0;
+    pub const CHECK_R: f32 = 6.5;
+    pub const MAX_ROWS: usize = 5;
+    pub const CAL_HEADER_H: f32 = 22.0;
+    pub const MONTH_ROW_H: f32 = 19.0;
+    pub const WEEK_ROW_H: f32 = 25.0;
+    pub const TITLE_MAX_CHARS: usize = 26;
+    pub const WEEK_TEXT_MAX_CHARS: usize = 24;
+}
+
+/// Water page.
+pub mod water_layout {
+    pub const BAR_W: f32 = 54.0;
+    pub const BAR_H: f32 = 132.0;
+    pub const BTN_W: f32 = 92.0;
+    pub const BTN_H: f32 = 30.0;
+}
+
+/// Reminder peek buttons.
+pub mod peek_layout {
+    pub const BTN_H: f32 = 24.0;
+    pub const BTN_W: f32 = 52.0;
+    pub const BTN_GAP: f32 = 6.0;
+    pub const TITLE_MAX_CHARS: usize = 44;
+}
+
 /// Expanded music page layout (logical px).
 pub mod music_layout {
     pub const ART_SIZE: f32 = 76.0;
@@ -192,6 +249,18 @@ pub mod colors {
     /// Progress track & fill.
     pub const TRACK_BG: Rgba = Rgba::hex(0xFFFFFF, 0.14);
     pub const TRACK_FILL: Rgba = Rgba::hex(0xF8FAFC, 0.92);
+
+    /// Page accents: focus phases, break, water.
+    pub const FOCUS_RING: Rgba = Rgba::hex(0xFB7185, 1.0);
+    pub const BREAK_RING: Rgba = Rgba::hex(0x34D399, 1.0);
+    pub const WATER_FILL: Rgba = Rgba::hex(0x38BDF8, 1.0);
+    /// Text field surface + focus outline + caret.
+    pub const FIELD_BG: Rgba = Rgba::hex(0xFFFFFF, 0.10);
+    pub const FIELD_FOCUS_STROKE: Rgba = Rgba::hex(0x60A5FA, 0.9);
+    pub const CARET: Rgba = Rgba::hex(0xF8FAFC, 0.95);
+    /// Calendar highlights.
+    pub const CAL_TODAY: Rgba = Rgba::hex(0x60A5FA, 0.9);
+    pub const CAL_SELECTED: Rgba = Rgba::hex(0xFFFFFF, 0.2);
 }
 
 /// DirectWrite typography scale (logical px / DIPs).
@@ -205,4 +274,6 @@ pub mod typography {
     pub const EXPANDED_SUBTITLE_SIZE: f32 = 12.5;
     pub const CAPTION_SIZE: f32 = 11.0;
     pub const HUD_LABEL_SIZE: f32 = 12.5;
+    /// Big numerals (Pomodoro mm:ss, water litres).
+    pub const DISPLAY_SIZE: f32 = 30.0;
 }

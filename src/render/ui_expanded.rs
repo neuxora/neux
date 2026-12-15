@@ -2,6 +2,7 @@
 
 use crate::platform::media::MediaState;
 use crate::render::compositor::PillRect;
+use crate::render::pages;
 use crate::services::store::SettingsState;
 
 /// Logical hit-testable rectangle for interactive controls inside the Expanded notch.
@@ -47,6 +48,8 @@ pub struct ExpandedHitTargets {
     /// (index into clipboard items, row rect / pin chip rect)
     pub clip_rows: Vec<(usize, HitRect)>,
     pub clip_pins: Vec<(usize, HitRect)>,
+    /// Click targets of pages 3-5 (Pomodoro, To-do & Calendar, Water).
+    pub page_actions: Vec<(crate::render::pages::PageAction, HitRect)>,
 }
 
 /// Snapshot of state needed to render the expanded notch.
@@ -68,6 +71,8 @@ pub struct ExpandedViewModel<'a> {
     pub clipboard_enabled: bool,
     /// An inbound OLE drag is hovering the overlay.
     pub drop_active: bool,
+    /// Runtime data for pages 3-5.
+    pub pages: &'a crate::render::pages::PagesVm<'a>,
     #[cfg(windows)]
     pub icons: &'a std::collections::HashMap<String, windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
 }
@@ -437,6 +442,12 @@ pub fn draw_expanded_notch(
             }
         } else if active_id == "shelf" {
             draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+        } else if active_id == "pomodoro" {
+            pages::pomodoro::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+        } else if active_id == "todo" {
+            pages::todo::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+        } else if active_id == "water" {
+            pages::water::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
         } else {
             // Preview shell for Milestone B & C pages (Shelf, Pomodoro, Todo, Water, Today, Widgets, Prayer)
             let card = D2D_RECT_F {
@@ -496,7 +507,7 @@ pub fn draw_expanded_notch(
 }
 
 #[cfg(windows)]
-unsafe fn fill_rrect(
+pub(crate) unsafe fn fill_rrect(
     comp: &crate::render::compositor::NativeCompositor,
     r: HitRect,
     radius: f32,
@@ -518,7 +529,7 @@ unsafe fn fill_rrect(
 }
 
 #[cfg(windows)]
-unsafe fn draw_label(
+pub(crate) unsafe fn draw_label(
     comp: &crate::render::compositor::NativeCompositor,
     text: &str,
     fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
@@ -757,7 +768,7 @@ unsafe fn draw_shelf_page(
 }
 
 #[cfg(windows)]
-unsafe fn draw_pill_button(
+pub(crate) unsafe fn draw_pill_button(
     comp: &crate::render::compositor::NativeCompositor,
     rect: HitRect,
     label: &str,

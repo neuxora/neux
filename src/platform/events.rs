@@ -102,6 +102,8 @@ pub enum AppEvent {
     MonitorsChanged,
     TrayAction(TrayCommand),
     LyricsUpdated { track_key: String, lyrics: LyricsResult },
+    /// Calendar events fetched from the configured iCal URL.
+    CalendarUpdated(Vec<crate::services::ical::IcalEvent>),
     RequestExit,
 }
 

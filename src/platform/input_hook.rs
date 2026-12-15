@@ -184,7 +184,9 @@ fn run_win32_input_hook(
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-            if msg.message == WM_HOTKEY {
+            // Global hotkeys are swallowed while a text field in the overlay has focus.
+            let typing = HOOK_CTX.get().is_some_and(|c| c.overlay_state.is_input_focused());
+            if msg.message == WM_HOTKEY && !typing {
                 match msg.wParam.0 as i32 {
                     HOTKEY_ASK_XARR => {
                         bus.emit(AppEvent::HotkeyAskXarr);

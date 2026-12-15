@@ -19,6 +19,7 @@ fn main() {
 #[cfg(windows)]
 mod win_app {
     use std::cell::{Cell, RefCell};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -27,6 +28,7 @@ mod win_app {
     use windows::Win32::Foundation::{
         GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINTL, WPARAM,
     };
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
     use windows::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, IDataObject, COINIT_APARTMENTTHREADED,
     };
@@ -41,15 +43,16 @@ mod win_app {
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+        ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-        LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow, TranslateMessage,
-        CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MSG, SW_SHOWNOACTIVATE, WM_DESTROY, WM_DISPLAYCHANGE,
-        WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
-        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+        GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+        ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, IDC_ARROW,
+        MSG, SW_SHOWNOACTIVATE, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE,
+        WM_CAPTURECHANGED, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     use crate::platform::autostart;
@@ -76,9 +79,13 @@ mod win_app {
     };
     use crate::render::compositor::{windows_transparency_enabled, NativeCompositor, PillRect};
     use crate::render::spring::{rubber_band_kick, NotchSprings, SpringPreset};
+    use crate::render::pages::peek;
+    use crate::render::pages::PageAction;
+    use crate::render::pages::runtime::{PageEffect, PagesRuntime};
+    use crate::render::text_input::{classify_key, KeyAction};
     use crate::render::tokens::{
         FLOATING_TOP_OFFSET, PILL_COMPACT_IDLE, PILL_COMPACT_LYRICS, PILL_COMPACT_MEDIA,
-        PILL_EXPANDED, PILL_HUD, PILL_MINIMAL, PILL_POPUP,
+        PILL_EXPANDED, PILL_HUD, PILL_MINIMAL, PILL_POPUP, PILL_REMINDER,
     };
     use crate::render::ui_compact::{draw_compact_pill, CompactViewModel};
     use crate::render::tokens::shelf_layout::DRAG_THRESHOLD;
@@ -154,10 +161,51 @@ mod win_app {
         dragging_out: bool,
         /// Pressed shelf card: (item id, press x, press y) in logical px.
         shelf_press: Option<(String, f32, f32)>,
+        /// Pages 3-5 runtime (focus timer, tasks, water, calendar, reminder peeks, text input).
+        pages: PagesRuntime,
+        /// Text-input focus change to apply once the `APP` borrow is released.
+        pending_focus: Option<FocusReq>,
     }
 
     thread_local! {
         static APP: RefCell<Option<AppState>> = const { RefCell::new(None) };
+    }
+
+    /// Window that had the foreground before input focus mode (restored on leaving it).
+    static PREV_FOREGROUND: AtomicIsize = AtomicIsize::new(0);
+
+    /// Input focus mode change: these Win32 calls send messages synchronously, so they run
+    /// after the `APP` borrow ends.
+    #[derive(Clone, Copy)]
+    enum FocusReq {
+        Enter,
+        /// `true` = hand the foreground back to the previous window.
+        Leave(bool),
+    }
+
+    fn apply_focus_req(hwnd: HWND, req: FocusReq) {
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let noact = WS_EX_NOACTIVATE.0 as isize;
+            match req {
+                FocusReq::Enter => {
+                    let prev = GetForegroundWindow();
+                    if prev != hwnd {
+                        PREV_FOREGROUND.store(prev.0 as isize, Ordering::Relaxed);
+                    }
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & !noact);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetFocus(hwnd);
+                }
+                FocusReq::Leave(restore) => {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | noact);
+                    let prev = HWND(PREV_FOREGROUND.swap(0, Ordering::Relaxed) as *mut core::ffi::c_void);
+                    if restore && !prev.0.is_null() && IsWindow(prev).as_bool() {
+                        let _ = SetForegroundWindow(prev);
+                    }
+                }
+            }
+        }
     }
 
     /// Work deferred until the `APP` borrow is released (these re-enter `wnd_proc`).
@@ -442,6 +490,9 @@ mod win_app {
             if self.active_popup.is_some() {
                 return (5, PILL_POPUP);
             }
+            if !self.pages.peeks.is_empty() {
+                return (4, PILL_REMINDER);
+            }
             if self.media.has_session && !self.media.title.is_empty() {
                 if self.current_lyric_line().is_some() {
                     return (0, PILL_COMPACT_LYRICS);
@@ -476,7 +527,103 @@ mod win_app {
                 return;
             }
             self.overlay_state.set_expanded(expanded);
+            if !expanded {
+                self.end_input(true);
+            }
             self.sync_target_springs();
+        }
+
+        /// Enter text-input focus mode (field click). Win32 side runs after the borrow.
+        fn begin_input(&mut self) {
+            if !self.overlay_state.is_input_focused() {
+                self.overlay_state
+                    .input_focused
+                    .store(true, Ordering::Relaxed);
+                self.pending_focus = Some(FocusReq::Enter);
+            }
+        }
+
+        /// Leave input focus mode; `restore` hands the foreground back. Typed text is kept.
+        fn end_input(&mut self, restore: bool) {
+            if self.overlay_state.input_focused.swap(false, Ordering::Relaxed) {
+                self.pending_focus = Some(FocusReq::Leave(restore));
+                if !self.pointer_inside && self.overlay_state.is_expanded() {
+                    unsafe {
+                        let _ = SetTimer(self.hwnd, TIMER_HOVER_CLOSE, HOVER_CLOSE_DELAY_MS, None);
+                    }
+                }
+            }
+        }
+
+        fn chime(&self) {
+            if self.settings.general.sound {
+                unsafe {
+                    // System "Asterisk" sound alias; async so the UI thread never blocks.
+                    let _ = PlaySoundW(
+                        w!("SystemAsterisk"),
+                        None,
+                        SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+                    );
+                }
+            }
+        }
+
+        /// 1 Hz service tick: focus timer, reminders, peek expiry, iCal refresh.
+        fn tick_pages(&mut self) {
+            let (chime, peeks_changed) = self
+                .pages
+                .tick(&self.settings, self.overlay_state.is_expanded());
+            if chime {
+                self.chime();
+            }
+            if peeks_changed {
+                self.sync_target_springs();
+            }
+            self.pages
+                .maybe_fetch_ical(&self.settings, &self.bus, &self.tokio_rt);
+        }
+
+        fn handle_page_action(&mut self, a: crate::render::pages::PageAction) {
+            match self.pages.page_action(a, &self.settings) {
+                PageEffect::None => {}
+                PageEffect::FocusInput => self.begin_input(),
+                PageEffect::CalViewChanged { week } => {
+                    let _ = self
+                        .settings_store
+                        .update_patch(serde_json::json!({ "todo": { "calendarWeek": week } }));
+                    self.settings = self.settings_store.get();
+                }
+            }
+            self.render_frame();
+        }
+
+        fn handle_peek_action(&mut self, act: crate::render::pages::PeekAction) {
+            self.pages.peek_action(act, &self.settings);
+            self.pages.peek_hits.clear();
+            self.sync_target_springs();
+            self.render_frame();
+        }
+
+        /// `WM_KEYDOWN` while a field has focus.
+        fn handle_input_key(&mut self, vk: u32) {
+            match classify_key(vk) {
+                KeyAction::Edit(k) => {
+                    if self.pages.input.edit(k) {
+                        self.render_frame();
+                    }
+                }
+                KeyAction::Submit => {
+                    self.pages.submit_input();
+                    self.end_input(true);
+                    self.render_frame();
+                }
+                KeyAction::Cancel => {
+                    self.pages.input.clear();
+                    self.end_input(true);
+                    self.render_frame();
+                }
+                KeyAction::Ignore => {}
+            }
         }
 
         fn needs_continuous_animation(&self) -> bool {
@@ -605,9 +752,19 @@ mod win_app {
             self.compositor
                 .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint);
 
-            if compact_opacity > 0.02 {
+            self.pages.peek_hits.clear();
+            if compact_opacity > 0.02 && self.mode == 4 && !self.pages.peeks.is_empty() {
+                if let Some(p) = self.pages.peeks.front() {
+                    self.pages.peek_hits = unsafe {
+                        peek::draw(&self.compositor, &pill, p, self.hover_logical, compact_opacity)
+                    };
+                }
+            } else if compact_opacity > 0.02 {
                 let lyric = self.current_lyric_line();
+                let focus_label = self.pages.focus_label();
                 let vm = CompactViewModel {
+                    ring_progress: self.pages.ring_progress(&self.settings),
+                    focus_label: focus_label.as_deref(),
                     settings: &self.settings,
                     media: &self.media,
                     battery: &self.battery,
@@ -636,7 +793,9 @@ mod win_app {
                     }
                 }
                 let shelf_tab = self.effective_shelf_tab();
+                let pages_vm = self.pages.view(self.overlay_state.is_input_focused());
                 let vm = ExpandedViewModel {
+                    pages: &pages_vm,
                     shelf_items: &self.shelf_items,
                     clip_items: &self.clip_items,
                     shelf_tab,
@@ -754,6 +913,7 @@ mod win_app {
                         need_render = true;
                     }
                     AppEvent::PageNav { direction } => {
+                        self.end_input(true);
                         let count = self.visible_pages().len().max(1);
                         if direction == "prev" {
                             self.active_page_idx = (self.active_page_idx + count - 1) % count;
@@ -766,8 +926,15 @@ mod win_app {
                         self.handle_tray_command(cmd);
                         need_render = true;
                     }
+                    AppEvent::CalendarUpdated(events) => {
+                        self.pages.ical = events;
+                        need_render = true;
+                    }
                     AppEvent::SettingsChanged => {
                         self.settings = self.settings_store.get();
+                        self.pages.focus.timer.apply_settings(&self.settings.pomodoro);
+                        self.pages
+                            .maybe_fetch_ical(&self.settings, &self.bus, &self.tokio_rt);
                         self.service_registry
                             .sync_with_settings(&self.bus, &self.settings);
                         self.reposition_and_resize();
@@ -918,10 +1085,37 @@ mod win_app {
 
         fn handle_left_click(&mut self, lx: f32, ly: f32) {
             if !self.overlay_state.is_expanded() {
+                if self.mode == 4 {
+                    let hit = self
+                        .pages
+                        .peek_hits
+                        .iter()
+                        .find(|(_, r)| r.contains(lx, ly))
+                        .map(|&(a, _)| a);
+                    if let Some(a) = hit {
+                        self.handle_peek_action(a);
+                        return;
+                    }
+                }
                 if self.current_pill_rect().contains_logical(lx, ly) {
                     self.set_expanded(true);
                     self.render_frame();
                 }
+                return;
+            }
+
+            let page_hit = self
+                .expanded_hits
+                .page_actions
+                .iter()
+                .find(|(_, r)| r.contains(lx, ly))
+                .map(|&(a, _)| a);
+            // Any click outside the task field ends input focus mode.
+            if page_hit != Some(PageAction::TodoField) {
+                self.end_input(true);
+            }
+            if let Some(a) = page_hit {
+                self.handle_page_action(a);
                 return;
             }
 
@@ -1107,7 +1301,12 @@ mod win_app {
                 drop_restore: None,
                 dragging_out: false,
                 shelf_press: None,
+                pages: PagesRuntime::new(&settings),
+                pending_focus: None,
             };
+            app_state
+                .pages
+                .maybe_fetch_ical(&app_state.settings, &app_state.bus, &app_state.tokio_rt);
             app_state.refresh_clock();
             app_state.render_frame();
 
@@ -1215,6 +1414,7 @@ mod win_app {
                         }
                         TIMER_CLOCK => {
                             app.refresh_clock();
+                            app.tick_pages();
                             app.win_transparency = windows_transparency_enabled();
                             if app.settings.display.monitor_mode == "follow_cursor" {
                                 app.reposition_and_resize();
@@ -1225,14 +1425,20 @@ mod win_app {
                         }
                         TIMER_HOVER_OPEN => {
                             let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
-                            if app.pointer_inside && !app.settings.appearance.open_click {
+                            if app.pointer_inside
+                                && !app.settings.appearance.open_click
+                                && app.pages.peeks.is_empty()
+                            {
                                 app.set_expanded(true);
                                 app.render_frame();
                             }
                         }
                         TIMER_HOVER_CLOSE => {
                             let _ = KillTimer(hwnd, TIMER_HOVER_CLOSE);
-                            if !app.pointer_inside && app.overlay_state.is_expanded() {
+                            if !app.pointer_inside
+                                && app.overlay_state.is_expanded()
+                                && !app.overlay_state.is_input_focused()
+                            {
                                 app.set_expanded(false);
                                 app.render_frame();
                             }
@@ -1294,12 +1500,15 @@ mod win_app {
                     if inside && !app.pointer_inside {
                         app.pointer_inside = true;
                         let _ = KillTimer(hwnd, TIMER_HOVER_CLOSE);
-                        if !app.overlay_state.is_expanded() && !app.settings.appearance.open_click {
+                        if !app.overlay_state.is_expanded()
+                            && !app.settings.appearance.open_click
+                            && app.pages.peeks.is_empty()
+                        {
                             let _ = SetTimer(hwnd, TIMER_HOVER_OPEN, HOVER_OPEN_DELAY_MS, None);
                         }
                     }
 
-                    if app.overlay_state.is_expanded() && !app.anim_timer_active {
+                    if (app.overlay_state.is_expanded() || app.mode == 4) && !app.anim_timer_active {
                         app.render_frame();
                     }
                     handled = true;
@@ -1350,6 +1559,21 @@ mod win_app {
                     }
                     handled = true;
                 }
+                WM_CHAR if app.overlay_state.is_input_focused() => {
+                    if app.pages.input.push_utf16(wparam.0 as u16) {
+                        app.render_frame();
+                    }
+                    handled = true;
+                }
+                WM_KEYDOWN if app.overlay_state.is_input_focused() => {
+                    app.handle_input_key(wparam.0 as u32);
+                    handled = true;
+                }
+                WM_KILLFOCUS => {
+                    // Focus went elsewhere: drop input mode without stealing it back.
+                    app.end_input(false);
+                    handled = true;
+                }
                 WM_DISPLAYCHANGE | WM_DPICHANGED => {
                     app.reposition_and_resize();
                     app.render_frame();
@@ -1367,6 +1591,11 @@ mod win_app {
 
         if release_capture {
             let _ = ReleaseCapture();
+        }
+        // Input focus mode switches (style change / SetForegroundWindow / SetFocus) re-enter
+        // wnd_proc, so they run only now that APP is no longer borrowed.
+        if let Some(req) = with_app(|a| a.pending_focus.take()).flatten() {
+            apply_focus_req(hwnd, req);
         }
         match deferred {
             Some(Deferred::Open(shelf, id)) => {
