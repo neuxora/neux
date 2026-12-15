@@ -1,0 +1,529 @@
+//! Ask Xarr panel: single-line input (shared `TextBuffer`), Ask / Translate tabs, inline math and
+//! currency, Gemini chat. Pure state + key handling live here; `main.rs` forwards Win32 input and
+//! performs the `AskEffect`s (spawning jobs, clipboard, focus) after releasing its `APP` borrow.
+
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::render::compositor::{NativeCompositor, PillRect};
+use crate::render::pages::common::draw_text_field;
+use crate::render::text_input::{classify_key, KeyAction, TextBuffer};
+use crate::render::tokens::{ask_layout as al, colors, Rgba};
+use crate::render::ui_expanded::{draw_label, draw_pill_button, fill_rrect, truncate_chars, HitRect};
+use crate::services::ask::{self, compose_prompt, fmt_number, wrap_lines, Intent, Job};
+use crate::services::translate;
+
+static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
+
+mod key {
+    pub const TAB: u32 = 0x09;
+    pub const PRIOR: u32 = 0x21;
+    pub const NEXT: u32 = 0x22;
+    pub const UP: u32 = 0x26;
+    pub const DOWN: u32 = 0x28;
+    pub const LEFT: u32 = 0x25;
+    pub const RIGHT: u32 = 0x27;
+    pub const C: u32 = 0x43;
+}
+
+/// What `main.rs` must do after forwarding an input event.
+#[derive(Debug)]
+pub enum AskEffect {
+    /// Nothing changed.
+    None,
+    Redraw,
+    Close,
+    /// (Re-)enter the overlay's text input focus mode.
+    Focus,
+    Send(u64, Job),
+    Copy(String),
+    /// Persist the translate language pair (`from`, `to`).
+    SaveLangs(String, String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    Idle,
+    Busy,
+    Reply(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AskHits {
+    pub ask_tab: HitRect,
+    pub translate_tab: HitRect,
+    pub close: HitRect,
+    pub field: HitRect,
+    pub from_chip: HitRect,
+    pub to_chip: HitRect,
+}
+
+pub struct AskUi {
+    pub input: TextBuffer,
+    pub translate: bool,
+    /// Text handed over from Smart OCR; prepended to chat prompts.
+    pub context: Option<String>,
+    pub status: Status,
+    pub from: String,
+    pub to: String,
+    pub hits: AskHits,
+    history: Vec<(bool, String)>,
+    pending_user: Option<String>,
+    last_q: String,
+    req_id: u64,
+    scroll: usize,
+    max_scroll: Cell<usize>,
+    wrap_cache: RefCell<Vec<(String, i32, Vec<String>)>>,
+}
+
+impl AskUi {
+    pub fn new(context: Option<String>, from: &str, to: &str) -> Self {
+        Self {
+            input: TextBuffer::default(),
+            translate: false,
+            context: context.filter(|c| !c.trim().is_empty()),
+            status: Status::Idle,
+            from: from.to_string(),
+            to: to.to_string(),
+            hits: AskHits::default(),
+            history: Vec::new(),
+            pending_user: None,
+            last_q: String::new(),
+            req_id: 0,
+            scroll: 0,
+            max_scroll: Cell::new(0),
+            wrap_cache: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Replace the context (second OCR handoff while the panel is already open).
+    pub fn set_context(&mut self, text: String) {
+        self.context = Some(text).filter(|c| !c.trim().is_empty());
+        self.translate = false;
+        self.status = Status::Idle;
+        self.scroll = 0;
+    }
+
+    fn set_translate(&mut self, on: bool) {
+        if self.translate != on && self.status != Status::Busy {
+            self.translate = on;
+            self.status = Status::Idle;
+            self.scroll = 0;
+        }
+    }
+
+    fn scroll_by(&mut self, delta: i32) {
+        let max = self.max_scroll.get() as i32;
+        self.scroll = (self.scroll as i32 + delta).clamp(0, max) as usize;
+    }
+
+    /// Mouse wheel (positive = up).
+    pub fn on_wheel(&mut self, notches: i32) -> AskEffect {
+        self.scroll_by(-notches * 3);
+        AskEffect::Redraw
+    }
+
+    /// One UTF-16 unit from `WM_CHAR`.
+    pub fn on_char(&mut self, unit: u16) -> AskEffect {
+        if !self.input.push_utf16(unit) {
+            return AskEffect::None;
+        }
+        if ask::wants_auto_send(self.input.text()) {
+            return self.submit();
+        }
+        AskEffect::Redraw
+    }
+
+    /// `WM_KEYDOWN` while the panel owns the keyboard.
+    pub fn on_key(&mut self, vk: u32, ctrl: bool) -> AskEffect {
+        match vk {
+            key::TAB => {
+                self.set_translate(!self.translate);
+                AskEffect::Redraw
+            }
+            key::LEFT | key::RIGHT if ctrl && self.translate => {
+                self.to = translate::step_lang(&self.to, if vk == key::LEFT { -1 } else { 1 }, false);
+                AskEffect::SaveLangs(self.from.clone(), self.to.clone())
+            }
+            key::UP | key::DOWN if ctrl && self.translate => {
+                self.from = translate::step_lang(&self.from, if vk == key::UP { -1 } else { 1 }, true);
+                AskEffect::SaveLangs(self.from.clone(), self.to.clone())
+            }
+            key::UP => self.scrolled(-1),
+            key::DOWN => self.scrolled(1),
+            key::PRIOR => self.scrolled(-5),
+            key::NEXT => self.scrolled(5),
+            key::C if ctrl => match &self.status {
+                Status::Reply(t) => AskEffect::Copy(t.clone()),
+                _ => AskEffect::None,
+            },
+            _ => match classify_key(vk) {
+                KeyAction::Edit(k) => {
+                    if self.input.edit(k) {
+                        AskEffect::Redraw
+                    } else {
+                        AskEffect::None
+                    }
+                }
+                KeyAction::Submit => self.submit(),
+                KeyAction::Cancel => AskEffect::Close,
+                KeyAction::Ignore => AskEffect::None,
+            },
+        }
+    }
+
+    fn scrolled(&mut self, d: i32) -> AskEffect {
+        self.scroll_by(d);
+        AskEffect::Redraw
+    }
+
+    fn new_request(&mut self) -> u64 {
+        self.req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
+        self.status = Status::Busy;
+        self.scroll = 0;
+        self.req_id
+    }
+
+    /// Enter: route the text and start the matching job (math is answered inline).
+    pub fn submit(&mut self) -> AskEffect {
+        if self.status == Status::Busy {
+            return AskEffect::None;
+        }
+        let text = self.input.text().trim().to_string();
+        match ask::route(&text, self.translate) {
+            Intent::Math(v) => {
+                let s = fmt_number(v);
+                self.status = Status::Reply(s.clone());
+                AskEffect::Copy(s)
+            }
+            Intent::Currency { amount, from, to } => {
+                let id = self.new_request();
+                AskEffect::Send(id, Job::Currency { amount, from, to })
+            }
+            Intent::Translate(text) => {
+                let id = self.new_request();
+                AskEffect::Send(id, Job::Translate { text, from: self.from.clone(), to: self.to.clone() })
+            }
+            Intent::Chat(_) | Intent::Empty if text.is_empty() && self.context.is_none() => AskEffect::None,
+            Intent::Chat(_) | Intent::Empty => {
+                let prompt = compose_prompt(self.context.as_deref(), &text);
+                let history = self.history.clone();
+                let id = self.new_request();
+                self.last_q = if text.is_empty() { "Explain this text.".to_string() } else { text };
+                self.pending_user = Some(prompt.clone());
+                self.input.clear();
+                AskEffect::Send(id, Job::Chat { history, prompt })
+            }
+        }
+    }
+
+    /// A background job finished. Stale replies (older request / panel reopened) are ignored.
+    pub fn apply_reply(&mut self, id: u64, result: Result<String, String>) -> bool {
+        if id != self.req_id || self.status != Status::Busy {
+            return false;
+        }
+        self.scroll = 0;
+        match result {
+            Ok(text) => {
+                if let Some(q) = self.pending_user.take() {
+                    self.history.push((true, q));
+                    self.history.push((false, text.clone()));
+                    let over = self.history.len().saturating_sub(al::HISTORY_MAX);
+                    self.history.drain(..over);
+                }
+                self.status = Status::Reply(text);
+            }
+            Err(e) => {
+                self.pending_user = None;
+                self.status = Status::Failed(e);
+            }
+        }
+        true
+    }
+
+    pub fn click(&mut self, x: f32, y: f32) -> AskEffect {
+        let h = self.hits;
+        if h.close.contains(x, y) {
+            AskEffect::Close
+        } else if h.ask_tab.contains(x, y) {
+            self.set_translate(false);
+            AskEffect::Redraw
+        } else if h.translate_tab.contains(x, y) {
+            self.set_translate(true);
+            AskEffect::Redraw
+        } else if self.translate && h.from_chip.contains(x, y) {
+            self.from = translate::step_lang(&self.from, 1, true);
+            AskEffect::SaveLangs(self.from.clone(), self.to.clone())
+        } else if self.translate && h.to_chip.contains(x, y) {
+            self.to = translate::step_lang(&self.to, 1, false);
+            AskEffect::SaveLangs(self.from.clone(), self.to.clone())
+        } else {
+            AskEffect::Focus
+        }
+    }
+
+    /// Text shown in the result area plus its tone.
+    fn body(&self) -> (String, Tone) {
+        if self.status == Status::Busy {
+            let t = if self.translate { "Translating\u{2026}" } else { "Thinking\u{2026}" };
+            return (t.to_string(), Tone::Muted);
+        }
+        let routed = ask::route(self.input.text(), self.translate);
+        if let Intent::Math(v) = routed {
+            return (format!("= {}   (Enter to copy)", fmt_number(v)), Tone::Normal);
+        }
+        match &self.status {
+            Status::Reply(t) => (t.clone(), Tone::Normal),
+            Status::Failed(e) => (e.clone(), Tone::Error),
+            _ => match routed {
+                Intent::Currency { .. } => ("Press Enter (or type =) to convert".to_string(), Tone::Muted),
+                Intent::Translate(_) => ("Press Enter to translate".to_string(), Tone::Muted),
+                Intent::Chat(_) => ("Press Enter to ask Gemini".to_string(), Tone::Muted),
+                _ if self.context.is_some() => ("Press Enter to explain the text, or ask a question".to_string(), Tone::Muted),
+                _ => (
+                    "Ask anything, or try 12 \u{00D7} 7, 100 usd to idr =\nTab: Translate    Enter: send    Esc: close".to_string(),
+                    Tone::Muted,
+                ),
+            },
+        }
+    }
+
+    fn wrapped(&self, comp: &NativeCompositor, text: &str, width: f32) -> Vec<String> {
+        let w = width as i32;
+        let mut cache = self.wrap_cache.borrow_mut();
+        if let Some((_, _, lines)) = cache.iter().find(|(t, cw, _)| *cw == w && t == text) {
+            return lines.clone();
+        }
+        let fmt = &comp.formats.expanded_subtitle;
+        let lines = wrap_lines(text, width, &|s| comp.text_width(s, fmt));
+        if cache.len() >= 6 {
+            cache.clear();
+        }
+        cache.push((text.to_string(), w, lines.clone()));
+        lines
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tone {
+    Normal,
+    Muted,
+    Error,
+}
+
+impl Tone {
+    fn color(self) -> Rgba {
+        match self {
+            Tone::Normal => colors::TEXT_PRIMARY,
+            Tone::Muted => colors::TEXT_SECONDARY,
+            Tone::Error => colors::ACCENT_ROSE,
+        }
+    }
+}
+
+/// Draw the panel over the expanded island and record click targets in `ask.hits` (via return).
+pub unsafe fn draw(
+    comp: &NativeCompositor,
+    pill: &PillRect,
+    ask: &AskUi,
+    input_focused: bool,
+    hover: Option<(f32, f32)>,
+    alpha: f32,
+) -> AskHits {
+    let fmt = &comp.formats;
+    let left = pill.left + al::PAD;
+    let right = pill.right() - al::PAD;
+    let mut hits = AskHits::default();
+
+    fill_rrect(
+        comp,
+        HitRect::new(pill.left + 1.0, pill.top + 1.0, pill.right() - 1.0, pill.bottom() - 1.0),
+        pill.corner_radius,
+        colors::OBSIDIAN_SOLID.with_alpha(1.0),
+        alpha,
+    );
+
+    // Tabs + close.
+    let ty = pill.top + 14.0;
+    hits.ask_tab = HitRect::new(left, ty, left + al::TAB_ASK_W, ty + al::TAB_H);
+    hits.translate_tab = HitRect::new(
+        hits.ask_tab.right + 6.0,
+        ty,
+        hits.ask_tab.right + 6.0 + al::TAB_TRANSLATE_W,
+        ty + al::TAB_H,
+    );
+    hits.close = HitRect::new(right - al::CLOSE_W, ty, right, ty + al::TAB_H);
+    draw_pill_button(comp, hits.ask_tab, "Ask", hover, alpha, !ask.translate);
+    draw_pill_button(comp, hits.translate_tab, "Translate", hover, alpha, ask.translate);
+    draw_pill_button(comp, hits.close, "\u{00D7}", hover, alpha, false);
+
+    // Input field.
+    hits.field = HitRect::new(left, pill.top + al::FIELD_TOP, right, pill.top + al::FIELD_TOP + al::FIELD_H);
+    let placeholder = if ask.translate {
+        "Type text to translate"
+    } else if ask.context.is_some() {
+        "Ask about the selected text"
+    } else {
+        "Ask Xarr, or try 12 \u{00D7} 7 or 100 usd to idr"
+    };
+    draw_text_field(comp, hits.field, placeholder, &ask.input, input_focused, alpha);
+
+    // Sub row: language chips (translate) or context line (ask).
+    let sy = pill.top + al::SUB_TOP;
+    if ask.translate {
+        hits.from_chip = HitRect::new(left, sy, left + al::CHIP_W, sy + al::SUB_H);
+        hits.to_chip = HitRect::new(right - al::CHIP_W, sy, right, sy + al::SUB_H);
+        draw_pill_button(comp, hits.from_chip, translate::lang_name(&ask.from), hover, alpha, false);
+        draw_pill_button(comp, hits.to_chip, translate::lang_name(&ask.to), hover, alpha, false);
+        draw_label(
+            comp,
+            "\u{2192}",
+            &fmt.caption_center,
+            HitRect::new(hits.from_chip.right, sy, hits.to_chip.left, sy + al::SUB_H),
+            colors::TEXT_SECONDARY,
+            alpha,
+        );
+    } else if let Some(c) = &ask.context {
+        let line = format!("Context: {}", truncate_chars(c, al::CONTEXT_PREVIEW_CHARS));
+        draw_label(comp, &line, &fmt.caption, HitRect::new(left, sy, right, sy + al::SUB_H), colors::TEXT_MUTED, alpha);
+    }
+
+    // Result area (scrollable, wrapped).
+    let body_top = pill.top + al::BODY_TOP;
+    let body_bottom = pill.bottom() - al::BODY_BOTTOM_PAD;
+    let visible = (((body_bottom - body_top) / al::LINE_H).floor() as usize).max(1);
+    let (body, tone) = ask.body();
+    let area_right = right - al::SCROLL_W - 6.0;
+
+    let mut cols: Vec<(f32, f32, Vec<(String, Tone)>)> = Vec::new();
+    if ask.translate {
+        let col_w = (area_right - left - al::COL_GAP) / 2.0;
+        let src = ask.wrapped(comp, ask.input.text(), col_w);
+        cols.push((left, left + col_w, src.into_iter().map(|l| (l, Tone::Muted)).collect()));
+        let res = ask.wrapped(comp, &body, col_w).into_iter().map(|l| (l, tone)).collect();
+        cols.push((left + col_w + al::COL_GAP, area_right, res));
+    } else {
+        let mut lines: Vec<(String, Tone)> = Vec::new();
+        if matches!(ask.status, Status::Reply(_)) && !ask.last_q.is_empty() && tone == Tone::Normal {
+            lines.push((format!("\u{203A} {}", truncate_chars(&ask.last_q, 60)), Tone::Muted));
+        }
+        lines.extend(ask.wrapped(comp, &body, area_right - left).into_iter().map(|l| (l, tone)));
+        cols.push((left, area_right, lines));
+    }
+
+    let longest = cols.iter().map(|c| c.2.len()).max().unwrap_or(0);
+    let max_scroll = longest.saturating_sub(visible);
+    ask.max_scroll.set(max_scroll);
+    let scroll = ask.scroll.min(max_scroll);
+    for (x0, x1, lines) in &cols {
+        for (i, (line, t)) in lines.iter().skip(scroll).take(visible).enumerate() {
+            let y = body_top + i as f32 * al::LINE_H;
+            draw_label(comp, line, &fmt.expanded_subtitle, HitRect::new(*x0, y, *x1, y + al::LINE_H), t.color(), alpha);
+        }
+    }
+    if max_scroll > 0 {
+        let track_h = body_bottom - body_top;
+        let thumb_h = (track_h * visible as f32 / longest as f32).max(16.0);
+        let thumb_t = body_top + (track_h - thumb_h) * scroll as f32 / max_scroll as f32;
+        let x = right - al::SCROLL_W;
+        fill_rrect(
+            comp,
+            HitRect::new(x, thumb_t, x + al::SCROLL_W, thumb_t + thumb_h),
+            al::SCROLL_W * 0.5,
+            colors::TEXT_MUTED,
+            alpha,
+        );
+    }
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ui() -> AskUi {
+        AskUi::new(None, "auto", "en")
+    }
+
+    fn type_str(a: &mut AskUi, s: &str) -> Vec<AskEffect> {
+        s.encode_utf16().map(|u| a.on_char(u)).collect()
+    }
+
+    #[test]
+    fn math_answers_inline_and_copies() {
+        let mut a = ui();
+        type_str(&mut a, "12 * 7");
+        assert!(matches!(a.submit(), AskEffect::Copy(s) if s == "84"));
+        assert_eq!(a.status, Status::Reply("84".into()));
+    }
+
+    #[test]
+    fn currency_auto_sends_on_equals() {
+        let mut a = ui();
+        let fx = type_str(&mut a, "100 usd to idr =");
+        match fx.last() {
+            Some(AskEffect::Send(_, Job::Currency { amount, from, to })) => {
+                assert_eq!((*amount, from.as_str(), to.as_str()), (100.0, "USD", "IDR"));
+            }
+            other => panic!("expected currency job, got {other:?}"),
+        }
+        assert_eq!(a.status, Status::Busy);
+        assert!(matches!(a.submit(), AskEffect::None), "busy ignores Enter");
+    }
+
+    #[test]
+    fn chat_clears_input_keeps_history_and_ignores_stale_replies() {
+        let mut a = ui();
+        type_str(&mut a, "hello there");
+        let id = match a.submit() {
+            AskEffect::Send(id, Job::Chat { prompt, history }) => {
+                assert_eq!(prompt, "hello there");
+                assert!(history.is_empty());
+                id
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(a.input.is_empty());
+        assert!(!a.apply_reply(id + 99, Ok("x".into())));
+        assert!(a.apply_reply(id, Ok("hi!".into())));
+        type_str(&mut a, "again");
+        match a.submit() {
+            AskEffect::Send(_, Job::Chat { history, .. }) => assert_eq!(history.len(), 2),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn context_with_empty_input_explains() {
+        let mut a = AskUi::new(Some("some ocr text".into()), "auto", "en");
+        match a.submit() {
+            AskEffect::Send(_, Job::Chat { prompt, .. }) => {
+                assert!(prompt.contains("some ocr text") && prompt.ends_with("Explain this text."));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(ui().submit(), AskEffect::None));
+    }
+
+    #[test]
+    fn tab_toggles_translate_and_ctrl_arrows_pick_languages() {
+        let mut a = ui();
+        a.on_key(key::TAB, false);
+        assert!(a.translate);
+        assert!(matches!(a.on_key(key::RIGHT, true), AskEffect::SaveLangs(_, to) if to == "id"));
+        assert!(matches!(a.on_key(key::DOWN, true), AskEffect::SaveLangs(from, _) if from == "en"));
+        type_str(&mut a, "halo");
+        assert!(matches!(a.submit(), AskEffect::Send(_, Job::Translate { .. })));
+    }
+
+    #[test]
+    fn esc_closes_and_failed_reply_shows_error() {
+        let mut a = ui();
+        assert!(matches!(a.on_key(0x1B, false), AskEffect::Close));
+        type_str(&mut a, "hi");
+        let AskEffect::Send(id, _) = a.submit() else { panic!() };
+        assert!(a.apply_reply(id, Err("boom".into())));
+        assert_eq!(a.status, Status::Failed("boom".into()));
+    }
+}

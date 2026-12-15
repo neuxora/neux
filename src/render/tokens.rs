@@ -277,3 +277,38 @@ pub mod typography {
     /// Big numerals (Pomodoro mm:ss, water litres).
     pub const DISPLAY_SIZE: f32 = 30.0;
 }
+
+/// Ask Xarr panel + Smart OCR toast (logical px).
+pub mod ask_layout {
+    use super::PillGeometry;
+
+    /// OCR result toast shown as a compact pill (text preview + actions).
+    pub const PILL_OCR_TOAST: PillGeometry = PillGeometry {
+        width: 400.0,
+        height: 96.0,
+        corner_radius: 26.0,
+    };
+    pub const OCR_PREVIEW_MAX_CHARS: usize = 90;
+    /// Toast auto-dismiss (seconds): success / failure.
+    pub const OCR_TOAST_OK_SECS: u64 = 12;
+    pub const OCR_TOAST_ERR_SECS: u64 = 5;
+
+    pub const PAD: f32 = 18.0;
+    pub const TAB_H: f32 = 22.0;
+    pub const TAB_ASK_W: f32 = 48.0;
+    pub const TAB_TRANSLATE_W: f32 = 76.0;
+    pub const CLOSE_W: f32 = 26.0;
+    pub const FIELD_TOP: f32 = 44.0;
+    pub const FIELD_H: f32 = 30.0;
+    pub const SUB_TOP: f32 = 80.0;
+    pub const SUB_H: f32 = 22.0;
+    pub const BODY_TOP: f32 = 108.0;
+    pub const BODY_BOTTOM_PAD: f32 = 14.0;
+    pub const LINE_H: f32 = 17.0;
+    pub const COL_GAP: f32 = 12.0;
+    pub const CHIP_W: f32 = 120.0;
+    pub const SCROLL_W: f32 = 3.0;
+    /// Max chat turns kept as model context.
+    pub const HISTORY_MAX: usize = 12;
+    pub const CONTEXT_PREVIEW_CHARS: usize = 70;
+}

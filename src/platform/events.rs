@@ -104,6 +104,8 @@ pub enum AppEvent {
     LyricsUpdated { track_key: String, lyrics: LyricsResult },
     /// Calendar events fetched from the configured iCal URL.
     CalendarUpdated(Vec<crate::services::ical::IcalEvent>),
+    /// Ask Xarr background job finished (`id` matches the request the UI issued).
+    AskReply { id: u64, result: Result<String, String> },
     RequestExit,
 }
 

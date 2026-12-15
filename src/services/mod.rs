@@ -1,12 +1,15 @@
+pub mod ask;
 pub mod currency;
 pub mod dpapi;
 pub mod focus;
+pub mod gemini;
 pub mod ical;
 pub mod lrclib;
 pub mod math;
 pub mod prayer_calc;
 pub mod store;
 pub mod todo;
+pub mod translate;
 pub mod water;
 pub mod weather;
 
