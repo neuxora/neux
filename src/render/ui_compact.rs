@@ -314,6 +314,8 @@ pub struct CompactViewModel<'a> {
 pub struct ActivityView<'a> {
     pub label: &'a str,
     pub value: Option<u8>,
+    /// Countdown seconds left (G6); shown as `m:ss` instead of `NN%`.
+    pub remaining: Option<u64>,
     pub state: crate::services::activities::ActState,
     /// Other concurrent activities (`+N` badge).
     pub extra: usize,
@@ -476,6 +478,10 @@ mod win {
             r_edge -= w + cl::GAP;
         }
         let trailing = match (v.state, v.value) {
+            (ActState::Running, _) if v.remaining.is_some() => {
+                let s = v.remaining.unwrap_or(0);
+                Some(if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) })
+            }
             // Done / Failed show only their icon: a stale "40%" next to a check reads wrong.
             (ActState::Running, Some(p)) => Some(format!("{p}%")),
             _ => None,

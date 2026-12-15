@@ -43,6 +43,10 @@ pub enum AskEffect {
     Copy(String),
     /// Persist the translate language pair (`from`, `to`).
     SaveLangs(String, String),
+    /// G6: start a countdown Live Activity (no model request).
+    StartTimer(std::time::Duration, Option<String>),
+    /// G6: clear all timers.
+    StopTimers,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,6 +199,14 @@ impl AskUi {
             return AskEffect::None;
         }
         let text = self.input.text().trim().to_string();
+        if !self.translate {
+            if ask::is_stop_timer(&text) {
+                return AskEffect::StopTimers;
+            }
+            if let Some((d, label)) = ask::parse_timer(&text) {
+                return AskEffect::StartTimer(d, label);
+            }
+        }
         match ask::route(&text, self.translate) {
             Intent::Math(v) => {
                 let s = fmt_number(v);

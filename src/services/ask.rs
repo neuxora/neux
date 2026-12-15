@@ -212,9 +212,78 @@ async fn run_job(job: Job, model: &str) -> Result<String, String> {
     gemini::generate(&key, model, &body).await
 }
 
+/// G6: `10m`, `90s`, `1h30m`, `1h 30m`, optional leading `timer`, optional trailing label.
+/// Rejects 0, > 24 h and anything that does not start with a duration.
+pub fn parse_timer(input: &str) -> Option<(std::time::Duration, Option<String>)> {
+    let lower = input.trim().to_lowercase();
+    let mut toks = lower.split_whitespace().peekable();
+    if toks.peek() == Some(&"timer") {
+        toks.next();
+    }
+    let mut secs = 0u64;
+    let mut any = false;
+    while let Some(t) = toks.peek() {
+        let Some(s) = duration_token(t) else { break };
+        secs = secs.checked_add(s)?;
+        any = true;
+        toks.next();
+    }
+    if !any || secs == 0 || secs > 24 * 3600 {
+        return None;
+    }
+    let label = toks.collect::<Vec<_>>().join(" ");
+    Some((std::time::Duration::from_secs(secs), Some(label).filter(|l| !l.is_empty())))
+}
+
+/// One token made only of `<digits><h|m|s>` groups (e.g. `1h30m`) -> seconds.
+fn duration_token(t: &str) -> Option<u64> {
+    let (mut total, mut num, mut digits) = (0u64, 0u64, false);
+    for c in t.chars() {
+        if let Some(d) = c.to_digit(10) {
+            num = num.checked_mul(10)?.checked_add(d as u64)?;
+            digits = true;
+        } else {
+            let mul = match c {
+                'h' => 3600,
+                'm' => 60,
+                's' => 1,
+                _ => return None,
+            };
+            if !digits {
+                return None;
+            }
+            total = total.checked_add(num.checked_mul(mul)?)?;
+            (num, digits) = (0, false);
+        }
+    }
+    (!digits).then_some(total)
+}
+
+/// `stop timer` / `timer stop`.
+pub fn is_stop_timer(input: &str) -> bool {
+    let l = input.trim().to_lowercase();
+    l == "stop timer" || l == "timer stop" || l == "stop timers"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timer_parse() {
+        use std::time::Duration as D;
+        assert_eq!(parse_timer("10m"), Some((D::from_secs(600), None)));
+        assert_eq!(parse_timer("90s"), Some((D::from_secs(90), None)));
+        assert_eq!(parse_timer("1h30m"), Some((D::from_secs(5400), None)));
+        assert_eq!(parse_timer("1h 30m"), Some((D::from_secs(5400), None)));
+        assert_eq!(parse_timer("10m tea"), Some((D::from_secs(600), Some("tea".into()))));
+        assert_eq!(parse_timer("Timer 5m pasta now"), Some((D::from_secs(300), Some("pasta now".into()))));
+        for bad in ["", "timer", "0m", "0s", "25h", "5", "tea 10m", "5 apples", "m", "10x", "hello"] {
+            assert_eq!(parse_timer(bad), None, "{bad}");
+        }
+        assert!(parse_timer("24h").is_some());
+        assert!(is_stop_timer("Stop timer") && is_stop_timer("timer stop") && !is_stop_timer("timer"));
+    }
 
     #[test]
     fn routes_intents() {
