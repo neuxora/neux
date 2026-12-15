@@ -264,6 +264,9 @@ mod win_app {
         sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler,
         sys_pulse: crate::services::sys_pulse::SystemPulse,
         /// F8: mascot is happy until this instant (Pomodoro phase done / water goal first reached).
+        /// F4: last loopback level and the flag that gates the capture thread.
+        audio_level: f32,
+        audio_pulse_active: Arc<std::sync::atomic::AtomicBool>,
         happy_until: Option<Instant>,
         /// F8: whether today's water goal was already met at the last tick (None = not sampled yet).
         water_goal_met: Option<bool>,
@@ -1614,6 +1617,36 @@ mod win_app {
             let expanded_opacity = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
             let anim_secs = self.start_time.elapsed().as_secs_f32();
 
+            // F4 music pulse: thread captures only while compact + playing + enabled + motion allowed.
+            let pulse_on = self.settings.appearance.music_pulse
+                && !reduced
+                && !expanded
+                && self.media.has_session
+                && self.media.playing;
+            self.audio_pulse_active.store(pulse_on, Ordering::Relaxed);
+            let pulse_lvl = self.motion.spring(
+                "pulse_lvl",
+                if pulse_on { self.audio_level } else { 0.0 },
+                MotionPreset::Content,
+            );
+            let pulse_kick = self.motion.spring("pulse_kick", 0.0, MotionPreset::Content);
+            let pulse_amp = if pulse_on {
+                (pulse_lvl + 0.35 * pulse_kick).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let shell = if pulse_amp > 0.001 {
+                let s = 1.0 + 0.012 * pulse_amp;
+                crate::render::compositor::PillRect {
+                    left: pill.left - pill.width * (s - 1.0) * 0.5,
+                    width: pill.width * s,
+                    height: pill.height * s,
+                    ..pill
+                }
+            } else {
+                pill
+            };
+
             self.compositor.begin_frame();
             let day_tint = if self.settings.appearance.day_tint {
                 self.day_tint_col
@@ -1621,7 +1654,7 @@ mod win_app {
                 crate::render::tokens::Rgba::new(0.0, 0.0, 0.0, 0.0)
             };
             self.compositor
-                .draw_pill_shell(&pill, glass_active, self.settings.appearance.glass_tint, day_tint);
+                .draw_pill_shell(&shell, glass_active, self.settings.appearance.glass_tint, day_tint);
 
             // D6/D9 ambient album-art bottom gradient glow (unified lyrics toggle in expanded & compact).
             let lyrics_active = self.music_lyrics_active();
@@ -1669,14 +1702,14 @@ mod win_app {
                         _ => colors::TEXT_PRIMARY.with_alpha(0.14),
                     }
                 } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
-                    music_accent.with_alpha(0.30)
+                    music_accent.with_alpha(0.30 + 0.45 * pulse_amp)
                 } else if self.pages.focus.timer.running {
                     colors::PURPLE.with_alpha(0.32)
                 } else {
                     colors::TEXT_PRIMARY.with_alpha(0.14)
                 };
                 self.compositor
-                    .draw_pill_rim_glow(&pill, crate::services::day_tint::apply(rim_col, day_tint));
+                    .draw_pill_rim_glow(&shell, crate::services::day_tint::apply(rim_col, day_tint));
             }
 
             self.pages.peek_hits.clear();
@@ -1759,6 +1792,7 @@ mod win_app {
                         display: fx_display,
                         t: anim_secs,
                         art_accent,
+                        pulse: pulse_on.then_some(pulse_lvl),
                     },
                 );
                 let idle_progress = if self.pages.focus.timer.running {
@@ -2164,6 +2198,13 @@ mod win_app {
                         if self.ask.as_mut().is_some_and(|a| a.apply_reply(id, result)) {
                             need_render = true;
                         }
+                    }
+                    AppEvent::AudioLevel { level, onset } => {
+                        self.audio_level = level;
+                        if onset {
+                            self.motion.snap("pulse_kick", 1.0);
+                        }
+                        need_render |= self.audio_pulse_active.load(Ordering::Relaxed);
                     }
                     AppEvent::SysPulseUpdated(p) => {
                         self.sys_pulse = p;
@@ -2597,6 +2638,7 @@ mod win_app {
             .for_style(classic);
             let top_off = if classic { 0.0 } else { FLOATING_TOP_OFFSET };
 
+            let audio_pulse_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut app_state = AppState {
                 hwnd,
                 taskbar_created_msg,
@@ -2675,6 +2717,8 @@ mod win_app {
                 notes_focused: false,
                 sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler::new(),
                 sys_pulse: crate::services::sys_pulse::SystemPulse::default(),
+                audio_level: 0.0,
+                audio_pulse_active: Arc::clone(&audio_pulse_active),
                 happy_until: None,
                 water_goal_met: None,
                 audio_picker_open: false,
@@ -2714,6 +2758,7 @@ mod win_app {
                 Arc::clone(&settings_store),
             );
             spawn_system_hud_watchers(bus.clone(), Arc::clone(&settings_store));
+            crate::platform::audio_pulse::spawn(bus.clone(), audio_pulse_active);
             service_registry.sync_with_settings(&bus, &settings);
 
             // Debug-only smoke hook: open the Settings window at startup.

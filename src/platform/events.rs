@@ -113,6 +113,8 @@ pub enum AppEvent {
     AskReply { id: u64, result: Result<String, String> },
     /// Live system telemetry snapshot (CPU / RAM / Network).
     SysPulseUpdated(crate::services::sys_pulse::SystemPulse),
+    /// F4 music pulse: loopback level (0..1) and onset flag, <= 30 Hz while capturing.
+    AudioLevel { level: f32, onset: bool },
     RequestExit,
 }
 

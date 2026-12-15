@@ -143,6 +143,8 @@ pub struct AppearanceSettings {
     pub mascot_moods: bool,
     /// F5: faint prayer-day colour wash on the rim and glass tint.
     pub day_tint: bool,
+    /// Rim glow, shell breathe and equalizer follow the real audio level while music plays.
+    pub music_pulse: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -163,6 +165,7 @@ impl Default for AppearanceSettings {
             context_rim_glow: true,
             mascot_moods: true,
             day_tint: true,
+            music_pulse: true,
         }
     }
 }

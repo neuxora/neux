@@ -182,6 +182,8 @@ pub struct FxInput<'a> {
     pub display: &'a str,
     pub t: f32,
     pub art_accent: Option<Rgba>,
+    /// F4: smoothed real audio level 0..1 (None = synthetic equalizer only).
+    pub pulse: Option<f32>,
 }
 
 /// Per-frame animated values of the compact island.
@@ -244,7 +246,14 @@ impl CompactFx {
         let slot = (i.t.max(0.0) / cl::EQ_STEP_SECS) as u32;
         let mut eq = [0.0; 4];
         for (b, e) in eq.iter_mut().enumerate() {
-            let target = if i.playing { eq_target(slot, b) } else { 0.0 };
+            let target = match (i.playing, i.pulse) {
+                (false, _) => 0.0,
+                (true, None) => eq_target(slot, b),
+                // Keep the pseudo-random look, scale its amplitude by the real level.
+                (true, Some(l)) => {
+                    (eq_target(slot, b) * (0.25 + 0.75 * l.clamp(0.0, 1.0))).max(cl::EQ_MIN_LEVEL)
+                }
+            };
             *e = m.spring(&format!("c.eq{b}"), target, MotionPreset::Press);
         }
 
@@ -936,6 +945,7 @@ mod tests {
             display: "",
             t: 0.0,
             art_accent: None,
+            pulse: None,
         };
         let a = CompactFx::compute(&mut m, &inp(false));
         assert_eq!((a.w_idle, a.w_hud), (1.0, 0.0));
@@ -966,6 +976,7 @@ mod tests {
             display: "x",
             t,
             art_accent: None,
+            pulse: None,
         };
         CompactFx::compute(&mut m, &inp(true, 0.0));
         for s in 1..60 {
@@ -995,6 +1006,7 @@ mod tests {
             display: d,
             t: 0.0,
             art_accent: None,
+            pulse: None,
         };
         CompactFx::compute(&mut m, &inp("one"));
         let f = CompactFx::compute(&mut m, &inp("two"));
