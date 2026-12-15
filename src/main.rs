@@ -104,8 +104,10 @@ mod win_app {
     use crate::render::tokens::shelf_layout::DRAG_THRESHOLD;
     use crate::render::ui_expanded::{
         draw_expanded_notch, exceeds_drag_threshold, seek_ms_from_x, ExpandedHitTargets,
-        ExpandedViewModel,
+        ExpandedViewModel, OutgoingPage,
     };
+    use crate::render::compositor::LayerFx;
+    use crate::render::motion::{page_dir, page_step, Motion, MotionPreset};
     use crate::services::lrclib::{current_lyric_index, lead_ms, search_lyrics, LyricsResult};
     use crate::services::store::{SettingsState, SettingsStore};
     use crate::services::ServiceRegistry;
@@ -189,6 +191,14 @@ mod win_app {
         ask: Option<AskUi>,
         ocr_toast: Option<OcrToast>,
         ocr_running: bool,
+        /// Keyed springs for D1 motion (page slide, indicator, play morph, hover bump).
+        motion: Motion,
+        /// Page sliding out during a page switch: (index, direction).
+        page_out: Option<(usize, i32)>,
+    }
+
+    fn pill_center(p: &PillRect) -> (f32, f32) {
+        (p.left + p.width * 0.5, p.top + p.height * 0.5)
     }
 
     thread_local! {
@@ -497,9 +507,10 @@ mod win_app {
                 .is_some_and(|p| p == id)
         }
 
-        /// Views for the active C2 page only (others are None).
+        /// Views for the C2 page at `idx` only (others are None).
         fn c2_views(
             &self,
+            idx: usize,
         ) -> (
             Option<today_page::TodayView>,
             Option<widgets_page::WidgetsView>,
@@ -508,7 +519,9 @@ mod win_app {
             let now_local = Local::now();
             let now = now_local.naive_local();
             let today = now.date();
-            let today_view = self.on_page("today").then(|| {
+            let pages = self.visible_pages();
+            let on = |id: &str| pages.get(idx).is_some_and(|p| p == id);
+            let today_view = on("today").then(|| {
                 today_page::build_view(
                     &self.notifications,
                     &self.settings.today,
@@ -517,7 +530,7 @@ mod win_app {
                     today,
                 )
             });
-            let widgets_view = self.on_page("widgets").then(|| {
+            let widgets_view = on("widgets").then(|| {
                 let week = week_lines(&bucket_week(self.agenda.items(&self.pages.todo), today), today, 5);
                 let weather = self.weather.get();
                 let ctx = widgets_page::WidgetCtx {
@@ -537,7 +550,7 @@ mod win_app {
                 };
                 widgets_page::build_view(&ctx)
             });
-            let prayer_view = self.on_page("prayer").then(|| {
+            let prayer_view = on("prayer").then(|| {
                 prayer_page::build_view(
                     &self.settings.prayer,
                     &self.prayer_rt.day,
@@ -904,8 +917,27 @@ mod win_app {
             }
         }
 
+        /// Switch to page `idx`, sliding the old one out in direction `dir` (+1 forward).
+        fn go_to_page(&mut self, idx: usize, dir: i32) {
+            if idx == self.active_page_idx {
+                return;
+            }
+            if self.overlay_state.is_expanded() && dir != 0 {
+                self.page_out = Some((self.active_page_idx, dir));
+                self.motion.snap("page", 0.0);
+                self.motion.spring("page", 1.0, MotionPreset::Page);
+                self.ensure_anim_timer();
+            }
+            self.active_page_idx = idx;
+        }
+
+        fn step_page(&mut self, dir: i32) {
+            let count = self.visible_pages().len();
+            self.go_to_page(page_step(self.active_page_idx, dir, count), dir);
+        }
+
         fn needs_continuous_animation(&self) -> bool {
-            if !self.springs.is_settled() {
+            if !self.springs.is_settled() || self.motion.is_animating() {
                 return true;
             }
             if self.settings.appearance.reduced_motion {
@@ -978,9 +1010,11 @@ mod win_app {
         }
 
         fn current_pill_rect(&self) -> PillRect {
+            // Hover "bump" (design-spec §7): +6 px width, +2 px height while hovering compact.
+            let bump = self.motion.value("bump");
             PillRect::centered(
-                self.springs.width.value + self.springs.hud_bounce.value,
-                self.springs.height.value,
+                self.springs.width.value + self.springs.hud_bounce.value + 6.0 * bump,
+                self.springs.height.value + 2.0 * bump,
                 self.springs.corner_radius.value,
                 self.springs.top_offset.value,
                 self.is_classic(),
@@ -1001,6 +1035,13 @@ mod win_app {
                 self.settings.appearance.fast_animation,
                 self.settings.appearance.reduced_motion,
             );
+            let reduced = self.settings.appearance.reduced_motion;
+            self.motion.configure(reduced, self.settings.appearance.fast_animation);
+            self.compositor.reduced_motion.set(reduced);
+            self.motion.step(dt);
+            let expanded = self.overlay_state.is_expanded();
+            let bump_on = self.pointer_inside && !expanded && self.mode != 4;
+            self.motion.spring("bump", bump_on as u8 as f32, MotionPreset::Bump);
 
             let pill = self.current_pill_rect();
             self.compositor.update_hit_region(&pill);
@@ -1062,7 +1103,12 @@ mod win_app {
                     anim_time_secs: anim_secs,
                     opacity: compact_opacity,
                 };
-                draw_compact_pill(&self.compositor, &pill, &vm, album_bmp.as_ref());
+                // Compact content exits first: scale -> 0.92, blur -> 6 px (opacity is in the vm).
+                let e = 1.0 - compact_opacity;
+                let fx = LayerFx::new(1.0, 1.0 - 0.08 * e, (0.0, 0.0), 6.0 * e, pill_center(&pill));
+                self.compositor.with_layer(fx, |c| {
+                    draw_compact_pill(c, &pill, &vm, album_bmp.as_ref())
+                });
             }
 
             if expanded_opacity > 0.05 {
@@ -1079,8 +1125,35 @@ mod win_app {
                 }
                 let shelf_tab = self.effective_shelf_tab();
                 let pages_vm = self.pages.view(self.overlay_state.is_input_focused());
-                let (today_view, widgets_view, prayer_view) = self.c2_views();
+                let (today_view, widgets_view, prayer_view) = self.c2_views(self.active_page_idx);
+                // Page slide (design-spec §7): outgoing page + progress `t`.
+                let page_t = self.motion.spring("page", 1.0, MotionPreset::Page);
+                if page_t >= 0.999 || self.page_out.is_some_and(|(i, _)| i >= pages.len()) {
+                    self.page_out = None;
+                }
+                let outgoing = self.page_out.map(|(idx, dir)| {
+                    let (today_view, widgets_view, prayer_view) = self.c2_views(idx);
+                    OutgoingPage { idx, dir, t: page_t, today_view, widgets_view, prayer_view }
+                });
+                let dot_stretch: Vec<f32> = (0..pages.len())
+                    .map(|i| {
+                        let on = (i == self.active_page_idx) as u8 as f32;
+                        self.motion.spring(&format!("dot{i}"), on, MotionPreset::Content)
+                    })
+                    .collect();
+                let ind_hot = self
+                    .hover_logical
+                    .is_some_and(|(x, y)| self.expanded_hits.indicator.contains(x, y));
+                let indicator_hover =
+                    self.motion.spring("ind_hover", ind_hot as u8 as f32, MotionPreset::Content);
+                let playing = self.media.has_session && self.media.playing;
+                let play_morph =
+                    self.motion.spring("play", playing as u8 as f32, MotionPreset::Press);
                 let vm = ExpandedViewModel {
+                    outgoing,
+                    dot_stretch: &dot_stretch,
+                    indicator_hover,
+                    play_morph,
                     pages: &pages_vm,
                     today_view,
                     widgets_view,
@@ -1100,8 +1173,13 @@ mod win_app {
                     hover_logical: self.hover_logical,
                     opacity: expanded_opacity,
                 };
-                self.expanded_hits =
-                    draw_expanded_notch(&self.compositor, &pill, &vm, album_bmp.as_ref());
+                // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
+                // blur 8->0, y -6->0 (`expanded_opacity` already lags the shell spring).
+                let e = expanded_opacity;
+                let fx = LayerFx::new(e, 0.94 + 0.06 * e, (0.0, -6.0 * (1.0 - e)), 8.0 * (1.0 - e), pill_center(&pill));
+                self.expanded_hits = self.compositor.with_layer(fx, |c| {
+                    draw_expanded_notch(c, &pill, &vm, album_bmp.as_ref())
+                });
                 if let Some(a) = self.ask.as_mut() {
                     let focused = self.overlay_state.is_input_focused();
                     let hits = unsafe {
@@ -1114,6 +1192,9 @@ mod win_app {
             }
 
             let _ = self.compositor.end_frame();
+            if self.motion.is_animating() {
+                self.ensure_anim_timer();
+            }
             self.stop_anim_timer_if_idle();
         }
 
@@ -1210,12 +1291,7 @@ mod win_app {
                     }
                     AppEvent::PageNav { direction } => {
                         self.end_input(true);
-                        let count = self.visible_pages().len().max(1);
-                        if direction == "prev" {
-                            self.active_page_idx = (self.active_page_idx + count - 1) % count;
-                        } else {
-                            self.active_page_idx = (self.active_page_idx + 1) % count;
-                        }
+                        self.step_page(if direction == "prev" { -1 } else { 1 });
                         need_render = true;
                     }
                     AppEvent::TrayAction(cmd) => {
@@ -1466,22 +1542,15 @@ mod win_app {
                 let _ = self.media_ctrl.toggle_play();
             } else if self.expanded_hits.next_track.contains(lx, ly) {
                 let _ = self.media_ctrl.next_track();
-            } else if self.expanded_hits.prev_page.contains(lx, ly) {
-                let count = self.visible_pages().len().max(1);
-                self.active_page_idx = (self.active_page_idx + count - 1) % count;
+            } else if let Some(idx) = self
+                .expanded_hits
+                .page_dots
+                .iter()
+                .find(|(_, r)| r.contains(lx, ly))
+                .map(|&(i, _)| i)
+            {
+                self.go_to_page(idx, page_dir(self.active_page_idx, idx));
                 self.render_frame();
-            } else if self.expanded_hits.next_page.contains(lx, ly) {
-                let count = self.visible_pages().len().max(1);
-                self.active_page_idx = (self.active_page_idx + 1) % count;
-                self.render_frame();
-            } else {
-                for &(idx, rect) in &self.expanded_hits.page_dots {
-                    if rect.contains(lx, ly) {
-                        self.active_page_idx = idx;
-                        self.render_frame();
-                        return;
-                    }
-                }
             }
         }
     }
@@ -1647,6 +1716,8 @@ mod win_app {
                 ask: None,
                 ocr_toast: None,
                 ocr_running: false,
+                motion: Motion::new(),
+                page_out: None,
             };
             app_state
                 .pages
@@ -1862,6 +1933,7 @@ mod win_app {
                     let inside = app.current_pill_rect().contains_logical(lx, ly);
                     if inside && !app.pointer_inside {
                         app.pointer_inside = true;
+                        app.ensure_anim_timer(); // hover bump
                         let _ = KillTimer(hwnd, TIMER_HOVER_CLOSE);
                         if !app.overlay_state.is_expanded()
                             && !app.settings.appearance.open_click
@@ -1880,6 +1952,7 @@ mod win_app {
                     app.tracking_leave = false;
                     app.pointer_inside = false;
                     app.hover_logical = None;
+                    app.ensure_anim_timer(); // bump / indicator hover settle back
                     let _ = KillTimer(hwnd, TIMER_HOVER_OPEN);
                     if app.overlay_state.is_expanded() {
                         let _ = SetTimer(hwnd, TIMER_HOVER_CLOSE, HOVER_CLOSE_DELAY_MS, None);
@@ -1946,6 +2019,16 @@ mod win_app {
                     if let Some(a) = app.ask.as_mut() {
                         let fx = a.on_wheel(notches);
                         app.apply_ask_effect(fx);
+                    }
+                    handled = true;
+                }
+                WM_MOUSEWHEEL if app.overlay_state.is_expanded() => {
+                    // ponytail: one page per wheel message; add delta accumulation if trackpads over-scroll.
+                    let delta = (wparam.0 >> 16) as u16 as i16;
+                    if delta != 0 {
+                        app.end_input(true);
+                        app.step_page(if delta < 0 { 1 } else { -1 });
+                        app.render_frame();
                     }
                     handled = true;
                 }

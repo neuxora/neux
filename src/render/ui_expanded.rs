@@ -159,7 +159,7 @@ pub const CONTENT_TOP_INSET: f32 = 14.0;
 pub const CONTENT_BOTTOM_INSET: f32 = 26.0;
 
 /// Page that is sliding out while a page switch runs (`t` 0 -> 1, `dir` +1 forward).
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub struct OutgoingPage {
     pub idx: usize,
     pub dir: i32,
@@ -610,8 +610,6 @@ fn draw_page_body(
             }
         }
     }
-
-    hits
 }
 
 #[cfg(windows)]
