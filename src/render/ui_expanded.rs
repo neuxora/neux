@@ -53,6 +53,9 @@ pub struct ExpandedHitTargets {
     // C2 (pages 6-8)
     pub today: crate::render::pages::today::TodayHits,
     pub widgets: crate::render::pages::widgets::WidgetsHits,
+    // ---- D3 ----
+    /// The page drew something that moves on its own (marquee, equalizer): keep the frame loop on.
+    pub keep_animating: bool,
 }
 
 /// Snapshot of state needed to render the expanded notch.
@@ -90,6 +93,17 @@ pub struct ExpandedViewModel<'a> {
     pub prayer_view: Option<crate::render::pages::prayer::PrayerView>,
     #[cfg(windows)]
     pub icons: &'a std::collections::HashMap<String, windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
+    // ---- D3 ----
+    /// Keyed spring store for control hover / press / selection animations (stepped by the frame loop).
+    pub fx: &'a std::cell::RefCell<crate::render::motion::Motion>,
+    /// Logical point where the left button went down (None when released).
+    pub press: Option<(f32, f32)>,
+    /// Music accent (album-art dominant color, fallback pink).
+    pub accent: crate::render::tokens::Rgba,
+    /// 0..1 progress of the current lyric line entering.
+    pub lyric_t: f32,
+    /// Seconds since start (marquee / equalizer phase).
+    pub time_secs: f32,
 }
 
 /// Collapse whitespace/newlines and cut to `max` chars with an ellipsis.
@@ -291,253 +305,14 @@ fn draw_page_body(
     content_bottom: f32,
     hits: &mut ExpandedHitTargets,
 ) {
-    use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
-    use windows::Win32::Graphics::Direct2D::{
-        D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_LINEAR,
-        D2D1_ROUNDED_RECT,
-    };
-    use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+    use crate::render::icons::Icon;
+    use crate::render::pages::common::empty_state;
+    use crate::render::tokens::{colors, expanded_layout as el};
 
-    use crate::render::icons::{self, Icon};
-    use crate::render::tokens::{colors, icon_size, music_layout};
-
-    let ctx = &comp.d2d_ctx;
     let alpha = 1.0f32;
-    let pad = 18.0;
-    let _ = (D2D_POINT_2F { x: 0.0, y: 0.0 }, D2D1_ELLIPSE::default());
-
     unsafe {
-        
         if active_id == "music" {
-            // Album Art (76x76 logical px)
-            let art_size = music_layout::ART_SIZE;
-            let art_x = pill.left + pad;
-            let art_y = content_top + 6.0;
-            let art_rect = D2D_RECT_F {
-                left: art_x,
-                top: art_y,
-                right: art_x + art_size,
-                bottom: art_y + art_size,
-            };
-
-            if let Some(bmp) = album_art {
-                ctx.DrawBitmap(
-                    bmp,
-                    Some(&art_rect),
-                    alpha,
-                    D2D1_INTERPOLATION_MODE_LINEAR,
-                    None,
-                    None,
-                );
-            } else if let Ok(ph) = comp.create_brush(colors::SURFACE_ELEVATED.with_alpha(0.14 * alpha).to_d2d()) {
-                let rrect = D2D1_ROUNDED_RECT {
-                    rect: art_rect,
-                    radiusX: 14.0,
-                    radiusY: 14.0,
-                };
-                ctx.FillRoundedRectangle(&rrect, &ph);
-            }
-
-            // Track Metadata
-            let meta_x = art_x + art_size + 14.0;
-            let meta_right = pill.right() - pad;
-
-            let title = if vm.media.has_session && !vm.media.title.is_empty() {
-                vm.media.title.as_str()
-            } else {
-                "Nothing Playing"
-            };
-            let subtitle = if vm.media.has_session && !vm.media.artist.is_empty() {
-                vm.media.artist.as_str()
-            } else {
-                "Play media in Spotify, YouTube, or any Windows app"
-            };
-
-            if let Ok(title_brush) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha).to_d2d()) {
-                let w: Vec<u16> = title.encode_utf16().collect();
-                ctx.DrawText(
-                    &w,
-                    &comp.formats.expanded_title,
-                    &D2D_RECT_F {
-                        left: meta_x,
-                        top: art_y + 2.0,
-                        right: meta_right,
-                        bottom: art_y + 26.0,
-                    },
-                    &title_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-
-            if let Ok(sub_brush) = comp.create_brush(colors::TEXT_SECONDARY.with_alpha(colors::TEXT_SECONDARY.a * alpha).to_d2d()) {
-                let w: Vec<u16> = subtitle.encode_utf16().collect();
-                ctx.DrawText(
-                    &w,
-                    &comp.formats.expanded_subtitle,
-                    &D2D_RECT_F {
-                        left: meta_x,
-                        top: art_y + 26.0,
-                        right: meta_right,
-                        bottom: art_y + 48.0,
-                    },
-                    &sub_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-
-            // Seek bar
-            let prog_y = art_y + art_size + 14.0;
-            let prog_left = pill.left + pad;
-            let prog_right = pill.right() - pad;
-            let prog_w = (prog_right - prog_left).max(40.0);
-            let frac = if vm.media.duration_ms > 0 {
-                (vm.position_ms as f32 / vm.media.duration_ms as f32).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            hits.seek_bar = HitRect::new(
-                prog_left,
-                prog_y - music_layout::SEEK_HIT_PAD,
-                prog_right,
-                prog_y + music_layout::SEEK_BAR_H + music_layout::SEEK_HIT_PAD,
-            );
-
-            // Elapsed / remaining labels
-            if vm.media.has_session && vm.media.duration_ms > 0 {
-                let label_top = prog_y + music_layout::SEEK_BAR_H + 2.0;
-                let label_bottom = label_top + music_layout::TIME_LABEL_H;
-                if let Ok(tb) = comp.create_brush(colors::TEXT_MUTED.with_alpha(colors::TEXT_MUTED.a * alpha).to_d2d()) {
-                    let elapsed: Vec<u16> = fmt_time(vm.position_ms).encode_utf16().collect();
-                    ctx.DrawText(
-                        &elapsed,
-                        &comp.formats.caption,
-                        &D2D_RECT_F {
-                            left: prog_left,
-                            top: label_top,
-                            right: prog_left + music_layout::TIME_LABEL_W,
-                            bottom: label_bottom,
-                        },
-                        &tb,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                    let remaining = format!(
-                        "-{}",
-                        fmt_time(vm.media.duration_ms.saturating_sub(vm.position_ms))
-                    );
-                    let rem: Vec<u16> = remaining.encode_utf16().collect();
-                    ctx.DrawText(
-                        &rem,
-                        &comp.formats.caption_right,
-                        &D2D_RECT_F {
-                            left: prog_right - music_layout::TIME_LABEL_W,
-                            top: label_top,
-                            right: prog_right,
-                            bottom: label_bottom,
-                        },
-                        &tb,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-            }
-
-            if let Ok(bg) = comp.create_brush(colors::TRACK_BG.with_alpha(colors::TRACK_BG.a * alpha).to_d2d()) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: prog_left,
-                            top: prog_y,
-                            right: prog_right,
-                            bottom: prog_y + music_layout::SEEK_BAR_H,
-                        },
-                        radiusX: 2.0,
-                        radiusY: 2.0,
-                    },
-                    &bg,
-                );
-            }
-            if frac > 0.005 {
-                if let Ok(fg) = comp.create_brush(colors::TRACK_FILL.with_alpha(colors::TRACK_FILL.a * alpha).to_d2d()) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: prog_left,
-                                top: prog_y,
-                                right: prog_left + prog_w * frac,
-                                bottom: prog_y + music_layout::SEEK_BAR_H,
-                            },
-                            radiusX: 2.0,
-                            radiusY: 2.0,
-                        },
-                        &fg,
-                    );
-                }
-            }
-
-            // Media Transport Controls (Prev / Play-Pause / Next)
-            let btn_y = prog_y + music_layout::SEEK_BAR_H + music_layout::TIME_LABEL_H + 6.0;
-            let cx = pill.left + pill.width * 0.5;
-            let prev_btn = HitRect::new(cx - 72.0, btn_y, cx - 32.0, btn_y + 32.0);
-            let play_btn = HitRect::new(cx - 22.0, btn_y - 2.0, cx + 22.0, btn_y + 34.0);
-            let next_btn = HitRect::new(cx + 32.0, btn_y, cx + 72.0, btn_y + 32.0);
-
-            hits.prev_track = prev_btn;
-            hits.toggle_play = play_btn;
-            hits.next_track = next_btn;
-
-            // Round transport controls (FILL circle, FILL_HOVER on hover) with icons.
-            let hov = |r: HitRect| vm.hover_logical.is_some_and(|(x, y)| r.contains(x, y));
-            for (r, ic) in [(prev_btn, Icon::Previous), (next_btn, Icon::Next)] {
-                let fill = if hov(r) { colors::FILL_HOVER } else { colors::FILL };
-                comp.fill_squircle((r.left, r.top, r.right, r.bottom), 16.0, fill);
-                icons::draw(
-                    comp, ic, ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5),
-                    icon_size::BUTTON, colors::TEXT_PRIMARY, alpha,
-                );
-            }
-            let fill = if hov(play_btn) { colors::TEXT_PRIMARY } else { colors::TEXT_PRIMARY.fade(0.92) };
-            comp.fill_squircle((play_btn.left, play_btn.top, play_btn.right, play_btn.bottom), 18.0, fill);
-            icons::play_pause_morph(
-                comp,
-                ((play_btn.left + play_btn.right) * 0.5, (play_btn.top + play_btn.bottom) * 0.5),
-                18.0,
-                vm.play_morph,
-                colors::ISLAND_BG,
-                alpha,
-            );
-
-            // Lyrics view: previous (dim) / current (highlighted) / next (dim)
-            if vm.lyric_lines.iter().any(|l| l.is_some()) {
-                let top = btn_y + 34.0 + 8.0;
-                for (i, line) in vm.lyric_lines.iter().enumerate() {
-                    let Some(text) = line else { continue };
-                    let (col, a) = if i == 1 {
-                        (colors::ACCENT_BLUE, 0.95)
-                    } else {
-                        (colors::TEXT_SECONDARY, music_layout::LYRIC_OPACITY_DIM)
-                    };
-                    if let Ok(br) = comp.create_brush(col.with_alpha(col.a * a * alpha).to_d2d()) {
-                        let w: Vec<u16> = text.encode_utf16().collect();
-                        let y = top + i as f32 * music_layout::LYRIC_LINE_H;
-                        ctx.DrawText(
-                            &w,
-                            &comp.formats.compact_lyrics,
-                            &D2D_RECT_F {
-                                left: pill.left + pad,
-                                top: y,
-                                right: pill.right() - pad,
-                                bottom: y + music_layout::LYRIC_LINE_H,
-                            },
-                            &br,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
-                }
-            }
+            draw_music_page(comp, pill, vm, album_art, content_top, hits);
         } else if active_id == "shelf" {
             draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if active_id == "pomodoro" {
@@ -557,57 +332,216 @@ fn draw_page_body(
         } else if let (true, Some(v)) = (active_id == "prayer", views.2.as_ref()) {
             crate::render::pages::prayer::draw(comp, pill, v, alpha, content_top, content_bottom);
         } else {
-            // Preview shell for Milestone B & C pages (Shelf, Pomodoro, Todo, Water, Today, Widgets, Prayer)
-            let card = D2D_RECT_F {
-                left: pill.left + pad,
-                top: content_top + 6.0,
-                right: pill.right() - pad,
-                bottom: content_bottom - 4.0,
-            };
-            if let Ok(card_bg) = comp.create_brush(colors::SURFACE_ELEVATED.with_alpha(colors::SURFACE_ELEVATED.a * alpha).to_d2d()) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: card,
-                        radiusX: 16.0,
-                        radiusY: 16.0,
-                    },
-                    &card_bg,
-                );
-            }
-            if let Ok(title_brush) = comp.create_brush(colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha).to_d2d()) {
-                let heading = page_display_name(active_id);
-                let w: Vec<u16> = heading.encode_utf16().collect();
-                ctx.DrawText(
-                    &w,
-                    &comp.formats.expanded_title,
-                    &D2D_RECT_F {
-                        left: card.left + 16.0,
-                        top: card.top + 14.0,
-                        right: card.right - 16.0,
-                        bottom: card.top + 38.0,
-                    },
-                    &title_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-            if let Ok(sub_brush) = comp.create_brush(colors::TEXT_SECONDARY.with_alpha(colors::TEXT_SECONDARY.a * alpha).to_d2d()) {
-                let desc = "Native GPU page ready — use Left / Right arrows or page dots to switch.";
-                let w: Vec<u16> = desc.encode_utf16().collect();
-                ctx.DrawText(
-                    &w,
-                    &comp.formats.expanded_subtitle,
-                    &D2D_RECT_F {
-                        left: card.left + 16.0,
-                        top: card.top + 44.0,
-                        right: card.right - 16.0,
-                        bottom: card.bottom - 14.0,
-                    },
-                    &sub_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
+            // Page data not ready yet (or unknown id): clean empty state, no card.
+            empty_state(
+                comp,
+                HitRect::new(pill.left + el::PAD, content_top, pill.right() - el::PAD, content_bottom),
+                Icon::Sparkle,
+                page_display_name(active_id),
+                "Getting this page ready",
+                colors::TEXT_SECONDARY,
+                alpha,
+            );
+        }
+    }
+}
+
+/// Fill a squircle with `bmp` scaled to cover `r` (center-cropped): rounded album art.
+#[cfg(windows)]
+unsafe fn fill_bitmap_squircle(
+    comp: &crate::render::compositor::NativeCompositor,
+    bmp: &windows::Win32::Graphics::Direct2D::ID2D1Bitmap,
+    r: HitRect,
+    radius: f32,
+) {
+    use crate::render::compositor::squircle_path;
+    use windows::Foundation::Numerics::Matrix3x2;
+
+    let size = bmp.GetSize();
+    if size.width <= 0.0 || size.height <= 0.0 {
+        return;
+    }
+    let side = r.right - r.left;
+    let s = side / size.width.min(size.height);
+    let dx = r.left - (size.width * s - side) * 0.5;
+    let dy = r.top - (size.height * s - side) * 0.5;
+    let Ok(brush) = comp.d2d_ctx.CreateBitmapBrush(bmp, None, None) else {
+        return;
+    };
+    brush.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: dx, M32: dy });
+    if let Ok(g) = comp.path_geometry(&squircle_path((r.left, r.top, r.right, r.bottom), [radius; 4], 0.0)) {
+        comp.d2d_ctx.FillGeometry(&g, &brush, None);
+    }
+}
+
+/// Page 1: Music. Row 1 art + title (marquee when it overflows) + artist + equalizer, Row 2 seek
+/// bar in the album accent + times, Row 3 round prev / play-pause morph / next, then lyrics.
+#[cfg(windows)]
+unsafe fn draw_music_page(
+    comp: &crate::render::compositor::NativeCompositor,
+    pill: &PillRect,
+    vm: &ExpandedViewModel<'_>,
+    album_art: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
+    content_top: f32,
+    hits: &mut ExpandedHitTargets,
+) {
+    use crate::render::compositor::{rect, Align};
+    use crate::render::icons::{self, Icon};
+    use crate::render::pages::common::{
+        empty_state, icon_tile, marquee_offset, progress_bar, put_text, put_text_tnum, round_button,
+        Glyph, Ui,
+    };
+    use crate::render::tokens::{colors, expanded_layout as el, icon_size, music_layout, TextStyle};
+    use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+
+    let alpha = 1.0f32;
+    let left = pill.left + el::PAD;
+    let right = pill.right() - el::PAD;
+    let has = vm.media.has_session && !vm.media.title.is_empty();
+    if !has {
+        empty_state(
+            comp,
+            HitRect::new(left, content_top, right, content_top + 196.0),
+            Icon::MusicNote,
+            "Nothing Playing",
+            "Play music in Spotify, YouTube or any app",
+            vm.accent,
+            alpha,
+        );
+        return;
+    }
+    let ui = Ui::from_vm(vm);
+    let reduced = comp.reduced_motion.get();
+    let y0 = content_top + 2.0;
+
+    // ---- Row 1: art, title / artist, equalizer
+    let art = HitRect::new(left, y0, left + el::ART, y0 + el::ART);
+    match album_art {
+        Some(bmp) => fill_bitmap_squircle(comp, bmp, art, el::ART_RADIUS),
+        None => icon_tile(comp, art, el::ART_RADIUS, Icon::MusicNote, icon_size::LEADING, vm.accent, alpha),
+    }
+    let eq_w = 4.0 * 3.0 + 3.0 * 2.5;
+    let text_l = art.right + 14.0;
+    let text_r = right - eq_w - 14.0;
+    let title_r = HitRect::new(text_l, y0 + 6.0, text_r, y0 + 28.0);
+    let title = vm.media.title.as_str();
+    let tw = comp.measure_text(title, TextStyle::Title, false);
+    if tw > text_r - text_l + 0.5 && !reduced {
+        hits.keep_animating = true;
+        let off = marquee_offset(vm.time_secs, tw, text_r - text_l);
+        comp.d2d_ctx.PushAxisAlignedClip(
+            &rect(title_r.left, title_r.top, title_r.right, title_r.bottom),
+            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        );
+        put_text(
+            comp,
+            title,
+            TextStyle::Title,
+            HitRect::new(text_l - off, title_r.top, text_l - off + tw + 8.0, title_r.bottom),
+            colors::TEXT_PRIMARY,
+            Align::Leading,
+            alpha,
+        );
+        comp.d2d_ctx.PopAxisAlignedClip();
+    } else {
+        put_text(comp, title, TextStyle::Title, title_r, colors::TEXT_PRIMARY, Align::Leading, alpha);
+    }
+    let sub = if vm.media.artist.is_empty() { vm.media.album.as_str() } else { vm.media.artist.as_str() };
+    put_text(
+        comp,
+        sub,
+        TextStyle::Body,
+        HitRect::new(text_l, y0 + 29.0, text_r, y0 + 49.0),
+        colors::TEXT_SECONDARY,
+        Align::Leading,
+        alpha,
+    );
+    let pm = vm.play_morph.clamp(0.0, 1.0);
+    let t = vm.time_secs;
+    let levels: [f32; 4] = std::array::from_fn(|i| {
+        let f = i as f32;
+        pm * (0.35 + 0.65 * (0.5 + 0.5 * (t * (5.0 + 1.9 * f) + f * 1.7).sin()))
+    });
+    icons::equalizer(comp, (right - eq_w * 0.5, y0 + 28.0), 18.0, levels, vm.accent, alpha);
+    if vm.media.playing && !reduced {
+        hits.keep_animating = true;
+    }
+
+    // ---- Row 2: seek bar + times
+    let bar_y = art.bottom + 14.0;
+    let frac = if vm.media.duration_ms > 0 {
+        (vm.position_ms as f32 / vm.media.duration_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    progress_bar(comp, left, right, bar_y, frac, vm.accent, alpha);
+    hits.seek_bar = HitRect::new(
+        left,
+        bar_y - music_layout::SEEK_HIT_PAD,
+        right,
+        bar_y + el::TRACK_H + music_layout::SEEK_HIT_PAD,
+    );
+    let cap_y = bar_y + el::TRACK_H + 4.0;
+    if vm.media.duration_ms > 0 {
+        put_text_tnum(
+            comp,
+            &fmt_time(vm.position_ms),
+            TextStyle::Caption,
+            HitRect::new(left, cap_y, left + 64.0, cap_y + el::CAPTION_H),
+            colors::TEXT_SECONDARY,
+            Align::Leading,
+            alpha,
+        );
+        put_text_tnum(
+            comp,
+            &format!("-{}", fmt_time(vm.media.duration_ms.saturating_sub(vm.position_ms))),
+            TextStyle::Caption,
+            HitRect::new(right - 64.0, cap_y, right, cap_y + el::CAPTION_H),
+            colors::TEXT_SECONDARY,
+            Align::Trailing,
+            alpha,
+        );
+    }
+
+    // ---- Row 3: round controls, centered
+    let ctrl_y = cap_y + el::CAPTION_H + 6.0;
+    let cx = (left + right) * 0.5;
+    let c = el::CTRL;
+    let at = |x: f32| HitRect::new(x, ctrl_y, x + c, ctrl_y + c);
+    let play = at(cx - c * 0.5);
+    let prev = at(cx - c * 0.5 - el::CTRL_GAP - c);
+    let next = at(cx + c * 0.5 + el::CTRL_GAP);
+    hits.prev_track = prev;
+    hits.toggle_play = play;
+    hits.next_track = next;
+    round_button(comp, &ui, "music.prev", prev, Glyph::Icon(Icon::Previous), None, alpha);
+    round_button(
+        comp,
+        &ui,
+        "music.play",
+        play,
+        Glyph::PlayPause(vm.play_morph),
+        Some(colors::TEXT_PRIMARY.with_alpha(0.92)),
+        alpha,
+    );
+    round_button(comp, &ui, "music.next", next, Glyph::Icon(Icon::Next), None, alpha);
+
+    // ---- Lyrics: the old line moves up and rests at 35%, the new one slides up 10 px + fades in.
+    if vm.lyric_lines.iter().any(|l| l.is_some()) {
+        let ly = ctrl_y + c + 6.0;
+        let (t, slide) = if reduced { (1.0, 0.0) } else { (vm.lyric_t.clamp(0.0, 1.0), el::LYRIC_SLIDE) };
+        let slot = |i: f32| {
+            HitRect::new(left, ly + i * el::LYRIC_LINE_H, right, ly + (i + 1.0) * el::LYRIC_LINE_H)
+        };
+        if let Some(prev_line) = vm.lyric_lines[0] {
+            let a = 1.0 - (1.0 - el::LYRIC_PREV_ALPHA) * t;
+            put_text(comp, prev_line, TextStyle::Body, slot(1.0 - t * (!reduced) as u8 as f32), colors::TEXT_PRIMARY, Align::Center, a * alpha);
+        }
+        if let Some(cur) = vm.lyric_lines[1] {
+            let mut r = slot(1.0);
+            r.top += slide * (1.0 - t);
+            r.bottom += slide * (1.0 - t);
+            put_text(comp, cur, TextStyle::Body, r, colors::TEXT_PRIMARY, Align::Center, t * alpha);
         }
     }
 }
@@ -620,18 +554,7 @@ pub(crate) unsafe fn fill_rrect(
     col: crate::render::tokens::Rgba,
     alpha: f32,
 ) {
-    use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-    use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
-    if let Ok(b) = comp.create_brush(col.with_alpha(col.a * alpha).to_d2d()) {
-        comp.d2d_ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
-                radiusX: radius,
-                radiusY: radius,
-            },
-            &b,
-        );
-    }
+    comp.fill_squircle((r.left, r.top, r.right, r.bottom), radius, col.fade(alpha));
 }
 
 #[cfg(windows)]
@@ -659,42 +582,8 @@ pub(crate) unsafe fn draw_label(
     }
 }
 
-#[cfg(windows)]
-unsafe fn draw_dashed_zone(
-    comp: &crate::render::compositor::NativeCompositor,
-    r: HitRect,
-    stroke: crate::render::tokens::Rgba,
-    alpha: f32,
-) {
-    use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-    use windows::Win32::Graphics::Direct2D::{
-        D2D1_DASH_STYLE_DASH, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
-    };
-    use crate::render::tokens::shelf_layout as sl;
-    let props = D2D1_STROKE_STYLE_PROPERTIES1 {
-        dashStyle: D2D1_DASH_STYLE_DASH,
-        miterLimit: 10.0,
-        ..Default::default()
-    };
-    let (Ok(style), Ok(b)) = (
-        comp.d2d_factory.CreateStrokeStyle(&props, None),
-        comp.create_brush(stroke.with_alpha(stroke.a * alpha).to_d2d()),
-    ) else {
-        return;
-    };
-    comp.d2d_ctx.DrawRoundedRectangle(
-        &D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
-            radiusX: sl::DROP_ZONE_RADIUS,
-            radiusY: sl::DROP_ZONE_RADIUS,
-        },
-        &b,
-        sl::DROP_STROKE_W,
-        &style,
-    );
-}
-
-/// Shelf | Clipboard page: segmented toggle, Clear, item cards / clipboard rows, drop zone.
+/// Page 2: Shelf | Clipboard. Segmented control with a sliding capsule, stroke-less item tiles
+/// (FILL + Fluent icon + caption), spec list rows for the clipboard, accent glow while a drop hovers.
 #[cfg(windows)]
 unsafe fn draw_shelf_page(
     comp: &crate::render::compositor::NativeCompositor,
@@ -705,171 +594,218 @@ unsafe fn draw_shelf_page(
     content_bottom: f32,
     hits: &mut ExpandedHitTargets,
 ) {
+    use crate::render::compositor::Align;
+    use crate::render::icons::{self, Icon};
+    use crate::render::pages::common::{
+        empty_state, icon_button, mix, put_text, row_hover, segmented, separator, Ui,
+    };
+    use crate::render::motion::MotionPreset;
+    use crate::render::tokens::{colors, expanded_layout as el, TextStyle};
     use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
     use windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR;
 
-    use crate::render::tokens::{colors, shelf_layout as sl};
-
-    let pad = 18.0;
-    let left = pill.left + pad;
-    let right = pill.right() - pad;
+    let ui = Ui::from_vm(vm);
+    let left = pill.left + el::PAD;
+    let right = pill.right() - el::PAD;
     let tab_y = content_top + 2.0;
     let on_clip = vm.clipboard_enabled && vm.shelf_tab == 1;
-    let hover = vm.hover_logical;
-    let hovered = |r: HitRect| hover.is_some_and(|(x, y)| r.contains(x, y));
 
-    // Segmented toggle (hidden when clipboard history is disabled: Shelf only).
-    hits.tab_shelf = HitRect::new(left, tab_y, left + sl::TAB_W, tab_y + sl::TAB_H);
+    // Header: segmented toggle (a plain "Shelf" title when clipboard history is off) + Clear.
     if vm.clipboard_enabled {
-        hits.tab_clipboard =
-            HitRect::new(left + sl::TAB_W, tab_y, left + 2.0 * sl::TAB_W, tab_y + sl::TAB_H);
-        fill_rrect(
+        let seg = HitRect::new(left, tab_y, left + 2.0 * el::SEG_W, tab_y + el::SEG_H);
+        let cells = segmented(comp, &ui, "shelf.seg", seg, &["Shelf", "Clipboard"], on_clip as usize, alpha);
+        hits.tab_shelf = cells[0];
+        hits.tab_clipboard = cells[1];
+    } else {
+        hits.tab_shelf = HitRect::new(left, tab_y, left + el::SEG_W, tab_y + el::SEG_H);
+        icons::draw(comp, Icon::Folder, (left + 7.0, tab_y + el::SEG_H * 0.5), el::LIST_ICON, colors::TEXT_SECONDARY, alpha);
+        put_text(
             comp,
-            HitRect::new(left, tab_y, left + 2.0 * sl::TAB_W, tab_y + sl::TAB_H),
-            sl::TAB_H * 0.5,
-            colors::SURFACE_ELEVATED,
+            "Shelf",
+            TextStyle::Title,
+            HitRect::new(left + 20.0, tab_y, left + el::SEG_W + 40.0, tab_y + el::SEG_H),
+            colors::TEXT_PRIMARY,
+            Align::Leading,
             alpha,
         );
     }
-    let seg = |r: HitRect, label: &str, active: bool| {
-        if active {
-            fill_rrect(comp, r, sl::TAB_H * 0.5, colors::SEGMENT_ACTIVE, alpha);
-        }
-        let col = if active { colors::TEXT_PRIMARY } else { colors::TEXT_SECONDARY };
-        draw_label(comp, label, &comp.formats.caption_center, r, col, alpha);
-    };
-    seg(hits.tab_shelf, "Shelf", !on_clip);
-    if vm.clipboard_enabled {
-        seg(hits.tab_clipboard, "Clipboard", on_clip);
+    hits.clear_btn = HitRect::new(right - el::SMALL_BTN, tab_y, right, tab_y + el::SMALL_BTN);
+    icon_button(comp, &ui, "shelf.clear", hits.clear_btn, Icon::Delete, el::LIST_ICON, alpha);
+    let count = if on_clip { vm.clip_items.len() } else { vm.shelf_items.len() };
+    if count > 0 {
+        let label = if count == 1 { "1 item".to_string() } else { format!("{count} items") };
+        crate::render::pages::common::put_text_tnum(
+            comp,
+            &label,
+            TextStyle::Caption,
+            HitRect::new(right - el::SMALL_BTN - 90.0, tab_y, right - el::SMALL_BTN - 8.0, tab_y + el::SEG_H),
+            colors::TEXT_TERTIARY,
+            Align::Trailing,
+            alpha,
+        );
     }
 
-    hits.clear_btn = HitRect::new(right - sl::CLEAR_W, tab_y, right, tab_y + sl::TAB_H);
-    draw_pill_button(comp, hits.clear_btn, "Clear", hover, alpha, false);
-
-    let body_top = tab_y + sl::TAB_H + sl::BODY_GAP;
+    let body_top = tab_y + el::SEG_H + 12.0;
     let body = HitRect::new(left, body_top, right, content_bottom);
+    let hot = |r: HitRect| ui.hover.is_some_and(|(x, y)| r.contains(x, y));
 
     if !on_clip {
         if vm.shelf_items.is_empty() {
-            draw_dashed_zone(comp, body, colors::TEXT_MUTED, alpha);
-            draw_label(
+            let d = ui.spring("shelf.drop", vm.drop_active as u8 as f32, MotionPreset::Content);
+            let tile = HitRect::new(body.left, body.top, body.right, body.bottom - 4.0);
+            comp.fill_squircle(
+                (tile.left, tile.top, tile.right, tile.bottom),
+                el::TILE_RADIUS,
+                mix(colors::FILL, colors::BLUE.with_alpha(0.20), d).fade(alpha),
+            );
+            empty_state(
                 comp,
-                "Drop files, text or links here",
-                &comp.formats.caption_center,
-                body,
-                colors::TEXT_SECONDARY,
+                tile,
+                Icon::Folder,
+                "Drop files, text or links",
+                "They stay here until you drag them out",
+                mix(colors::TEXT_SECONDARY, colors::BLUE, d),
                 alpha,
             );
         } else {
-            let shown = visible_cards(right - left, sl::CARD_W, sl::CARD_GAP).min(vm.shelf_items.len());
+            let shown = visible_cards(right - left, el::TILE_W, el::TILE_GAP).min(vm.shelf_items.len());
             for (i, item) in vm.shelf_items.iter().take(shown).enumerate() {
-                let r = card_rect(i, left, body_top, sl::CARD_W, sl::CARD_H, sl::CARD_GAP);
+                let r = card_rect(i, left, body_top, el::TILE_W, el::TILE_H, el::TILE_GAP);
                 hits.shelf_cards.push((i, r));
-                let hot = hovered(r);
-                let bg = if hot { colors::SURFACE_ELEVATED_HOVER } else { colors::SURFACE_ELEVATED };
-                fill_rrect(comp, r, sl::CARD_RADIUS, bg, alpha);
-
-                let ix = r.left + (sl::CARD_W - sl::ICON_SIZE) * 0.5;
-                let iy = r.top + 18.0;
-                let icon = item.icon_hash.as_ref().and_then(|h| vm.icons.get(h));
-                if let Some(bmp) = icon {
-                    comp.d2d_ctx.DrawBitmap(
+                let h = ui.hover_t(&format!("shelf.tile{i}"), r);
+                comp.fill_squircle(
+                    (r.left, r.top, r.right, r.bottom),
+                    el::TILE_RADIUS,
+                    mix(colors::FILL, colors::FILL_HOVER, h).fade(alpha),
+                );
+                let ix = r.left + (el::TILE_W - el::TILE_ICON) * 0.5;
+                let iy = r.top + 14.0;
+                match item.icon_hash.as_ref().and_then(|k| vm.icons.get(k)) {
+                    Some(bmp) => comp.d2d_ctx.DrawBitmap(
                         bmp,
                         Some(&D2D_RECT_F {
                             left: ix,
                             top: iy,
-                            right: ix + sl::ICON_SIZE,
-                            bottom: iy + sl::ICON_SIZE,
+                            right: ix + el::TILE_ICON,
+                            bottom: iy + el::TILE_ICON,
                         }),
                         alpha,
                         D2D1_INTERPOLATION_MODE_LINEAR,
                         None,
                         None,
-                    );
-                } else {
-                    fill_rrect(
-                        comp,
-                        HitRect::new(ix, iy, ix + sl::ICON_SIZE, iy + sl::ICON_SIZE),
-                        8.0,
-                        colors::TRACK_BG,
-                        alpha,
-                    );
+                    ),
+                    None => {
+                        let ic = match item.kind.as_str() {
+                            "url" => Icon::Globe,
+                            "text" => Icon::Copy,
+                            _ => Icon::Document,
+                        };
+                        icons::draw(comp, ic, (r.left + el::TILE_W * 0.5, iy + el::TILE_ICON * 0.5), 28.0, colors::TEXT_SECONDARY, alpha);
+                    }
                 }
-                let name = truncate_chars(&item.name, sl::NAME_MAX_CHARS);
-                draw_label(
+                put_text(
                     comp,
-                    &name,
-                    &comp.formats.caption_center,
-                    HitRect::new(r.left + 4.0, iy + sl::ICON_SIZE + 10.0, r.right - 4.0, r.bottom - 8.0),
+                    &item.name,
+                    TextStyle::Caption,
+                    HitRect::new(r.left + 8.0, iy + el::TILE_ICON + 10.0, r.right - 8.0, iy + el::TILE_ICON + 26.0),
                     colors::TEXT_PRIMARY,
+                    Align::Center,
                     alpha,
                 );
-
-                if hot {
-                    let x = HitRect::new(
-                        r.right - sl::REMOVE_SIZE - 4.0,
-                        r.top + 4.0,
-                        r.right - 4.0,
-                        r.top + 4.0 + sl::REMOVE_SIZE,
-                    );
+                let kind = match item.kind.as_str() {
+                    "url" => "Link",
+                    "text" => "Text",
+                    _ => "File",
+                };
+                put_text(
+                    comp,
+                    kind,
+                    TextStyle::Caption,
+                    HitRect::new(r.left + 8.0, iy + el::TILE_ICON + 26.0, r.right - 8.0, iy + el::TILE_ICON + 40.0),
+                    colors::TEXT_TERTIARY,
+                    Align::Center,
+                    alpha,
+                );
+                if hot(r) {
+                    let x = HitRect::new(r.right - 24.0, r.top + 6.0, r.right - 6.0, r.top + 24.0);
                     hits.shelf_remove.push((i, x));
-                    draw_pill_button(comp, x, "x", hover, alpha, false);
+                    icon_button(comp, &ui, &format!("shelf.rm{i}"), x, Icon::Close, 10.0, alpha);
                 }
             }
             if vm.shelf_items.len() > shown {
-                let more = format!("+{} more", vm.shelf_items.len() - shown);
-                draw_label(
+                put_text(
                     comp,
-                    &more,
-                    &comp.formats.caption_right,
-                    HitRect::new(right - 120.0, body_top + sl::CARD_H + 6.0, right, body_top + sl::CARD_H + 22.0),
-                    colors::TEXT_MUTED,
+                    &format!("+{} more", vm.shelf_items.len() - shown),
+                    TextStyle::Caption,
+                    HitRect::new(right - 110.0, body_top + el::TILE_H * 0.5 - 8.0, right, body_top + el::TILE_H * 0.5 + 8.0),
+                    colors::TEXT_TERTIARY,
+                    Align::Trailing,
                     alpha,
                 );
             }
         }
     } else if vm.clip_items.is_empty() {
-        draw_label(
+        empty_state(
             comp,
-            "Copy some text and it will show up here",
-            &comp.formats.caption_center,
             body,
+            Icon::Clipboard,
+            "Clipboard is empty",
+            "Copy some text and it will show up here",
             colors::TEXT_SECONDARY,
             alpha,
         );
     } else {
-        let rows = (((body.bottom - body.top) + sl::ROW_GAP) / (sl::ROW_H + sl::ROW_GAP)).floor() as usize;
-        for (i, item) in vm.clip_items.iter().take(rows.max(1)).enumerate() {
-            let top = body_top + i as f32 * (sl::ROW_H + sl::ROW_GAP);
-            let r = HitRect::new(left, top, right, top + sl::ROW_H);
+        let rows = (((body.bottom - body.top) / el::ROW_H).floor() as usize).clamp(1, el::CLIP_ROWS);
+        let shown = rows.min(vm.clip_items.len());
+        for (i, item) in vm.clip_items.iter().take(shown).enumerate() {
+            let top = body_top + i as f32 * el::ROW_H;
+            let r = HitRect::new(left, top, right, top + el::ROW_H);
             hits.clip_rows.push((i, r));
-            let bg = if hovered(r) { colors::SURFACE_ELEVATED_HOVER } else { colors::SURFACE_ELEVATED };
-            fill_rrect(comp, r, sl::ROW_H * 0.5, bg, alpha);
-            draw_label(
+            let h = row_hover(comp, &ui, &format!("clip.row{i}"), r, alpha);
+            let cy = top + el::ROW_H * 0.5;
+            icons::draw(comp, Icon::Document, (left + 17.0, cy), el::LIST_ICON, colors::TEXT_SECONDARY, alpha);
+            let pin = HitRect::new(right - 32.0, top + 4.0, right - 4.0, top + el::ROW_H - 4.0);
+            hits.clip_pins.push((i, pin));
+            put_text(
                 comp,
-                &truncate_chars(&item.text, sl::ROW_TEXT_MAX_CHARS),
-                &comp.formats.caption,
-                HitRect::new(r.left + 12.0, r.top + 4.0, r.right - sl::PIN_W - 16.0, r.bottom - 4.0),
+                &truncate_chars(&item.text, 120),
+                TextStyle::Body,
+                HitRect::new(left + 34.0, top, pin.left - 6.0, top + el::ROW_H),
                 colors::TEXT_PRIMARY,
+                Align::Leading,
                 alpha,
             );
-            let pin = HitRect::new(r.right - sl::PIN_W - 4.0, r.top + 3.0, r.right - 4.0, r.bottom - 3.0);
-            hits.clip_pins.push((i, pin));
-            if item.pinned {
-                fill_rrect(comp, pin, (sl::ROW_H - 6.0) * 0.5, colors::ACCENT_AMBER, alpha * 0.9);
-                draw_label(comp, "Pinned", &comp.formats.caption_center, pin, colors::OBSIDIAN_SOLID, alpha);
-            } else {
-                fill_rrect(comp, pin, (sl::ROW_H - 6.0) * 0.5, colors::TRACK_BG, alpha);
-                draw_label(comp, "Pin", &comp.formats.caption_center, pin, colors::TEXT_SECONDARY, alpha);
+            let pin_a = if item.pinned { 1.0 } else { 0.55 * h };
+            let pin_col = if item.pinned { colors::ORANGE } else { colors::TEXT_SECONDARY };
+            icons::draw(comp, Icon::Pin, ((pin.left + pin.right) * 0.5, cy), el::LIST_ICON, pin_col, alpha * pin_a);
+            if i + 1 < shown {
+                separator(comp, left + 34.0, right - 6.0, top + el::ROW_H - 0.5, alpha);
             }
         }
     }
 
-    if vm.drop_active {
-        let zone = HitRect::new(left, tab_y, right, content_bottom);
-        fill_rrect(comp, zone, sl::DROP_ZONE_RADIUS, colors::DROP_ZONE_FILL, alpha);
-        draw_dashed_zone(comp, zone, colors::DROP_ZONE_STROKE, alpha);
-        draw_label(comp, "Drop to add to Shelf", &comp.formats.expanded_title, zone, colors::TEXT_PRIMARY, alpha);
+    // Inbound drag over the overlay: accent glow (no stroke), centered hint.
+    let d = ui.spring("shelf.drop.all", vm.drop_active as u8 as f32, MotionPreset::Content);
+    if d > 0.01 && (on_clip || !vm.shelf_items.is_empty()) {
+        let zone = HitRect::new(left, body_top - 4.0, right, content_bottom);
+        for g in [6.0f32, 4.0, 2.0] {
+            comp.fill_squircle(
+                (zone.left - g, zone.top - g, zone.right + g, zone.bottom + g),
+                el::TILE_RADIUS + g,
+                colors::BLUE.fade(0.05 * d * alpha),
+            );
+        }
+        comp.fill_squircle(
+            (zone.left, zone.top, zone.right, zone.bottom),
+            el::TILE_RADIUS,
+            colors::ISLAND_BG.fade(0.82 * d * alpha),
+        );
+        comp.fill_squircle(
+            (zone.left, zone.top, zone.right, zone.bottom),
+            el::TILE_RADIUS,
+            colors::BLUE.fade(0.20 * d * alpha),
+        );
+        empty_state(comp, zone, Icon::Add, "Drop to add to Shelf", "Release to keep it here", colors::BLUE, alpha * d);
     }
 }
 
@@ -882,62 +818,100 @@ pub(crate) unsafe fn draw_pill_button(
     alpha: f32,
     primary: bool,
 ) {
-    use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-    use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT};
-    use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
-
-    use crate::render::tokens::colors;
+    use crate::render::compositor::Align;
+    use crate::render::pages::common::mix;
+    use crate::render::tokens::{colors, TextStyle};
 
     let hovered = hover.map(|(x, y)| rect.contains(x, y)).unwrap_or(false);
-    let bg_col = if primary {
-        if hovered {
-            colors::ACCENT_BLUE.with_alpha(1.0 * alpha)
-        } else {
-            colors::ACCENT_BLUE.with_alpha(0.85 * alpha)
-        }
-    } else if hovered {
-        colors::SURFACE_ELEVATED_HOVER.with_alpha(colors::SURFACE_ELEVATED_HOVER.a * alpha)
-    } else {
-        colors::SURFACE_ELEVATED.with_alpha(colors::SURFACE_ELEVATED.a * alpha)
+    let bg = match (primary, hovered) {
+        (true, true) => mix(colors::BLUE, colors::TEXT_PRIMARY, 0.15),
+        (true, false) => colors::BLUE,
+        (false, true) => colors::FILL_HOVER,
+        (false, false) => colors::FILL,
     };
-
     let h = rect.bottom - rect.top;
-    if let Ok(bg) = comp.create_brush(bg_col.to_d2d()) {
-        comp.d2d_ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rect.left,
-                    top: rect.top,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                },
-                radiusX: h * 0.5,
-                radiusY: h * 0.5,
-            },
-            &bg,
-        );
-    }
+    comp.fill_squircle((rect.left, rect.top, rect.right, rect.bottom), h * 0.5, bg.fade(alpha));
+    comp.text(
+        label,
+        TextStyle::Caption,
+        crate::render::compositor::rect(rect.left, rect.top, rect.right, rect.bottom),
+        colors::TEXT_PRIMARY.fade(alpha),
+        Align::Center,
+    );
+}
 
-    let text_col = if primary {
-        colors::OBSIDIAN_SOLID.with_alpha(alpha)
+/// Album accent from the average RGB (0..1) of a 4x4 downsample (design-spec §3): saturation is
+/// boosted, brightness clamped to 0.70..1.0 so it stays readable on black. Near-gray art stays gray.
+pub fn accent_from_avg(r: f32, g: f32, b: f32) -> crate::render::tokens::Rgba {
+    let max = r.max(g).max(b);
+    let d = max - r.min(g).min(b);
+    let h = if d < 1e-4 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
     } else {
-        colors::TEXT_PRIMARY.with_alpha(colors::TEXT_PRIMARY.a * alpha)
+        (r - g) / d + 4.0
     };
-    if let Ok(fg) = comp.create_brush(text_col.to_d2d()) {
-        let w: Vec<u16> = label.encode_utf16().collect();
-        comp.d2d_ctx.DrawText(
-            &w,
-            &comp.formats.caption_center,
-            &D2D_RECT_F {
-                left: rect.left,
-                top: rect.top,
-                right: rect.right,
-                bottom: rect.bottom,
-            },
-            &fg,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            DWRITE_MEASURING_MODE_NATURAL,
-        );
+    let s0 = if max > 1e-4 { d / max } else { 0.0 };
+    let s = if s0 < 0.12 { s0 } else { (s0 * 1.4).clamp(0.55, 1.0) };
+    let v = max.clamp(0.70, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = match h.floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    crate::render::tokens::Rgba::new(r1 + m, g1 + m, b1 + m, 1.0)
+}
+
+/// Dominant color of encoded album art (PNG/JPEG bytes): WIC downsample to 4x4, average, boost.
+#[cfg(windows)]
+pub fn dominant_from_bytes(bytes: &[u8]) -> Option<crate::render::tokens::Rgba> {
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+        WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let stream = wic.CreateStream().ok()?;
+        stream.InitializeFromMemory(bytes).ok()?;
+        let decoder = wic
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&frame, 4, 4, WICBitmapInterpolationModeFant).ok()?;
+        let conv = wic.CreateFormatConverter().ok()?;
+        conv.Initialize(
+            &scaler,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .ok()?;
+        let mut px = [0u8; 64];
+        conv.CopyPixels(std::ptr::null(), 16, &mut px).ok()?;
+        let (mut r, mut g, mut b) = (0.0f32, 0.0f32, 0.0f32);
+        for p in px.chunks_exact(4) {
+            b += p[0] as f32;
+            g += p[1] as f32;
+            r += p[2] as f32;
+        }
+        let n = 16.0 * 255.0;
+        Some(accent_from_avg(r / n, g / n, b / n))
     }
 }
 
@@ -971,5 +945,18 @@ mod tests {
     fn time_labels() {
         assert_eq!(fmt_time(65_000), "1:05");
         assert_eq!(fmt_time(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn album_accent_boosts_and_clamps() {
+        // Muted red keeps its hue, gains saturation and brightness.
+        let c = accent_from_avg(0.5, 0.2, 0.2);
+        assert!(c.r >= 0.7 && c.g < c.r && (c.g - c.b).abs() < 1e-4);
+        // Very dark blue is lifted to the minimum brightness.
+        let d = accent_from_avg(0.0, 0.0, 0.1);
+        assert!(d.b >= 0.7 && d.r < 0.01);
+        // Near-gray art stays neutral instead of picking a random hue.
+        let g = accent_from_avg(0.50, 0.51, 0.50);
+        assert!((g.r - g.g).abs() < 0.12 && (g.r - g.b).abs() < 0.12);
     }
 }

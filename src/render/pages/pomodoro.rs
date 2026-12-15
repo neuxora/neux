@@ -1,12 +1,15 @@
-//! Page 3: Pomodoro focus timer (ring + mm:ss, session dots, Start/Pause/Reset/Skip).
+//! Page 3: Focus / Pomodoro. Row 1 progress ring (leading visual) + DISPLAY timer + phase line +
+//! session dots, Row 2 progress track with elapsed / total, Row 3 round restart / play-pause / skip.
 
-use crate::render::compositor::{NativeCompositor, PillRect};
-use crate::render::pages::common::{draw_arc_ring, fill_circle, stroke_circle};
-use crate::render::pages::PageAction;
-use crate::render::tokens::{colors, focus_layout as fl, page_layout as pl};
-use crate::render::ui_expanded::{
-    draw_label, draw_pill_button, ExpandedHitTargets, ExpandedViewModel, HitRect,
+use crate::render::compositor::{Align, NativeCompositor, PillRect};
+use crate::render::icons::{self, Icon};
+use crate::render::motion::MotionPreset;
+use crate::render::pages::common::{
+    draw_arc_ring, fill_circle, progress_bar, put_text, put_text_tnum, round_button, Glyph, Ui,
 };
+use crate::render::pages::PageAction;
+use crate::render::tokens::{colors, expanded_layout as el, icon_size, TextStyle};
+use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::focus::{fmt_mmss, phase_ms, Phase, SESSIONS_PER_ROUND};
 
 /// "Session 2 of 4" style caption for the right column.
@@ -24,28 +27,25 @@ pub unsafe fn draw(
     vm: &ExpandedViewModel<'_>,
     alpha: f32,
     content_top: f32,
-    content_bottom: f32,
+    _content_bottom: f32,
     hits: &mut ExpandedHitTargets,
 ) {
     let f = &vm.pages.focus;
     let s = &vm.settings.pomodoro;
     let t = &f.timer;
-    let left = pill.left + pl::PAD;
-    let right = pill.right() - pl::PAD;
-    let mid_y = (content_top + content_bottom) * 0.5 + 2.0;
+    let ui = Ui::from_vm(vm);
+    let left = pill.left + el::PAD;
+    let right = pill.right() - el::PAD;
+    // The three rows are ~138 px tall inside a ~196 px area: nudge down so it sits optically centered.
+    let y0 = content_top + 12.0;
+    let accent = if t.phase == Phase::Focus { colors::FOCUS_RING } else { colors::BREAK_RING };
 
-    // Ring with mm:ss.
-    let cx = left + fl::RING_R + 12.0;
-    let ring_col = if t.phase == Phase::Focus { colors::FOCUS_RING } else { colors::BREAK_RING };
-    draw_arc_ring(comp, cx, mid_y, fl::RING_R, fl::RING_W, t.progress(s), ring_col, alpha);
-    draw_label(
-        comp,
-        &fmt_mmss(t.remaining_ms),
-        &comp.formats.display,
-        HitRect::new(cx - 56.0, mid_y - 22.0, cx + 56.0, mid_y + 14.0),
-        colors::TEXT_PRIMARY,
-        alpha,
-    );
+    // ---- Row 1: ring + timer + phase line, session dots on the right
+    let (cx, cy) = (left + el::ART * 0.5, y0 + el::ART * 0.5);
+    draw_arc_ring(comp, cx, cy, el::RING_R, el::RING_W, t.progress(s), accent, alpha);
+    let phase_icon = if t.phase == Phase::Focus { Icon::Timer } else { Icon::Moon };
+    icons::draw(comp, phase_icon, (cx, cy), icon_size::BUTTON, accent, alpha);
+
     let started = t.remaining_ms != phase_ms(t.phase, s);
     let state = if t.running {
         "Running"
@@ -54,76 +54,94 @@ pub unsafe fn draw(
     } else {
         "Ready"
     };
-    draw_label(
+    let text_l = left + el::ART + 16.0;
+    put_text(
         comp,
-        state,
-        &comp.formats.caption_center,
-        HitRect::new(cx - 50.0, mid_y + 16.0, cx + 50.0, mid_y + 34.0),
+        &fmt_mmss(t.remaining_ms),
+        TextStyle::Display,
+        HitRect::new(text_l, y0 - 2.0, text_l + 170.0, y0 + 36.0),
+        colors::TEXT_PRIMARY,
+        Align::Leading,
+        alpha,
+    );
+    put_text(
+        comp,
+        &format!("{} \u{00B7} {}", t.phase.label(), state),
+        TextStyle::Body,
+        HitRect::new(text_l, y0 + 35.0, text_l + 200.0, y0 + 53.0),
         colors::TEXT_SECONDARY,
+        Align::Leading,
         alpha,
     );
 
-    // Right column.
-    let col_l = cx + fl::RING_R + 26.0;
-    draw_label(
-        comp,
-        t.phase.label(),
-        &comp.formats.expanded_title,
-        HitRect::new(col_l, content_top + 16.0, right, content_top + 40.0),
-        colors::TEXT_PRIMARY,
-        alpha,
-    );
-    draw_label(
+    // Trailing accessory: session caption over 4 dots (filled = sessions done this round).
+    put_text(
         comp,
         &session_caption(t.phase, t.done_in_round),
-        &comp.formats.expanded_subtitle,
-        HitRect::new(col_l, content_top + 40.0, right, content_top + 60.0),
+        TextStyle::Caption,
+        HitRect::new(right - 190.0, y0 + 10.0, right, y0 + 26.0),
         colors::TEXT_SECONDARY,
+        Align::Trailing,
         alpha,
     );
-
-    // Session dots: filled = completed sessions this round.
-    let dots_y = content_top + 76.0;
     let filled = t.dots_filled();
+    let gap = el::FOCUS_DOT + 8.0;
     for i in 0..SESSIONS_PER_ROUND {
-        let x = col_l + fl::DOT_R + i as f32 * fl::DOT_GAP;
-        if i < filled {
-            fill_circle(comp, x, dots_y, fl::DOT_R, colors::FOCUS_RING, alpha);
-        } else {
-            stroke_circle(comp, x, dots_y, fl::DOT_R - 0.5, 1.2, colors::TEXT_MUTED, alpha);
-        }
+        let x = right - el::FOCUS_DOT * 0.5 - (SESSIONS_PER_ROUND - 1 - i) as f32 * gap;
+        let on = ui.spring(&format!("focus.dot{i}"), (i < filled) as u8 as f32, MotionPreset::Content);
+        fill_circle(comp, x, y0 + 38.0, el::FOCUS_DOT * 0.5, colors::FILL_HOVER, alpha);
+        fill_circle(comp, x, y0 + 38.0, el::FOCUS_DOT * 0.5 * on.clamp(0.0, 1.0), accent, alpha);
     }
 
-    let stats = &f.stats;
-    draw_label(
+    // ---- Row 2: progress + elapsed / total + today's stats
+    let bar_y = y0 + el::ART + 14.0;
+    progress_bar(comp, left, right, bar_y, t.progress(s), accent, alpha);
+    let total = phase_ms(t.phase, s);
+    let cap_y = bar_y + el::TRACK_H + 4.0;
+    put_text_tnum(
         comp,
-        &format!("Today: {} min, {} sessions", stats.minutes(), stats.sessions),
-        &comp.formats.caption,
-        HitRect::new(col_l, content_top + 92.0, right, content_top + 110.0),
-        colors::TEXT_MUTED,
+        &fmt_mmss(total.saturating_sub(t.remaining_ms)),
+        TextStyle::Caption,
+        HitRect::new(left, cap_y, left + 64.0, cap_y + el::CAPTION_H),
+        colors::TEXT_SECONDARY,
+        Align::Leading,
+        alpha,
+    );
+    put_text_tnum(
+        comp,
+        &fmt_mmss(total),
+        TextStyle::Caption,
+        HitRect::new(right - 64.0, cap_y, right, cap_y + el::CAPTION_H),
+        colors::TEXT_SECONDARY,
+        Align::Trailing,
+        alpha,
+    );
+    let stats = &f.stats;
+    put_text_tnum(
+        comp,
+        &format!("Today \u{00B7} {} min \u{00B7} {} sessions", stats.minutes(), stats.sessions),
+        TextStyle::Caption,
+        HitRect::new(left + 70.0, cap_y, right - 70.0, cap_y + el::CAPTION_H),
+        colors::TEXT_TERTIARY,
+        Align::Center,
         alpha,
     );
 
-    // Controls.
-    let by = content_bottom - pl::BTN_H - 14.0;
-    let btn = |i: f32| {
-        let l = col_l + i * (fl::CTRL_W + fl::CTRL_GAP);
-        HitRect::new(l, by, l + fl::CTRL_W, by + pl::BTN_H)
-    };
-    let main_label = if t.running {
-        "Pause"
-    } else if started {
-        "Resume"
-    } else {
-        "Start"
-    };
-    let (b0, b1, b2) = (btn(0.0), btn(1.0), btn(2.0));
-    draw_pill_button(comp, b0, main_label, vm.hover_logical, alpha, true);
-    draw_pill_button(comp, b1, "Reset", vm.hover_logical, alpha, false);
-    draw_pill_button(comp, b2, "Skip", vm.hover_logical, alpha, false);
-    hits.page_actions.push((PageAction::FocusToggle, b0));
-    hits.page_actions.push((PageAction::FocusReset, b1));
-    hits.page_actions.push((PageAction::FocusSkip, b2));
+    // ---- Row 3: round controls (restart / start-pause / skip)
+    let ctrl_y = cap_y + el::CAPTION_H + 6.0;
+    let mid = (left + right) * 0.5;
+    let c = el::CTRL;
+    let at = |x: f32| HitRect::new(x, ctrl_y, x + c, ctrl_y + c);
+    let main = at(mid - c * 0.5);
+    let reset = at(mid - c * 0.5 - el::CTRL_GAP - c);
+    let skip = at(mid + c * 0.5 + el::CTRL_GAP);
+    let run_morph = ui.spring("focus.play", t.running as u8 as f32, MotionPreset::Press);
+    round_button(comp, &ui, "focus.reset", reset, Glyph::Icon(Icon::Previous), None, alpha);
+    round_button(comp, &ui, "focus.main", main, Glyph::PlayPause(run_morph), Some(accent), alpha);
+    round_button(comp, &ui, "focus.skip", skip, Glyph::Icon(Icon::Next), None, alpha);
+    hits.page_actions.push((PageAction::FocusToggle, main));
+    hits.page_actions.push((PageAction::FocusReset, reset));
+    hits.page_actions.push((PageAction::FocusSkip, skip));
 }
 
 #[cfg(test)]
