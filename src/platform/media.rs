@@ -167,6 +167,25 @@ impl MediaController {
             .ok();
     }
 
+    /// Fire-and-forget SMTC pause (own MTA thread; used for the adhan auto-pause).
+    pub fn pause_detached(&self) {
+        #[cfg(windows)]
+        {
+            let _ = std::thread::Builder::new().name("xarr-smtc-pause".into()).spawn(|| {
+                use windows::Win32::System::Com::{
+                    CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED,
+                };
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                let _ = with_current_session(|s| s.TryPauseAsync().and_then(|op| op.get()).map(|_| ()));
+                unsafe {
+                    CoUninitialize();
+                }
+            });
+        }
+    }
+
     pub fn toggle_play(&self) -> Result<(), String> {
         #[cfg(windows)]
         {

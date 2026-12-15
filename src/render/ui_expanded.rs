@@ -50,6 +50,9 @@ pub struct ExpandedHitTargets {
     pub clip_pins: Vec<(usize, HitRect)>,
     /// Click targets of pages 3-5 (Pomodoro, To-do & Calendar, Water).
     pub page_actions: Vec<(crate::render::pages::PageAction, HitRect)>,
+    // C2 (pages 6-8)
+    pub today: crate::render::pages::today::TodayHits,
+    pub widgets: crate::render::pages::widgets::WidgetsHits,
 }
 
 /// Snapshot of state needed to render the expanded notch.
@@ -73,6 +76,10 @@ pub struct ExpandedViewModel<'a> {
     pub drop_active: bool,
     /// Runtime data for pages 3-5.
     pub pages: &'a crate::render::pages::PagesVm<'a>,
+    // C2 (pages 6-8): built only for the active page.
+    pub today_view: Option<crate::render::pages::today::TodayView>,
+    pub widgets_view: Option<crate::render::pages::widgets::WidgetsView>,
+    pub prayer_view: Option<crate::render::pages::prayer::PrayerView>,
     #[cfg(windows)]
     pub icons: &'a std::collections::HashMap<String, windows::Win32::Graphics::Direct2D::ID2D1Bitmap>,
 }
@@ -448,6 +455,16 @@ pub fn draw_expanded_notch(
             pages::todo::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
         } else if active_id == "water" {
             pages::water::draw(comp, pill, vm, alpha, content_top, content_bottom, &mut hits);
+        } else if let (true, Some(v)) = (active_id == "today", vm.today_view.as_ref()) {
+            hits.today = crate::render::pages::today::draw(
+                comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
+            );
+        } else if let (true, Some(v)) = (active_id == "widgets", vm.widgets_view.as_ref()) {
+            hits.widgets = crate::render::pages::widgets::draw(
+                comp, pill, v, vm.hover_logical, alpha, content_top, content_bottom,
+            );
+        } else if let (true, Some(v)) = (active_id == "prayer", vm.prayer_view.as_ref()) {
+            crate::render::pages::prayer::draw(comp, pill, v, alpha, content_top, content_bottom);
         } else {
             // Preview shell for Milestone B & C pages (Shelf, Pomodoro, Todo, Water, Today, Widgets, Prayer)
             let card = D2D_RECT_F {

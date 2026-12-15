@@ -104,6 +104,8 @@ pub enum AppEvent {
     LyricsUpdated { track_key: String, lyrics: LyricsResult },
     /// Calendar events fetched from the configured iCal URL.
     CalendarUpdated(Vec<crate::services::ical::IcalEvent>),
+    /// Background data (agenda, weather, notification access) changed: re-render.
+    DataRefreshed,
     RequestExit,
 }
 

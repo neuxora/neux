@@ -1,3 +1,4 @@
+pub mod agenda;
 pub mod currency;
 pub mod dpapi;
 pub mod focus;
@@ -5,10 +6,12 @@ pub mod ical;
 pub mod lrclib;
 pub mod math;
 pub mod prayer_calc;
+pub mod prayer_runtime;
 pub mod store;
 pub mod todo;
 pub mod water;
 pub mod weather;
+pub mod widgets;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

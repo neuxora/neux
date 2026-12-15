@@ -69,7 +69,14 @@ mod win_app {
     use crate::platform::monitors::{
         enumerate_monitors, reposition_overlay_window, MonitorController,
     };
-    use crate::platform::notifications::NotificationService;
+    use crate::platform::notifications::{NotificationItem, NotificationService};
+    use crate::platform::system_hud::PopupEventPayload as PrayerPopup;
+    use crate::render::pages::{prayer as prayer_page, today as today_page, widgets as widgets_page};
+    use crate::services::agenda::{bucket_week, week_lines, AgendaStore};
+    use crate::services::prayer_runtime::{
+        PrayerRuntime, Reminder, ReminderKind, EARLY_MINUTES, PRAYER_NAMES,
+    };
+    use crate::services::widgets::{next_widget, WeatherStore};
     use crate::platform::system_hud::{
         query_battery_status, spawn_system_hud_watchers, BatteryStatus, HudEventPayload,
         PopupEventPayload,
@@ -165,6 +172,13 @@ mod win_app {
         pages: PagesRuntime,
         /// Text-input focus change to apply once the `APP` borrow is released.
         pending_focus: Option<FocusReq>,
+        // ---- C2: Today / Widgets Hub / Prayer runtime state ----
+        notif_svc: Arc<NotificationService>,
+        /// Raw (unredacted) Windows notifications; privacy is applied at render time.
+        notifications: Vec<NotificationItem>,
+        agenda: Arc<AgendaStore>,
+        weather: Arc<WeatherStore>,
+        prayer_rt: PrayerRuntime,
     }
 
     thread_local! {
@@ -457,6 +471,144 @@ mod win_app {
                 if let Some(it) = self.clip_items.get(i) {
                     let _ = self.clipboard.copy(&it.id);
                 }
+            } else {
+                return false;
+            }
+            self.render_frame();
+            true
+        }
+
+        // ---- C2: Today / Widgets Hub / Prayer ----
+
+        fn on_page(&self, id: &str) -> bool {
+            self.visible_pages()
+                .get(self.active_page_idx)
+                .is_some_and(|p| p == id)
+        }
+
+        /// Views for the active C2 page only (others are None).
+        fn c2_views(
+            &self,
+        ) -> (
+            Option<today_page::TodayView>,
+            Option<widgets_page::WidgetsView>,
+            Option<prayer_page::PrayerView>,
+        ) {
+            let now_local = Local::now();
+            let now = now_local.naive_local();
+            let today = now.date();
+            let today_view = self.on_page("today").then(|| {
+                today_page::build_view(
+                    &self.notifications,
+                    &self.settings.today,
+                    self.notif_svc.access(),
+                    self.agenda.items(&self.pages.todo),
+                    today,
+                )
+            });
+            let widgets_view = self.on_page("widgets").then(|| {
+                let week = week_lines(&bucket_week(self.agenda.items(&self.pages.todo), today), today, 5);
+                let weather = self.weather.get();
+                let ctx = widgets_page::WidgetCtx {
+                    now,
+                    now_utc: now_local.with_timezone(&chrono::Utc),
+                    settings: &self.settings.widgets,
+                    next_prayer: self.prayer_rt.next(now),
+                    sunrise: self.prayer_rt.day.sunrise.format("%H:%M").to_string(),
+                    week: &week,
+                    battery: &self.battery,
+                    weather: weather.as_ref(),
+                    water_ml: (
+                        self.pages.water.log.intake_ml,
+                        crate::services::water::goal_ml(&self.settings.water),
+                    ),
+                    focus: (self.pages.focus.stats.minutes(), self.pages.focus.stats.sessions),
+                };
+                widgets_page::build_view(&ctx)
+            });
+            let prayer_view = self.on_page("prayer").then(|| {
+                prayer_page::build_view(
+                    &self.settings.prayer,
+                    &self.prayer_rt.day,
+                    &self.prayer_rt.next(now),
+                    now,
+                )
+            });
+            (today_view, widgets_view, prayer_view)
+        }
+
+        /// 1 Hz: prayer reminders / midnight recompute + background data refresh.
+        fn tick_c2(&mut self) {
+            let now = Local::now().naive_local();
+            for r in self.prayer_rt.tick(&self.settings.prayer, now) {
+                self.fire_prayer_reminder(r);
+            }
+            self.agenda
+                .refresh_if_due(&self.tokio_rt, &self.bus, &self.settings.todo.calendar_ics_url);
+            let w = &self.settings.widgets;
+            if w.left == "weather" || w.right == "weather" {
+                self.weather.refresh_if_due(
+                    &self.tokio_rt,
+                    &self.bus,
+                    self.settings.prayer.lat,
+                    self.settings.prayer.lon,
+                );
+            }
+        }
+
+        /// Early / at-time reminder as a peek pill (popup), plus optional SMTC auto-pause.
+        fn fire_prayer_reminder(&mut self, r: Reminder) {
+            let s = &self.settings.prayer;
+            let name = PRAYER_NAMES[r.idx];
+            let hhmm = self.prayer_rt.day.times[r.idx].format("%H:%M").to_string();
+            let popup = match r.kind {
+                ReminderKind::Early => Some((format!("{name} in {EARLY_MINUTES} min"), "limited")),
+                ReminderKind::AtTime => {
+                    if s.pause_media && self.media.playing {
+                        self.media_ctrl.pause_detached();
+                    }
+                    if s.reminder {
+                        // TODO(sound): adhan audio (`prayer.sound`) needs an audio asset; not played yet.
+                        Some((format!("{name} time"), "connected"))
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some((title, state)) = popup {
+                self.bus.emit(AppEvent::Popup(PrayerPopup {
+                    kind: "prayer".to_string(),
+                    title,
+                    subtitle: hhmm,
+                    level: None,
+                    state: state.to_string(),
+                }));
+            }
+        }
+
+        /// Today "Clear" and Widgets slot cycling. No Win32 calls: safe under the APP borrow.
+        fn handle_c2_click(&mut self, lx: f32, ly: f32) -> bool {
+            let slot = self
+                .expanded_hits
+                .widgets
+                .slots
+                .iter()
+                .position(|r| r.contains(lx, ly))
+                .filter(|_| self.on_page("widgets"));
+            if self.expanded_hits.today.clear.contains(lx, ly) && self.on_page("today") {
+                let _ = self.notif_svc.clear(&self.bus);
+            } else if let Some(i) = slot {
+                let w = &self.settings.widgets;
+                let (key, cur, other) = if i == 0 {
+                    ("left", &w.left, &w.right)
+                } else {
+                    ("right", &w.right, &w.left)
+                };
+                let next = next_widget(cur, other);
+                let _ = self
+                    .settings_store
+                    .update_patch(serde_json::json!({ "widgets": { (key): next } }));
+                self.settings = self.settings_store.get();
             } else {
                 return false;
             }
@@ -794,8 +946,12 @@ mod win_app {
                 }
                 let shelf_tab = self.effective_shelf_tab();
                 let pages_vm = self.pages.view(self.overlay_state.is_input_focused());
+                let (today_view, widgets_view, prayer_view) = self.c2_views();
                 let vm = ExpandedViewModel {
                     pages: &pages_vm,
+                    today_view,
+                    widgets_view,
+                    prayer_view,
                     shelf_items: &self.shelf_items,
                     clip_items: &self.clip_items,
                     shelf_tab,
@@ -935,6 +1091,8 @@ mod win_app {
                         self.pages.focus.timer.apply_settings(&self.settings.pomodoro);
                         self.pages
                             .maybe_fetch_ical(&self.settings, &self.bus, &self.tokio_rt);
+                        self.prayer_rt
+                            .recompute(&self.settings.prayer, Local::now().naive_local());
                         self.service_registry
                             .sync_with_settings(&self.bus, &self.settings);
                         self.reposition_and_resize();
@@ -958,6 +1116,13 @@ mod win_app {
                     }
                     AppEvent::ClipboardUpdated(items) => {
                         self.clip_items = items;
+                        need_render = true;
+                    }
+                    AppEvent::NotificationsUpdated(items) => {
+                        self.notifications = items;
+                        need_render = true;
+                    }
+                    AppEvent::DataRefreshed => {
                         need_render = true;
                     }
                     AppEvent::RequestExit => unsafe {
@@ -1119,7 +1284,7 @@ mod win_app {
                 return;
             }
 
-            if self.handle_shelf_click(lx, ly) {
+            if self.handle_shelf_click(lx, ly) || self.handle_c2_click(lx, ly) {
                 return;
             }
 
@@ -1179,7 +1344,7 @@ mod win_app {
             ));
             let notif_svc = Arc::new(NotificationService::new());
             service_registry.register(clipboard_svc.clone());
-            service_registry.register(notif_svc);
+            service_registry.register(notif_svc.clone());
             let shelf_store = Arc::new(ShelfStore::open_default(
                 Arc::clone(&art_cache),
                 settings.shelf.clear_on_startup,
@@ -1303,6 +1468,11 @@ mod win_app {
                 shelf_press: None,
                 pages: PagesRuntime::new(&settings),
                 pending_focus: None,
+                notif_svc: Arc::clone(&notif_svc),
+                notifications: Vec::new(),
+                agenda: Arc::new(AgendaStore::new()),
+                weather: Arc::new(WeatherStore::new()),
+                prayer_rt: PrayerRuntime::new(&settings.prayer, Local::now().naive_local()),
             };
             app_state
                 .pages
@@ -1415,6 +1585,7 @@ mod win_app {
                         TIMER_CLOCK => {
                             app.refresh_clock();
                             app.tick_pages();
+                            app.tick_c2();
                             app.win_transparency = windows_transparency_enabled();
                             if app.settings.display.monitor_mode == "follow_cursor" {
                                 app.reposition_and_resize();

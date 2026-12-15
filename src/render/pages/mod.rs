@@ -5,9 +5,12 @@
 pub mod common;
 pub mod peek;
 pub mod pomodoro;
+pub mod prayer;
 pub mod runtime;
+pub mod today;
 pub mod todo;
 pub mod water;
+pub mod widgets;
 
 use std::time::Instant;
 
