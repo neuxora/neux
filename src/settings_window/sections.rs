@@ -310,6 +310,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
             toggle("Smart Flow Mode", "/pomodoro/flowMode"),
             toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
+            toggle("Focus summary", "/pomodoro/focusSummary"),
         ],
         Section::Todo => vec![
             toggle("Remind at start", "/todo/remindStart"),

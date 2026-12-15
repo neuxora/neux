@@ -6,6 +6,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::store::{app_data_dir, write_json_atomic, PomodoroSettings};
 
+/// G5: counts popups/notifications muted during a Focus phase (importers: main.rs; schema: none, in-memory).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct FocusSummary {
+    pub muted_popups: u32,
+    pub notifications: u32,
+}
+
+impl FocusSummary {
+    pub fn start(&mut self) {
+        *self = Self::default();
+    }
+    pub fn record_popup(&mut self) {
+        self.muted_popups += 1;
+    }
+    pub fn record_notifications(&mut self, n: u32) {
+        self.notifications += n;
+    }
+    /// Take the totals; `Some(peek title)` when anything was muted.
+    pub fn finish(&mut self) -> Option<String> {
+        let n = self.muted_popups + self.notifications;
+        *self = Self::default();
+        (n > 0).then(|| format!("Focus done · {n} notification{}", if n == 1 { "" } else { "s" }))
+    }
+}
+
 /// Focus sessions per round before a long break.
 pub const SESSIONS_PER_ROUND: u8 = 4;
 
@@ -295,6 +320,21 @@ mod tests {
         assert_eq!(a.focus_ms, 0); // break time is not focus time
         t.reset(&s);
         assert_eq!((t.remaining_ms, t.running), (5 * 60_000, false));
+    }
+
+    #[test]
+    fn focus_summary_counts_and_resets() {
+        let mut f = FocusSummary::default();
+        assert_eq!(f.finish(), None);
+        f.record_popup();
+        f.record_notifications(2);
+        assert_eq!(f.finish().as_deref(), Some("Focus done · 3 notifications"));
+        assert_eq!(f, FocusSummary::default());
+        f.record_popup();
+        assert_eq!(f.finish().as_deref(), Some("Focus done · 1 notification"));
+        f.record_popup();
+        f.start();
+        assert_eq!(f.finish(), None);
     }
 
     #[test]
