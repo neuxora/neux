@@ -71,6 +71,8 @@ pub struct GeneralSettings {
     pub sound: bool,
     pub hide_fullscreen: bool,
     pub fullscreen_allowlist: Vec<String>,
+    /// Compact-island gestures: swipe = track skip, middle click, hold = Ask, horizontal wheel.
+    pub gestures: bool,
 }
 
 impl Default for GeneralSettings {
@@ -87,6 +89,7 @@ impl Default for GeneralSettings {
             sound: true,
             hide_fullscreen: true,
             fullscreen_allowlist: Vec::new(),
+            gestures: true,
         }
     }
 }
