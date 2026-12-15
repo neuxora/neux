@@ -2191,6 +2191,9 @@ impl Win {
                 Ctl::Button(label, _) => {
                     p.button(rect, label, matches!(hover, Some(Hit::Button(h)) if h == i), false, false);
                 }
+                Ctl::KeyValue(val) => {
+                    p.text(val, rect, &p.f.small_right, GROUP_HEADER_COL);
+                }
                 _ => {}
             }
         }

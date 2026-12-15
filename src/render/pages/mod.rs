@@ -8,6 +8,7 @@ pub mod peek;
 pub mod pomodoro;
 pub mod prayer;
 pub mod runtime;
+pub mod shortcuts;
 pub mod today;
 pub mod todo;
 pub mod water;

@@ -6,8 +6,28 @@ use std::sync::RwLock;
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
-pub const DEFAULT_PAGE_ORDER: [&str; 9] = [
-    "music", "shelf", "notes", "pomodoro", "todo", "water", "today", "widgets", "prayer",
+pub const DEFAULT_PAGE_ORDER: [&str; 10] = [
+    "music",
+    "shortcuts",
+    "shelf",
+    "notes",
+    "pomodoro",
+    "todo",
+    "water",
+    "today",
+    "widgets",
+    "prayer",
+];
+
+pub const DEFAULT_SHORTCUT_TILES: [&str; 8] = [
+    "ask",
+    "ocr",
+    "color_picker",
+    "mirror",
+    "caffeine",
+    "timer_5m",
+    "mute",
+    "settings",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -18,6 +38,7 @@ pub struct SettingsState {
     pub display: DisplaySettings,
     pub appearance: AppearanceSettings,
     pub pages: PagesSettings,
+    pub shortcuts: ShortcutsSettings,
     pub hud: HudSettings,
     pub music: MusicSettings,
     pub shelf: ShelfSettings,
@@ -39,6 +60,7 @@ impl Default for SettingsState {
             display: DisplaySettings::default(),
             appearance: AppearanceSettings::default(),
             pages: PagesSettings::default(),
+            shortcuts: ShortcutsSettings::default(),
             hud: HudSettings::default(),
             music: MusicSettings::default(),
             shelf: ShelfSettings::default(),
@@ -194,6 +216,23 @@ impl Default for PagesSettings {
         Self {
             order: DEFAULT_PAGE_ORDER.iter().map(|s| (*s).to_string()).collect(),
             hidden: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutsSettings {
+    pub tiles: Vec<String>,
+}
+
+impl Default for ShortcutsSettings {
+    fn default() -> Self {
+        Self {
+            tiles: DEFAULT_SHORTCUT_TILES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
         }
     }
 }
@@ -621,12 +660,24 @@ fn sanitize_settings(state: &mut SettingsState) {
     state.appearance.glass_tint = state.appearance.glass_tint.min(100);
     state.appearance.corner_radius_scale = state.appearance.corner_radius_scale.clamp(0.5, 2.0);
     state.shelf.clipboard_max = state.shelf.clipboard_max.clamp(5, 50);
-    // Ensure all 8 default pages are present in order without duplicates.
+    // Ensure all 10 default pages are present in order without duplicates.
     let mut seen = Vec::with_capacity(DEFAULT_PAGE_ORDER.len());
     for page in &state.pages.order {
         if DEFAULT_PAGE_ORDER.contains(&page.as_str()) && !seen.contains(page) {
             seen.push(page.clone());
         }
+    }
+    // Auto-migration for existing settings.json: if "shortcuts" is absent from both
+    // pages.order and pages.hidden, insert it right after "music" (or at index 0).
+    let has_shortcuts_order = seen.iter().any(|p| p == "shortcuts");
+    let has_shortcuts_hidden = state.pages.hidden.iter().any(|p| p == "shortcuts");
+    if !has_shortcuts_order && !has_shortcuts_hidden {
+        let insert_at = seen
+            .iter()
+            .position(|p| p == "music")
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        seen.insert(insert_at, "shortcuts".to_string());
     }
     for page in DEFAULT_PAGE_ORDER {
         if !seen.iter().any(|p| p == page) {
@@ -634,6 +685,27 @@ fn sanitize_settings(state: &mut SettingsState) {
         }
     }
     state.pages.order = seen;
+
+    // Ensure shortcuts.tiles always has 8 entries (pad from defaults if shorter).
+    if state.shortcuts.tiles.len() < DEFAULT_SHORTCUT_TILES.len() {
+        for &def in &DEFAULT_SHORTCUT_TILES {
+            if state.shortcuts.tiles.len() >= DEFAULT_SHORTCUT_TILES.len() {
+                break;
+            }
+            if !state.shortcuts.tiles.iter().any(|t| t == def) {
+                state.shortcuts.tiles.push(def.to_string());
+            }
+        }
+        while state.shortcuts.tiles.len() < DEFAULT_SHORTCUT_TILES.len() {
+            let idx = state.shortcuts.tiles.len();
+            state
+                .shortcuts
+                .tiles
+                .push(DEFAULT_SHORTCUT_TILES[idx].to_string());
+        }
+    } else if state.shortcuts.tiles.len() > DEFAULT_SHORTCUT_TILES.len() {
+        state.shortcuts.tiles.truncate(DEFAULT_SHORTCUT_TILES.len());
+    }
 }
 
 /// Thread-safe settings store backed by `%APPDATA%\Neux\settings.json`.
@@ -714,13 +786,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn default_settings_has_schema_v1_and_nine_pages() {
+    fn default_settings_has_schema_v1_and_ten_pages() {
         let s = SettingsState::default();
         assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(s.pages.order.len(), 9);
+        assert_eq!(s.pages.order.len(), 10);
         assert_eq!(s.pages.order[0], "music");
-        assert_eq!(s.pages.order[2], "notes");
-        assert_eq!(s.pages.order[8], "prayer");
+        assert_eq!(s.pages.order[1], "shortcuts");
+        assert_eq!(s.pages.order[3], "notes");
+        assert_eq!(s.pages.order[9], "prayer");
+        assert_eq!(
+            s.shortcuts.tiles,
+            vec![
+                "ask",
+                "ocr",
+                "color_picker",
+                "mirror",
+                "caffeine",
+                "timer_5m",
+                "mute",
+                "settings",
+            ]
+        );
         assert_eq!(s.general.size, "auto");
         assert!(s.general.minimal);
         assert!(!s.general.compact_sys_pulse);
@@ -754,9 +840,41 @@ mod tests {
         assert_eq!(migrated.general.size, "115");
         assert!(migrated.general.hide_fullscreen); // default preserved
         assert_eq!(migrated.appearance.glass_tint, 100); // clamped
-        assert_eq!(migrated.pages.order.len(), 9);
+        assert_eq!(migrated.pages.order.len(), 10);
         assert_eq!(migrated.pages.order[0], "prayer");
         assert_eq!(migrated.pages.order[1], "music");
+        assert_eq!(migrated.pages.order[2], "shortcuts");
+    }
+
+    #[test]
+    fn legacy_settings_auto_inserts_shortcuts_and_pads_tiles() {
+        // Legacy 9-page order without "shortcuts" -> inserted right after "music".
+        let legacy = json!({
+            "schemaVersion": 1,
+            "pages": {
+                "order": ["music", "shelf", "notes", "pomodoro", "todo", "water", "today", "widgets", "prayer"],
+                "hidden": []
+            },
+            "shortcuts": {
+                "tiles": ["ask", "mute"]
+            }
+        });
+        let m = migrate_settings(legacy);
+        assert_eq!(m.pages.order.len(), 10);
+        assert_eq!(m.pages.order[0], "music");
+        assert_eq!(m.pages.order[1], "shortcuts");
+        assert_eq!(m.pages.order[2], "shelf");
+        assert_eq!(m.shortcuts.tiles.len(), 8);
+        assert_eq!(m.shortcuts.tiles[0], "ask");
+        assert_eq!(m.shortcuts.tiles[1], "mute");
+
+        // Legacy order without "music" -> "shortcuts" inserted at index 0.
+        let no_music = json!({
+            "pages": { "order": ["shelf", "notes"], "hidden": [] }
+        });
+        let m2 = migrate_settings(no_music);
+        assert_eq!(m2.pages.order[0], "shortcuts");
+        assert_eq!(m2.pages.order[1], "shelf");
     }
 
     #[test]

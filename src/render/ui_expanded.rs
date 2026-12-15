@@ -67,6 +67,8 @@ pub struct ExpandedHitTargets {
     // C2 (pages 6-8)
     pub today: crate::render::pages::today::TodayHits,
     pub widgets: crate::render::pages::widgets::WidgetsHits,
+    /// Control Center Shortcuts page tiles.
+    pub shortcuts: crate::render::pages::shortcuts::ShortcutHits,
     // ---- D3 ----
     /// The page drew something that moves on its own (marquee, equalizer): keep the frame loop on.
     pub keep_animating: bool,
@@ -151,6 +153,8 @@ pub struct ExpandedViewModel<'a> {
     pub mirror_overlay: Option<MirrorOverlayView<'a>>,
     /// Active AirDrop-style QR File Share overlay when sharing a file.
     pub qr_overlay: Option<&'a crate::services::qr_share::ShareSession>,
+    /// Live active flags for stateful Shortcuts Control Center tiles.
+    pub shortcut_states: crate::render::pages::shortcuts::ShortcutStates,
 }
 
 /// View data for the Quick Mirror live webcam overlay inside the expanded Island.
@@ -207,10 +211,11 @@ pub fn fmt_time(ms: u64) -> String {
     }
 }
 
-/// Human-friendly label for each of the 9 reorderable pages.
+/// Human-friendly label for each of the 10 reorderable pages.
 pub fn page_display_name(page_id: &str) -> &'static str {
     match page_id {
         "music" => "Music & Lyrics",
+        "shortcuts" => "Shortcuts",
         "shelf" => "File Shelf & Clipboard",
         "notes" => "Quick Notes",
         "pomodoro" => "Focus Timer",
@@ -223,11 +228,12 @@ pub fn page_display_name(page_id: &str) -> &'static str {
     }
 }
 
-/// Fluent icon for each of the 9 reorderable pages (active capsule & hover-hold icon dock).
+/// Fluent icon for each of the 10 reorderable pages (active capsule & hover-hold icon dock).
 pub fn page_icon(page_id: &str) -> crate::render::icons::Icon {
     use crate::render::icons::Icon;
     match page_id {
         "music" => Icon::MusicNote,
+        "shortcuts" => Icon::Sparkle,
         "shelf" => Icon::Folder,
         "notes" => Icon::Notes,
         "pomodoro" => Icon::Timer,
@@ -249,6 +255,7 @@ pub const CONTENT_BOTTOM_INSET: f32 = 24.0;
 pub fn page_header_title(page_id: &str) -> &'static str {
     match page_id {
         "music" => "Music",
+        "shortcuts" => "Shortcuts",
         "shelf" => "Shelf",
         "notes" => "Notes",
         "pomodoro" => "Focus",
@@ -706,6 +713,17 @@ fn draw_page_body(
     unsafe {
         if active_id == "music" {
             draw_music_page(comp, pill, vm, album_art, content_top, content_bottom, hits);
+        } else if active_id == "shortcuts" {
+            hits.shortcuts = pages::shortcuts::draw(
+                comp,
+                pill,
+                &vm.settings.shortcuts.tiles,
+                vm.shortcut_states,
+                &pages::common::Ui::from_vm(vm),
+                alpha,
+                content_top,
+                content_bottom,
+            );
         } else if active_id == "shelf" {
             draw_shelf_page(comp, pill, vm, alpha, content_top, content_bottom, hits);
         } else if let (true, Some(v)) = (active_id == "notes", vm.notes_view.as_ref()) {
@@ -1713,12 +1731,13 @@ mod tests {
     }
 
     #[test]
-    fn page_icon_maps_all_nine_pages_distinctly() {
+    fn page_icon_maps_all_ten_pages_distinctly() {
         use crate::render::icons::Icon;
         use crate::render::tokens::PAGE_IDS;
 
         let expected = [
             ("music", Icon::MusicNote),
+            ("shortcuts", Icon::Sparkle),
             ("shelf", Icon::Folder),
             ("notes", Icon::Notes),
             ("pomodoro", Icon::Timer),

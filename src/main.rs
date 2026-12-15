@@ -2435,6 +2435,12 @@ mod win_app {
                     audio_devices: &self.audio_devices,
                     mirror_overlay,
                     qr_overlay: self.qr_share.as_ref(),
+                    shortcut_states: crate::render::pages::shortcuts::ShortcutStates {
+                        caffeine_active: self.caffeine.is_active(),
+                        muted: self.music_muted,
+                        focus_running: self.pages.focus.timer.running,
+                        mirror_active: self.webcam_mirror.is_some(),
+                    },
                 };
                 // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
                 // blur 8->0, y -6->0 (`expanded_opacity` already lags the shell spring).
@@ -2911,6 +2917,98 @@ mod win_app {
             self.render_frame();
         }
 
+        fn handle_shortcut_action(&mut self, action_id: &str) {
+            use crate::platform::events::PreviewKind;
+            use crate::render::pages::PageAction;
+
+            match action_id {
+                "ask" => self.open_ask(None),
+                "ocr" => self.start_ocr(),
+                "color_picker" => self.handle_preview_event(PreviewKind::ColorPicker),
+                "mirror" => self.handle_preview_event(PreviewKind::QuickMirror),
+                "caffeine" => self.handle_preview_event(PreviewKind::CaffeineToggle),
+                "timer_5m" => {
+                    self.activities.start_timer(
+                        Some("5m Timer".to_string()),
+                        std::time::Duration::from_secs(300),
+                        Instant::now(),
+                    );
+                    self.set_expanded(false);
+                    self.sync_target_springs();
+                }
+                "mute" => {
+                    self.toggle_system_mute();
+                }
+                "settings" => unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        self.hwnd,
+                        crate::settings_window::WM_APP_OPEN_SETTINGS,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                },
+                "focus_toggle" => {
+                    self.handle_page_action(PageAction::FocusToggle);
+                    return;
+                }
+                "water_drink" => {
+                    self.handle_page_action(PageAction::WaterDrink);
+                    return;
+                }
+                "new_note" => {
+                    if let Some(i) = self.visible_pages().iter().position(|p| p == "notes") {
+                        self.go_to_page(i, page_dir(self.active_page_idx, i));
+                    }
+                    self.notes_focused = true;
+                    self.begin_input();
+                }
+                "qr_latest" => {
+                    if let Some(it) = self
+                        .shelf_items
+                        .iter()
+                        .find(|it| it.kind == "file" && !it.path.is_empty())
+                        .cloned()
+                    {
+                        self.stop_mirror();
+                        self.stop_qr_share();
+                        match self.tokio_rt.block_on(
+                            crate::services::qr_share::LocalShareServer::start_file_share(&it.path),
+                        ) {
+                            Ok(session) => {
+                                self.qr_share = Some(session);
+                                self.sync_target_springs();
+                            }
+                            Err(err) => {
+                                self.show_transient_popup(
+                                    PopupEventPayload {
+                                        kind: "wifi".to_string(),
+                                        title: "QR Share failed".to_string(),
+                                        subtitle: err,
+                                        level: None,
+                                        state: "disconnected".to_string(),
+                                    },
+                                    2800,
+                                );
+                            }
+                        }
+                    } else {
+                        self.show_transient_popup(
+                            PopupEventPayload {
+                                kind: "wifi".to_string(),
+                                title: "No file in Shelf".to_string(),
+                                subtitle: "Drop a file onto Shelf first".to_string(),
+                                level: None,
+                                state: "disconnected".to_string(),
+                            },
+                            2400,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            self.render_frame();
+        }
+
         fn toggle_system_mute(&mut self) {
             self.music_muted = !self.music_muted;
             unsafe {
@@ -3053,6 +3151,18 @@ mod win_app {
             }
             if let Some(a) = page_hit {
                 self.handle_page_action(a);
+                return;
+            }
+
+            if let Some(action_id) = self
+                .expanded_hits
+                .shortcuts
+                .tiles
+                .iter()
+                .find(|(_, r)| r.contains(lx, ly))
+                .map(|(id, _)| id.clone())
+            {
+                self.handle_shortcut_action(&action_id);
                 return;
             }
 

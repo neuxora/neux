@@ -152,6 +152,7 @@ pub const AMBIENT_GLOW_ALPHA: f32 = 0.32;
 pub fn page_height(page_id: &str) -> f32 {
     match page_id {
         "music" => 172.0,
+        "shortcuts" => 172.0,
         "shelf" => 176.0,
         "notes" => 176.0,
         "pomodoro" => 168.0,
@@ -179,9 +180,19 @@ pub const MUSIC_LYRIC_EXTRA: f32 = 40.0;
 /// Ask Xarr panel height (it covers the shell regardless of the page below).
 pub const ASK_PANEL_H: f32 = 236.0;
 
-/// The 9 reorderable page ids.
-pub const PAGE_IDS: [&str; 9] =
-    ["music", "shelf", "notes", "pomodoro", "todo", "water", "today", "widgets", "prayer"];
+/// The 10 reorderable page ids.
+pub const PAGE_IDS: [&str; 10] = [
+    "music",
+    "shortcuts",
+    "shelf",
+    "notes",
+    "pomodoro",
+    "todo",
+    "water",
+    "today",
+    "widgets",
+    "prayer",
+];
 
 /// Reminder peek (task / water): title line + action buttons.
 pub const PILL_REMINDER: PillGeometry = PILL_PEEK;
@@ -986,8 +997,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn page_height_covers_all_nine_pages_and_fits_active_region() {
-        assert_eq!(PAGE_IDS.len(), 9);
+    fn page_height_covers_all_ten_pages_and_fits_active_region() {
+        assert_eq!(PAGE_IDS.len(), 10);
         for id in PAGE_IDS {
             let h = page_height(id);
             assert!(
@@ -997,6 +1008,7 @@ mod tests {
             assert!(h + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
         }
         assert_eq!(page_height("music"), 172.0);
+        assert_eq!(page_height("shortcuts"), 172.0);
         assert_eq!(page_height("shelf"), 176.0);
         assert_eq!(page_height("notes"), 176.0);
         assert_eq!(page_height("pomodoro"), 168.0);

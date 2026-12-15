@@ -15,6 +15,7 @@ use crate::render::tokens::Rgba;
 pub enum Section {
     General,
     Pages,
+    Shortcuts,
     Appearance,
     Display,
     Hud,
@@ -30,9 +31,10 @@ pub enum Section {
     About,
 }
 
-pub const SECTIONS: [Section; 15] = [
+pub const SECTIONS: [Section; 16] = [
     Section::General,
     Section::Pages,
+    Section::Shortcuts,
     Section::Appearance,
     Section::Display,
     Section::Hud,
@@ -53,6 +55,7 @@ impl Section {
         match self {
             Section::General => "General",
             Section::Pages => "Pages",
+            Section::Shortcuts => "Shortcuts",
             Section::Appearance => "Appearance",
             Section::Display => "Display",
             Section::Hud => "HUD & Popups",
@@ -74,6 +77,7 @@ impl Section {
         match self {
             Section::General => Icon::Settings,
             Section::Pages => Icon::Copy,
+            Section::Shortcuts => Icon::Sparkle,
             Section::Appearance => Icon::Sparkle,
             Section::Display => Icon::Scan,
             Section::Hud => Icon::Volume,
@@ -95,6 +99,7 @@ impl Section {
         match self {
             Section::General => Rgba::hex(0x8E8E93, 1.0),
             Section::Pages => Rgba::hex(0x30D158, 1.0),
+            Section::Shortcuts => Rgba::hex(0x30B0C7, 1.0),
             Section::Appearance => Rgba::hex(0xBF5AF2, 1.0),
             Section::Display => Rgba::hex(0x0A84FF, 1.0),
             Section::Hud => Rgba::hex(0x63E6E2, 1.0),
@@ -197,6 +202,8 @@ pub enum Ctl {
     ApiKey,
     /// Plain caption line (the row label is the text).
     Info,
+    /// Read-only two-column key/value row inside a grouped card (label left, value right).
+    KeyValue(&'static str),
     Version,
     Button(&'static str, Action),
     /// Tiny live preview of the island shape (Notch / Pill) with the glass tint.
@@ -347,6 +354,20 @@ const LANG_TO_OPTS: Opts = &[
     ("Chinese", "zh"),
 ];
 const CHANNEL_OPTS: Opts = &[("Stable", "stable"), ("Beta", "beta")];
+const SHORTCUT_OPTS: Opts = &[
+    ("Ask Neux", "ask"),
+    ("Smart OCR", "ocr"),
+    ("Color Picker", "color_picker"),
+    ("Quick Mirror", "mirror"),
+    ("Caffeine", "caffeine"),
+    ("5m Timer", "timer_5m"),
+    ("Mute Audio", "mute"),
+    ("Settings", "settings"),
+    ("Focus", "focus_toggle"),
+    ("+Water", "water_drink"),
+    ("Quick Note", "new_note"),
+    ("QR Share", "qr_latest"),
+];
 
 pub fn rows(section: Section) -> Vec<Row> {
     match section {
@@ -373,6 +394,22 @@ pub fn rows(section: Section) -> Vec<Row> {
         Section::Pages => vec![
             row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
             group_row("VISIBLE PAGES", "Pages", Ctl::Pages),
+        ],
+        Section::Shortcuts => vec![
+            group_row("CONTROL CENTER TILES", "Slot 1", Ctl::Drop("/shortcuts/tiles/0", SHORTCUT_OPTS)),
+            row("Slot 2", Ctl::Drop("/shortcuts/tiles/1", SHORTCUT_OPTS)),
+            row("Slot 3", Ctl::Drop("/shortcuts/tiles/2", SHORTCUT_OPTS)),
+            row("Slot 4", Ctl::Drop("/shortcuts/tiles/3", SHORTCUT_OPTS)),
+            row("Slot 5", Ctl::Drop("/shortcuts/tiles/4", SHORTCUT_OPTS)),
+            row("Slot 6", Ctl::Drop("/shortcuts/tiles/5", SHORTCUT_OPTS)),
+            row("Slot 7", Ctl::Drop("/shortcuts/tiles/6", SHORTCUT_OPTS)),
+            row("Slot 8", Ctl::Drop("/shortcuts/tiles/7", SHORTCUT_OPTS)),
+            group_row("KEYBOARD & GESTURES", "Ask Neux", Ctl::KeyValue("Ctrl + Alt + Space")),
+            row("Smart OCR", Ctl::KeyValue("Ctrl + Alt + T")),
+            row("Play / Pause", Ctl::KeyValue("Middle Click")),
+            row("Prev / Next Track", Ctl::KeyValue("Swipe Left / Right")),
+            row("Ask Neux (Hold)", Ctl::KeyValue("Hold 550 ms")),
+            row("Switch Pages", Ctl::KeyValue("Scroll Wheel")),
         ],
         Section::Appearance => vec![
             group_row("SHAPE & LIQUID GLASS", "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
@@ -577,6 +614,7 @@ pub fn pages_patch(order: &[String], hidden: &[String]) -> Value {
 pub fn page_label(id: &str) -> &'static str {
     match id {
         "music" => "Music",
+        "shortcuts" => "Shortcuts",
         "shelf" => "Shelf & Clipboard",
         "notes" => "Quick Notes",
         "pomodoro" => "Pomodoro",
@@ -593,7 +631,7 @@ pub fn page_label(id: &str) -> &'static str {
 // Layout & hit-testing (content space: x in window logical px, y from the top of the content)
 // ---------------------------------------------------------------------------------------------
 
-pub const PAGE_COUNT: usize = 9;
+pub const PAGE_COUNT: usize = 10;
 /// Horizontal inner padding inside an iOS Inset Grouped List card.
 pub const CARD_PAD_X: f32 = 16.0;
 /// Corner radius of iOS Inset Grouped List cards.
@@ -634,7 +672,7 @@ pub fn search_rows(query: &str) -> (Vec<Row>, Vec<Section>) {
         let sec_matches = sec_title.to_ascii_lowercase().contains(&q);
         let mut first_in_sec = true;
         for r in rows(s) {
-            if matches!(r.ctl, Ctl::Info | Ctl::ShapePreview | Ctl::Version) {
+            if matches!(r.ctl, Ctl::Info | Ctl::KeyValue(_) | Ctl::ShapePreview | Ctl::Version) {
                 continue;
             }
             let label_matches = r.label.to_ascii_lowercase().contains(&q);
@@ -805,6 +843,7 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
         Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, inner_right() - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
         Ctl::ApiKey => key_rects(lay).0,
         Ctl::Info | Ctl::ShapePreview => Rect::new(inner_left(), lay.y, inner_right() - inner_left(), lay.h),
+        Ctl::KeyValue(_) => Rect::new(r - 180.0, lay.y, 180.0, lay.h),
         Ctl::Version => Rect::new(l, lay.y, r - l, lay.h),
     }
 }
