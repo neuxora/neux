@@ -1794,7 +1794,7 @@ pub fn draw_animated(
     draw_icon_on_ctx_animated(
         &comp.d2d_ctx,
         &comp.d2d_factory,
-        None,
+        Some(comp.solid_brush_ref()),
         Some(&comp.round_stroke),
         icon,
         center,

@@ -1726,20 +1726,19 @@ fn draw_qr_share_overlay(
     let oy = qy + quiet;
     unsafe {
         let black = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-        if let Ok(brush) = comp.d2d_ctx.CreateSolidColorBrush(&black, None) {
-            for row in 0..n {
-                for col in 0..n {
-                    if session.qr.get(row, col) {
-                        let x0 = ox + col as f32 * cell;
-                        let y0 = oy + row as f32 * cell;
-                        let rc = D2D_RECT_F {
-                            left: x0,
-                            top: y0,
-                            right: x0 + cell + 0.15,
-                            bottom: y0 + cell + 0.15,
-                        };
-                        comp.d2d_ctx.FillRectangle(&rc, &brush);
-                    }
+        let brush = comp.solid_brush(black);
+        for row in 0..n {
+            for col in 0..n {
+                if session.qr.get(row, col) {
+                    let x0 = ox + col as f32 * cell;
+                    let y0 = oy + row as f32 * cell;
+                    let rc = D2D_RECT_F {
+                        left: x0,
+                        top: y0,
+                        right: x0 + cell + 0.15,
+                        bottom: y0 + cell + 0.15,
+                    };
+                    comp.d2d_ctx.FillRectangle(&rc, brush);
                 }
             }
         }
