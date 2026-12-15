@@ -170,9 +170,13 @@ pub fn battery_popup(prev: &BatteryStatus, bat: &BatteryStatus) -> Option<PopupE
     if !bat.has_battery {
         return None;
     }
-    let p = bat.percent;
-    if bat.plugged_in && !prev.plugged_in {
-        Some(popup("battery", "Charger connected", format!("{p}% · Charging"), Some(p), "charging"))
+    let p = bat.percent.min(100);
+    if (bat.plugged_in && !prev.plugged_in) || (bat.charging && !prev.charging && bat.plugged_in) {
+        if p == 100 {
+            Some(popup("battery", "Fully charged", "100% · Charged".to_string(), Some(100), "full"))
+        } else {
+            Some(popup("battery", "Charger connected", format!("{p}% · Charging"), Some(p), "charging"))
+        }
     } else if !bat.plugged_in && prev.plugged_in {
         Some(popup("battery", "Charger unplugged", format!("{p}% remaining"), Some(p), "discharging"))
     } else if !bat.plugged_in && p <= 10 && prev.percent > 10 {
@@ -183,6 +187,21 @@ pub fn battery_popup(prev: &BatteryStatus, bat: &BatteryStatus) -> Option<PopupE
         Some(popup("battery", "Fully charged", "You can unplug".to_string(), Some(100), "full"))
     } else {
         None
+    }
+}
+
+/// True for the taller iOS MagSafe-style Charging Card popup variant (battery charging / full).
+pub fn is_charging_card(p: &PopupEventPayload) -> bool {
+    p.kind == "battery" && (p.state == "charging" || p.state == "full")
+}
+
+/// Preview payload for the iOS MagSafe-style Charging Card (e.g. triggered from Settings).
+pub fn preview_charging_card(level: u8) -> PopupEventPayload {
+    let p = level.min(100);
+    if p == 100 {
+        popup("battery", "Fully charged", "100% · Charged".to_string(), Some(100), "full")
+    } else {
+        popup("battery", "Charging", format!("{p}% · Charging"), Some(p), "charging")
     }
 }
 
@@ -712,5 +731,37 @@ mod tests {
         let id = r"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_LOCALMFG&006F\7&2A3F4B5&0&aabbccddeeff_C00000000";
         assert_eq!(bt_device_node_id(id).as_deref(), Some(r"BTHENUM\DEV_AABBCCDDEEFF"));
         assert!(bt_device_node_id(r"BTHENUM\garbage").is_none());
+    }
+
+    #[test]
+    fn charging_card_detection_and_preview() {
+        // Plugging in while < 100% produces a charging card.
+        let charging = battery_popup(&bat(64, false), &bat(64, true)).unwrap();
+        assert!(is_charging_card(&charging));
+        assert_eq!(charging.level, Some(64));
+
+        // Reaching 100% or plugging in at 100% produces a full charging card.
+        let full = battery_popup(&bat(99, true), &bat(100, true)).unwrap();
+        assert!(is_charging_card(&full));
+        let plugged_full = battery_popup(&bat(100, false), &bat(100, true)).unwrap();
+        assert!(is_charging_card(&plugged_full));
+        assert_eq!(plugged_full.state, "full");
+
+        // Unplugging, low, critical, and non-battery popups are NOT charging cards.
+        assert!(!is_charging_card(&battery_popup(&bat(64, true), &bat(63, false)).unwrap()));
+        assert!(!is_charging_card(&battery_popup(&bat(21, false), &bat(20, false)).unwrap()));
+        assert!(!is_charging_card(&battery_popup(&bat(11, false), &bat(10, false)).unwrap()));
+        assert!(!is_charging_card(&wifi_popup("internet", "HomeNet")));
+        assert!(!is_charging_card(&bluetooth_popup(0, 1, Some("AirPods"), Some(80)).unwrap()));
+
+        // Settings preview helper clamps to 100 and always produces a charging card.
+        let prev78 = preview_charging_card(78);
+        assert!(is_charging_card(&prev78));
+        assert_eq!((prev78.kind.as_str(), prev78.level, prev78.state.as_str()), ("battery", Some(78), "charging"));
+        assert_eq!(prev78.subtitle, "78% · Charging");
+
+        let prev100 = preview_charging_card(140);
+        assert!(is_charging_card(&prev100));
+        assert_eq!((prev100.kind.as_str(), prev100.level, prev100.state.as_str()), ("battery", Some(100), "full"));
     }
 }
