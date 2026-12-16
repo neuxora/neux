@@ -4,27 +4,54 @@
 
 # Neux
 
-**Pure Native Rust Liquid Glass Dynamic Island for Windows — by neuxie**
+**Pure Native Rust Liquid Glass Dynamic Island & macOS-Style Dock Suite for Windows — by neuxie**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Latest Release](https://img.shields.io/badge/Release-v1.0.5-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
-[![Portable Size](https://img.shields.io/badge/Portable-4.75%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
-[![Installer Size](https://img.shields.io/badge/Installer-3.83%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.5.exe)
+[![Stable Release](https://img.shields.io/badge/Stable-v1.0.6-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Beta Release](https://img.shields.io/badge/Beta-v1.1.0--beta.1-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/tag/v1.1.0-beta.1)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-284%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-293%20Stable%20%7C%20427%20Beta-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.0.5 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.5.exe)**
+**[Download Stable Installer (v1.0.6 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.6.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
-**[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
+**[Download Stable Portable `neux.exe`](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
+<br />
+**[Try Beta v1.1.0-beta.1 (with macOS Sequoia Liquid Glass Dock)](https://github.com/neuxora/neux/releases/tag/v1.1.0-beta.1)**
 
 <br />
 
 ![Neux Hero Banner](docs/screenshots/hero-banner.png)
 
 </div>
+
+---
+
+## Stable vs. Beta Channels
+
+Neux ships a built-in dual-channel auto-updater (**Settings → About → Update channel**):
+
+- **Stable (`main` — `v1.0.6`):** Ultra-lightweight pure Dynamic Island (~4.7 MB) with rock-solid Notch sizing, viewport-clamped Settings dropdowns, invisible-scrollbar smooth scrolling, and 0% idle CPU.
+- **Beta (`feat/neux-dock` — `v1.1.0-beta.1`):** Adds the full **Neux Liquid Glass Dock** (`wgpu 24` DX12 + custom WGSL shaders + native Windows 11 `Shell_TrayWnd` System Tray proxy) on the road to `v1.1.0`. Switch to **Beta** in Settings → About and click **Check now** to upgrade in one click.
+
+---
+
+## Neux Liquid Glass Dock (v1.1.0-beta.1 Showcase)
+
+Available now on the **Beta** channel (`feat/neux-dock`), Neux Dock brings a pure native Rust macOS Sequoia Liquid Glass Dock that coexists seamlessly with the Dynamic Island — with **0 MB extra RAM** when disabled and **0% GPU/DXGI** when auto-hidden or in fullscreen games.
+
+![Neux Dock Core Panels](docs/screenshots/dock-popups-1.png)
+
+- **Divider-Free Unified Free Placement:** Drag any app, widget, Launchpad, Spotlight, Control Center, or Clock horizontally to place it anywhere on the Dock bar, with parabolic hover magnification and tactile hop/dip spring animations.
+- **Native Windows 11/10 System Tray Proxy:** A lightweight background `Shell_TrayWnd` proxy forwards every `Shell_NotifyIcon` call to Explorer while rendering live tray apps directly inside **Control Center** — left-click and right-click deliver authentic native Windows tray windows and context menus, plus a one-click **Windows ^** overflow button.
+- **Top-Center Spotlight & macOS Launchpad:** 620 px Spotlight Search anchored below the Dynamic Island (apps, files, math, URLs, commands), 6×3 Launchpad with custom profile avatar/name & power controls, and 2-way WASAPI Control Center audio sync with per-app volume mixer and detailed output devices.
+
+![Neux Dock Modular Widgets](docs/screenshots/dock-popups-2.png)
+
+- **Modular Widgets & Expanded Context Menu:** Uncapped smooth-scrolling **Gaming Hub** with real Steam/Epic game icons, Dock-resizable **Photo & Animated GIF** widget (`Auto / 1:1 / 4:3 / 16:9` with single-slot GPU texture reuse), **Weather**, **Prayer Times**, **Virtual Desktops (Spaces)**, **Calendar**, **Notifications**, and right-click app menus with **New Window**, **Run as Administrator**, **Open File Location**, **Pin/Unpin**, **Minimize/Restore**, **Close Window**, and **End Task**.
+- **Invisible-Scrollbar Smooth Scrolling:** Exponential inertia wheel scrolling everywhere with zero cluttered scrollbar bars.
 
 ---
 
@@ -232,15 +259,15 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.0.5.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.5.exe)** (`3.83 MB`).
+Download and run **[Neux-Setup-1.0.6.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.6.exe)** (Stable) or **[Neux-Setup-1.1.0-beta.1.exe](https://github.com/neuxora/neux/releases/tag/v1.1.0-beta.1)** (Beta with Liquid Glass Dock).
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
-- Supports one-click silent in-place upgrades from **Settings → About → Install update**.
+- Supports one-click silent in-place upgrades from **Settings → About → Install update** (choose **Stable** or **Beta** channel anytime).
 
 ### Option 2 — Portable Executable
 
-Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/neux.exe)** (`4.75 MB`) and run it from any folder. No installation required. Built-in auto-updates swap the executable cleanly on relaunch.
+Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/neux.exe)** and run it from any folder. No installation required. Built-in auto-updates swap the executable cleanly on relaunch.
 
 > **Automatic Migration from Legacy XarrIsland:** On first launch, if `%APPDATA%\Neux\settings.json` does not exist yet and a legacy `%APPDATA%\XarrIsland` directory is found, Neux automatically copies `settings.json`, `ai.key.bin`, and `data/` into `%APPDATA%\Neux` without deleting your legacy backup.
 
@@ -255,13 +282,13 @@ Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/n
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (284 tests)
-cargo test
+# Run the full unit test suite (293 tests on main / 427 tests on feat/neux-dock)
+cargo test --workspace
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.0.5.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.0.6.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
