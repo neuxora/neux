@@ -78,7 +78,14 @@ pub fn compute_overlay_geometry(monitor: &MonitorInfo, settings: &SettingsState)
     let effective_scale = monitor.dpi_scale * notch_scale;
     let width = (BASE_LOGICAL_WIDTH * effective_scale).round() as i32;
     let height = (BASE_LOGICAL_HEIGHT * effective_scale).round() as i32;
-    let top_offset = top_offset_logical(&settings.appearance.notch_style);
+    let dock_top_offset = neux_dock::shell::top_edge_island_offset_logical(
+        settings.dock.enabled,
+        settings.dock.edge,
+        settings.dock.auto_hide,
+        settings.dock.bar_size,
+        settings.dock.floating_margin,
+    ) as f64;
+    let top_offset = top_offset_logical(&settings.appearance.notch_style) + dock_top_offset;
 
     let x = monitor.x + (monitor.width - width) / 2
         + (settings.display.offset_x as f64 * monitor.dpi_scale).round() as i32;

@@ -59,6 +59,8 @@ pub struct SettingsState {
     pub prayer: PrayerSettings,
     pub ask_xarr: AskXarrSettings,
     pub updates: UpdatesSettings,
+    #[serde(default, alias = "taskbar")]
+    pub dock: neux_dock::DockConfig,
 }
 
 impl Default for SettingsState {
@@ -81,6 +83,7 @@ impl Default for SettingsState {
             prayer: PrayerSettings::default(),
             ask_xarr: AskXarrSettings::default(),
             updates: UpdatesSettings::default(),
+            dock: neux_dock::DockConfig::default(),
         }
     }
 }
@@ -89,6 +92,8 @@ impl Default for SettingsState {
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralSettings {
     pub launch_at_startup: bool,
+    /// Show the top Dynamic Island notch overlay (independent of Neux Dock).
+    pub island_enabled: bool,
     pub language: String,
     /// "auto" | "100" | "115" | "130" | "150"
     pub size: String,
@@ -112,12 +117,25 @@ pub struct GeneralSettings {
     pub download_activities: bool,
     /// Named-pipe Local API `\\.\pipe\neux` (G7, off by default, applies on restart).
     pub local_api: bool,
+    /// Custom user display name shown in Launchpad and Settings profile header.
+    #[serde(default)]
+    pub profile_name: String,
+    /// Custom user avatar image path (PNG/JPG/GIF).
+    #[serde(default)]
+    pub profile_avatar_path: String,
+    /// Path to custom Photo or animated GIF for the Dock Photo & GIF widget.
+    #[serde(default)]
+    pub photo_gif_path: String,
+    /// Whether the Dock Photo & GIF widget is enabled.
+    #[serde(default)]
+    pub photo_gif_enabled: bool,
 }
 
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self {
             launch_at_startup: false,
+            island_enabled: true,
             language: "en".to_string(),
             size: "auto".to_string(),
             minimal: true,
@@ -133,6 +151,10 @@ impl Default for GeneralSettings {
             context_aware: true,
             download_activities: true,
             local_api: false,
+            profile_name: String::new(),
+            profile_avatar_path: String::new(),
+            photo_gif_path: String::new(),
+            photo_gif_enabled: false,
         }
     }
 }
@@ -658,6 +680,11 @@ pub fn migrate_settings(mut raw: Value) -> SettingsState {
                 Value::from(CURRENT_SCHEMA_VERSION),
             );
         }
+        if !obj.contains_key("dock") {
+            if let Some(legacy_tb) = obj.remove("taskbar") {
+                obj.insert("dock".to_string(), legacy_tb);
+            }
+        }
     }
     merge_json(&mut base, raw);
     let mut state: SettingsState = serde_json::from_value(base).unwrap_or_default();
@@ -679,6 +706,15 @@ fn sanitize_settings(state: &mut SettingsState) {
     state.appearance.glass_tint = state.appearance.glass_tint.min(100);
     state.appearance.corner_radius_scale = state.appearance.corner_radius_scale.clamp(0.5, 2.0);
     state.shelf.clipboard_max = state.shelf.clipboard_max.clamp(5, 50);
+    state.dock.bar_size = state.dock.bar_size.clamp(36.0, 80.0);
+    state.dock.floating_margin = state.dock.floating_margin.clamp(0.0, 32.0);
+    state.dock.magnification_scale = state.dock.magnification_scale.clamp(1.0, 2.2);
+    state.dock.glass.frost = state.dock.glass.frost.clamp(0.0, 1.0);
+    state.dock.glass.refraction = state.dock.glass.refraction.clamp(0.0, 1.0);
+    state.dock.glass.clarity = state.dock.glass.clarity.clamp(0.0, 1.0);
+    state.dock.glass.rim_intensity = state.dock.glass.rim_intensity.clamp(0.0, 1.0);
+    state.dock.glass.vibrancy = state.dock.glass.vibrancy.clamp(0.0, 1.0);
+    state.dock.glass.opacity = state.dock.glass.opacity.clamp(0.2, 1.0);
     // Ensure all 10 default pages are present in order without duplicates.
     let mut seen = Vec::with_capacity(DEFAULT_PAGE_ORDER.len());
     for page in &state.pages.order {
@@ -1086,5 +1122,63 @@ mod tests {
             Some(2)
         );
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn island_enabled_and_dock_config_defaults_and_taskbar_alias() {
+        let s = SettingsState::default();
+        assert!(s.general.island_enabled);
+        assert!(!s.dock.enabled);
+        assert_eq!(s.dock.edge, neux_dock::DockEdge::Bottom);
+        assert!(!s.dock.alt_tab_switcher);
+        assert_eq!(s.dock.bar_size, 52.0);
+        assert_eq!(s.dock.floating_margin, 10.0);
+        assert!(s.dock.widgets.media_pill);
+        assert!(s.dock.widgets.spotlight);
+        assert!(s.dock.widgets.audio_wave);
+        assert!(s.dock.widgets.detachable_lyrics);
+        assert!(!s.dock.widgets.weather);
+        assert!(!s.dock.widgets.file_shelf);
+        assert!(!s.dock.widgets.calendar_agenda);
+        assert!(!s.dock.widgets.ask_neux);
+        assert!(!s.dock.widgets.workspaces);
+
+        let migrated = migrate_settings(json!({
+            "schemaVersion": 2,
+            "general": { "islandEnabled": false },
+            "taskbar": {
+                "enabled": true,
+                "edge": "left",
+                "bar_size": 120.0
+            }
+        }));
+        assert!(!migrated.general.island_enabled);
+        assert!(migrated.dock.enabled);
+        assert_eq!(migrated.dock.edge, neux_dock::DockEdge::Left);
+        assert_eq!(migrated.dock.bar_size, 80.0); // clamped
+        assert!(!migrated.dock.alt_tab_switcher);
+    }
+
+    #[test]
+    fn profile_and_photo_gif_fields_default_and_roundtrip() {
+        let legacy = migrate_settings(json!({ "schemaVersion": 2, "general": {} }));
+        assert_eq!(legacy.general.profile_name, "");
+        assert_eq!(legacy.general.profile_avatar_path, "");
+        assert_eq!(legacy.general.photo_gif_path, "");
+        assert!(!legacy.general.photo_gif_enabled);
+
+        let populated = migrate_settings(json!({
+            "schemaVersion": 2,
+            "general": {
+                "profileName": "Alex",
+                "profileAvatarPath": "C:\\Users\\Alex\\avatar.png",
+                "photoGifPath": "C:\\Users\\Alex\\cat.gif",
+                "photoGifEnabled": true
+            }
+        }));
+        assert_eq!(populated.general.profile_name, "Alex");
+        assert_eq!(populated.general.profile_avatar_path, "C:\\Users\\Alex\\avatar.png");
+        assert_eq!(populated.general.photo_gif_path, "C:\\Users\\Alex\\cat.gif");
+        assert!(populated.general.photo_gif_enabled);
     }
 }

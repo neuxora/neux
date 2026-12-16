@@ -5,7 +5,10 @@
 
 use serde_json::{Map, Value};
 
-use super::controls::{popup_option_at, popup_rect, seg_index_at, Rect};
+use super::controls::{
+    popup_option_at, popup_rect, seg_index_at, theme_swatch_at, Rect, THEME_GRID_COLS,
+    THEME_SWATCH_GAP, THEME_SWATCH_H,
+};
 use crate::platform::events::PreviewKind;
 use crate::render::icons::Icon;
 use crate::render::tokens::settings_layout as L;
@@ -14,41 +17,21 @@ use crate::render::tokens::Rgba;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     General,
-    Pages,
-    Shortcuts,
-    Appearance,
-    Preview,
-    Display,
-    Hud,
-    Music,
-    Shelf,
-    Pomodoro,
-    Todo,
-    Water,
-    Today,
+    Dock,
+    Notch,
+    Media,
+    Productivity,
     Widgets,
-    Prayer,
-    AskNeux,
     About,
 }
 
-pub const SECTIONS: [Section; 17] = [
+pub const SECTIONS: [Section; 7] = [
     Section::General,
-    Section::Pages,
-    Section::Shortcuts,
-    Section::Appearance,
-    Section::Preview,
-    Section::Display,
-    Section::Hud,
-    Section::Music,
-    Section::Shelf,
-    Section::Pomodoro,
-    Section::Todo,
-    Section::Water,
-    Section::Today,
+    Section::Dock,
+    Section::Notch,
+    Section::Media,
+    Section::Productivity,
     Section::Widgets,
-    Section::Prayer,
-    Section::AskNeux,
     Section::About,
 ];
 
@@ -56,21 +39,11 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Section::General => "General",
-            Section::Pages => "Pages",
-            Section::Shortcuts => "Shortcuts",
-            Section::Appearance => "Appearance",
-            Section::Preview => "Preview",
-            Section::Display => "Display",
-            Section::Hud => "HUD & Popups",
-            Section::Music => "Music & Lyrics",
-            Section::Shelf => "Shelf & Clipboard",
-            Section::Pomodoro => "Pomodoro",
-            Section::Todo => "To-do & Calendar",
-            Section::Water => "Water",
-            Section::Today => "Notifications",
+            Section::Dock => "Dock",
+            Section::Notch => "Notch",
+            Section::Media => "Media",
+            Section::Productivity => "Productivity",
             Section::Widgets => "Widgets",
-            Section::Prayer => "Prayer",
-            Section::AskNeux => "Ask Neux",
             Section::About => "About",
         }
     }
@@ -79,21 +52,11 @@ impl Section {
     pub fn icon(self) -> Icon {
         match self {
             Section::General => Icon::Settings,
-            Section::Pages => Icon::Copy,
-            Section::Shortcuts => Icon::Sparkle,
-            Section::Appearance => Icon::Sparkle,
-            Section::Preview => Icon::Play,
-            Section::Display => Icon::Scan,
-            Section::Hud => Icon::Volume,
-            Section::Music => Icon::MusicNote,
-            Section::Shelf => Icon::Folder,
-            Section::Pomodoro => Icon::Timer,
-            Section::Todo => Icon::CheckboxChecked,
-            Section::Water => Icon::WaterDrop,
-            Section::Today => Icon::Bell,
+            Section::Dock => Icon::Grid,
+            Section::Notch => Icon::Sparkle,
+            Section::Media => Icon::MusicNote,
+            Section::Productivity => Icon::CheckboxChecked,
             Section::Widgets => Icon::Cloud,
-            Section::Prayer => Icon::Moon,
-            Section::AskNeux => Icon::Search,
             Section::About => Icon::Document,
         }
     }
@@ -102,21 +65,11 @@ impl Section {
     pub fn badge_color(self) -> Rgba {
         match self {
             Section::General => Rgba::hex(0x8E8E93, 1.0),
-            Section::Pages => Rgba::hex(0x30D158, 1.0),
-            Section::Shortcuts => Rgba::hex(0x30B0C7, 1.0),
-            Section::Appearance => Rgba::hex(0xBF5AF2, 1.0),
-            Section::Preview => Rgba::hex(0x5E5CE6, 1.0),
-            Section::Display => Rgba::hex(0x0A84FF, 1.0),
-            Section::Hud => Rgba::hex(0x63E6E2, 1.0),
-            Section::Music => Rgba::hex(0xFF375F, 1.0),
-            Section::Shelf => Rgba::hex(0x5E5CE6, 1.0),
-            Section::Pomodoro => Rgba::hex(0xFF9F0A, 1.0),
-            Section::Todo => Rgba::hex(0xFF453A, 1.0),
-            Section::Water => Rgba::hex(0x64D2FF, 1.0),
-            Section::Today => Rgba::hex(0xFF3B30, 1.0),
-            Section::Widgets => Rgba::hex(0x40C8E0, 1.0),
-            Section::Prayer => Rgba::hex(0xFFD60A, 1.0),
-            Section::AskNeux => Rgba::hex(0x0A84FF, 1.0),
+            Section::Dock => Rgba::hex(0x0A84FF, 1.0),
+            Section::Notch => Rgba::hex(0xBF5AF2, 1.0),
+            Section::Media => Rgba::hex(0xFF375F, 1.0),
+            Section::Productivity => Rgba::hex(0xFF9F0A, 1.0),
+            Section::Widgets => Rgba::hex(0x30D158, 1.0),
             Section::About => Rgba::hex(0x636366, 1.0),
         }
     }
@@ -129,6 +82,7 @@ pub enum Action {
     CheckUpdates,
     InstallUpdate,
     Preview(PreviewKind),
+    ResetWidgetOrder,
 }
 
 /// Interactive compact-state preview modes inside the Appearance Live Liquid Glass Preview Card.
@@ -200,6 +154,8 @@ pub enum Ctl {
     Seg(&'static str, Opts),
     Drop(&'static str, Opts),
     Text(&'static str, &'static str),
+    /// Text field paired with a native Win32 Browse file-picker button (PNG / JPG / GIF).
+    FilePath(&'static str, &'static str),
     /// Specific-monitor dropdown (options come from `enumerate_monitors`).
     Monitor,
     /// Drag-reorder + visibility list of the 8 pages.
@@ -214,7 +170,35 @@ pub enum Ctl {
     Button(&'static str, Action),
     /// Tiny live preview of the island shape (Notch / Pill) with the glass tint.
     ShapePreview,
+    /// Visual 13-theme swatch grid for Dock Optics.
+    ThemeGrid(&'static str),
 }
+
+/// Visual swatch metadata for each of the 13 built-in Dock theme presets.
+#[derive(Clone, Copy, Debug)]
+pub struct DockThemeSwatch {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub bg_hex: u32,
+    pub accent_hex: u32,
+    pub light_surface: bool,
+}
+
+pub const DOCK_THEMES: [DockThemeSwatch; 13] = [
+    DockThemeSwatch { id: "tahoe_clear", label: "Tahoe Clear", bg_hex: 0x1E2A3A, accent_hex: 0x5AC8FA, light_surface: false },
+    DockThemeSwatch { id: "tahoe_frosted", label: "Tahoe Frosted", bg_hex: 0x2C3545, accent_hex: 0x9AD8FF, light_surface: false },
+    DockThemeSwatch { id: "obsidian_glass", label: "Obsidian", bg_hex: 0x12131A, accent_hex: 0x8E8E93, light_surface: false },
+    DockThemeSwatch { id: "aurora_glass", label: "Aurora", bg_hex: 0x182E38, accent_hex: 0x34D399, light_surface: false },
+    DockThemeSwatch { id: "sakura_glass", label: "Sakura", bg_hex: 0x382032, accent_hex: 0xF472B6, light_surface: false },
+    DockThemeSwatch { id: "ocean_glass", label: "Ocean", bg_hex: 0x122A45, accent_hex: 0x38BDF8, light_surface: false },
+    DockThemeSwatch { id: "warm_stone", label: "Warm Stone", bg_hex: 0x3B352E, accent_hex: 0xD6C7B2, light_surface: false },
+    DockThemeSwatch { id: "slate_stone", label: "Slate Stone", bg_hex: 0x2B313B, accent_hex: 0x94A3B8, light_surface: false },
+    DockThemeSwatch { id: "sandstone", label: "Sandstone", bg_hex: 0x453B2E, accent_hex: 0xE2C799, light_surface: false },
+    DockThemeSwatch { id: "graphite_solid", label: "Graphite", bg_hex: 0x242428, accent_hex: 0xA1A1AA, light_surface: false },
+    DockThemeSwatch { id: "midnight_solid", label: "Midnight", bg_hex: 0x0F172A, accent_hex: 0x60A5FA, light_surface: false },
+    DockThemeSwatch { id: "snow_solid", label: "Snow", bg_hex: 0xE5E7EB, accent_hex: 0x0A84FF, light_surface: true },
+    DockThemeSwatch { id: "nord_solid", label: "Nord", bg_hex: 0x2E3440, accent_hex: 0x88C0D0, light_surface: false },
+];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
@@ -370,6 +354,28 @@ const LANG_TO_OPTS: Opts = &[
     ("Chinese", "zh"),
 ];
 const CHANNEL_OPTS: Opts = &[("Stable", "stable"), ("Beta", "beta")];
+const DOCK_EDGE_OPTS: Opts = &[
+    ("Bottom", "bottom"),
+    ("Top", "top"),
+    ("Left", "left"),
+    ("Right", "right"),
+];
+const DOCK_MONITOR_OPTS: Opts = &[
+    ("Primary", "primary"),
+    ("All", "all"),
+];
+const BAR_SIZE_PRESET_OPTS: Opts = &[
+    ("XS", "42"),
+    ("Compact", "48"),
+    ("Medium", "52"),
+    ("Large", "68"),
+];
+const PHOTO_ASPECT_OPTS: Opts = &[
+    ("Auto", "auto"),
+    ("1:1", "square"),
+    ("4:3", "wide43"),
+    ("16:9", "wide169"),
+];
 const SHORTCUT_OPTS: Opts = &[
     ("Ask Neux", "ask"),
     ("Smart OCR", "ocr"),
@@ -388,10 +394,14 @@ const SHORTCUT_OPTS: Opts = &[
 pub fn rows(section: Section) -> Vec<Row> {
     match section {
         Section::General => vec![
+            group_row("USER PROFILE", "Display name", Ctl::Text("/general/profileName", "Your name")),
+            row("Avatar image", Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF")),
             group_toggle("STARTUP & SIZE", "Start with Windows", "/general/launchAtStartup"),
             row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
             toggle("Minimal idle strip", "/general/minimal"),
             toggle("Compact System Pulse", "/general/compactSysPulse"),
+            group_row("DISPLAY & MONITOR", "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS)),
+            row("Monitor", Ctl::Monitor),
             group_toggle("EXPERIENCE", "Neux mascot", "/general/mascot"),
             toggle("Live Activities", "/general/liveActivities"),
             toggle("Downloads as activities (restart)", "/general/downloadActivities"),
@@ -403,12 +413,105 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Context awareness", "/general/contextAware"),
             toggle("Hide in full screen", "/general/hideFullscreen"),
         ],
-        Section::Pages => vec![
-            row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
-            group_row("VISIBLE PAGES", "Pages", Ctl::Pages),
+        Section::Dock => vec![
+            group_toggle("DOCK & ISLAND", "Enable Neux Dock", "/dock/enabled"),
+            toggle("Hide Windows taskbar", "/dock/hide_windows_taskbar"),
+            toggle("Show top Dynamic Island", "/general/islandEnabled"),
+            group_row("POSITION & AUTO-HIDE", "Screen edge", Ctl::Seg("/dock/edge", DOCK_EDGE_OPTS)),
+            row("Active monitors", Ctl::Seg("/dock/monitors", DOCK_MONITOR_OPTS)),
+            toggle("Auto-hide", "/dock/auto_hide"),
+            row("Bar size preset", Ctl::Seg("/dock/bar_size", BAR_SIZE_PRESET_OPTS)),
+            slider("Bar height", "/dock/bar_size", 36.0, 80.0, 2.0, " px"),
+            slider("Floating margin", "/dock/floating_margin", 0.0, 32.0, 1.0, " px"),
+            group_toggle("MOTION & INTERACTION", "Hover magnification", "/dock/hover_magnification"),
+            slider("Magnification strength", "/dock/magnification_scale", 1.0, 2.0, 0.05, "x"),
+            toggle("Launch bounce", "/dock/launch_bounce"),
+            toggle("Alt+Tab Switcher", "/dock/alt_tab_switcher"),
+            toggle("Genie minimize", "/dock/genie_minimize"),
+            toggle("Per-app scroll volume", "/dock/per_app_scroll_volume"),
+            toggle("Hover live thumbnails", "/dock/hover_live_previews"),
+            toggle("24-hour clock", "/dock/widgets/clock_24h"),
+            toggle("Show seconds", "/dock/widgets/clock_seconds"),
+            row("Emergency restore", Ctl::KeyValue("Ctrl + Alt + Shift + R")),
+            group_row("DOCK GLASS OPTICS", "", Ctl::ThemeGrid("/dock/glass/theme")),
+            group_slider("SURFACE OPTICS", "Frost", "/dock/glass/frost", 0.0, 1.0, 0.02, ""),
+            slider("Refraction", "/dock/glass/refraction", 0.0, 1.0, 0.02, ""),
+            slider("Clarity", "/dock/glass/clarity", 0.0, 1.0, 0.02, ""),
+            slider("Rim intensity", "/dock/glass/rim_intensity", 0.0, 1.0, 0.02, ""),
+            slider("Vibrancy", "/dock/glass/vibrancy", 0.0, 1.0, 0.02, ""),
+            slider("Opacity", "/dock/glass/opacity", 0.2, 1.0, 0.02, ""),
+            group_row("ACCENT & BRANDING", "Accent color", Ctl::Text("/dock/glass/accent_hex", "#RRGGBB")),
+            row("Custom Start icon / GIF", Ctl::FilePath("/dock/glass/custom_start_icon", "PNG / GIF")),
+            group_toggle("DOCK WIDGETS", "Spotlight Search", "/dock/widgets/spotlight"),
+            toggle("Media Pill", "/dock/widgets/media_pill"),
+            toggle("Audio-Reactive Wave", "/dock/widgets/audio_wave"),
+            toggle("Photo & GIF Widget", "/general/photoGifEnabled"),
+            row("Photo / GIF file", Ctl::FilePath("/general/photoGifPath", "PNG / JPG / GIF")),
+            row("Photo / GIF Dock size", Ctl::Seg("/dock/widgets/photo_gif_aspect", PHOTO_ASPECT_OPTS)),
+            toggle("File & Folder Shelf Stack", "/dock/widgets/file_shelf"),
+            toggle("Virtual Desktops (Spaces)", "/dock/widgets/workspaces"),
+            toggle("Ask Neux", "/dock/widgets/ask_neux"),
+            toggle("Calendar & World Clock", "/dock/widgets/calendar_agenda"),
+            toggle("Weather", "/dock/widgets/weather"),
+            toggle("Prayer Times", "/dock/widgets/prayer_times"),
+            toggle("System Stats (CPU/RAM)", "/dock/widgets/sys_stats"),
+            toggle("Clipboard History", "/dock/widgets/clipboard"),
+            toggle("Notifications", "/dock/widgets/notifications"),
+            toggle("Gaming Hub", "/dock/widgets/gaming_hub"),
+            toggle("Developer", "/dock/widgets/developer"),
+            toggle("Revenue", "/dock/widgets/revenue"),
+            toggle("Social", "/dock/widgets/social"),
+            toggle("Automations", "/dock/widgets/automations"),
+            group_row("DOCK ORDER", "Reset Dock item order", Ctl::Button("Reset", Action::ResetWidgetOrder)),
+            row("Drag any app, widget, or icon horizontally on the Dock bar to place it anywhere.", Ctl::Info),
         ],
-        Section::Shortcuts => vec![
-            group_row("CONTROL CENTER TILES", "Slot 1", Ctl::Drop("/shortcuts/tiles/0", SHORTCUT_OPTS)),
+        Section::Notch => vec![
+            group_row("SHAPE & LIQUID GLASS", "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
+            toggle("Glass", "/appearance/glass"),
+            row("Glass style", Ctl::Seg("/appearance/glassStyle", GLASS_STYLE_OPTS)),
+            slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
+            group_row("", "", Ctl::ShapePreview),
+            group_row("ACCENT & BRANDING", "Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
+            row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
+            slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
+            row("Open the notch", Ctl::Seg("/appearance/openClick", OPEN_OPTS)),
+            group_toggle("VISUAL EFFECTS & MOTION", "Page icons", "/appearance/pageIcons"),
+            toggle("Idle micro-progress strip", "/appearance/idleProgressStrip"),
+            toggle("Context rim glow", "/appearance/contextRimGlow"),
+            toggle("Mascot moods", "/appearance/mascotMoods"),
+            toggle("Day tint", "/appearance/dayTint"),
+            toggle("Music pulse", "/appearance/musicPulse"),
+            row("Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
+            toggle("Motion blur", "/appearance/motionBlur"),
+            toggle("Reduce motion", "/appearance/reducedMotion"),
+            badged_preview_row(Some("PREVIEW STUDIO"), "Volume HUD", "Preview", PreviewKind::VolumeHud, Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
+            badged_preview_row(None, "Bluetooth Device Card", "Preview", PreviewKind::BluetoothCard, Icon::Bluetooth, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_preview_row(None, "MagSafe Charging Card", "Preview", PreviewKind::ChargingCard, Icon::Storm, Rgba::hex(0x30D158, 1.0)),
+            badged_preview_row(None, "Download Live Activity", "Preview", PreviewKind::DownloadActivity, Icon::External, Rgba::hex(0x64D2FF, 1.0)),
+            badged_preview_row(None, "Prayer Time Card", "Preview", PreviewKind::PrayerCard, Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
+            badged_preview_row(None, "Notification Banner", "Preview", PreviewKind::Notification, Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
+            badged_preview_row(None, "Focus Summary Peek", "Preview", PreviewKind::FocusSummary, Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
+            badged_preview_row(None, "Color Picker (Eyedropper)", "Pick", PreviewKind::ColorPicker, Icon::WaterDrop, Rgba::hex(0xFF375F, 1.0)),
+            badged_preview_row(None, "Quick Mirror (Webcam)", "Toggle", PreviewKind::QuickMirror, Icon::Camera, Rgba::hex(0x30D158, 1.0)),
+            badged_preview_row(None, "Caffeine (Keep Awake)", "Toggle", PreviewKind::CaffeineToggle, Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
+            group_toggle("HUD & POPUPS", "Volume", "/hud/volume"),
+            toggle("Brightness", "/hud/brightness"),
+            toggle("Caps Lock", "/hud/capsLock"),
+            toggle("Input language", "/hud/inputLanguage"),
+            toggle("Battery popup", "/hud/popupBattery"),
+            toggle("Wi-Fi popup", "/hud/popupWifi"),
+            toggle("Bluetooth popup", "/hud/popupBluetooth"),
+            group_row("PAGES", "Pages", Ctl::Pages),
+            row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
+        ],
+        Section::Media => vec![
+            group_toggle("MUSIC & LYRICS", "Show lyrics", "/music/showLyrics"),
+            toggle("Compact lyrics", "/music/compactLyrics"),
+            row("Show lyrics earlier by", Ctl::Seg("/music/lyricsEarlier", LEAD_OPTS)),
+            group_toggle("AUDIO", "Audio output switcher", "/music/audioSwitcher"),
+        ],
+        Section::Productivity => vec![
+            group_row("SHORTCUTS", "Slot 1", Ctl::Drop("/shortcuts/tiles/0", SHORTCUT_OPTS)),
             row("Slot 2", Ctl::Drop("/shortcuts/tiles/1", SHORTCUT_OPTS)),
             row("Slot 3", Ctl::Drop("/shortcuts/tiles/2", SHORTCUT_OPTS)),
             row("Slot 4", Ctl::Drop("/shortcuts/tiles/3", SHORTCUT_OPTS)),
@@ -422,129 +525,63 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Prev / Next Track", Ctl::KeyValue("Swipe Left / Right")),
             row("Ask Neux (Hold)", Ctl::KeyValue("Hold 550 ms")),
             row("Switch Pages", Ctl::KeyValue("Scroll Wheel")),
-        ],
-        Section::Appearance => vec![
-            group_row("SHAPE & LIQUID GLASS", "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
-            toggle("Glass", "/appearance/glass"),
-            row("Glass style", Ctl::Seg("/appearance/glassStyle", GLASS_STYLE_OPTS)),
-            slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
-            group_row("", "", Ctl::ShapePreview),
-            group_row("THEME & STYLE", "Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
-            row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
-            slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
-            row("Open the notch", Ctl::Seg("/appearance/openClick", OPEN_OPTS)),
-            group_toggle("VISUAL EFFECTS", "Page icons", "/appearance/pageIcons"),
-            toggle("Idle micro-progress strip", "/appearance/idleProgressStrip"),
-            toggle("Context rim glow", "/appearance/contextRimGlow"),
-            toggle("Mascot moods", "/appearance/mascotMoods"),
-            toggle("Day tint", "/appearance/dayTint"),
-            toggle("Music pulse", "/appearance/musicPulse"),
-            group_row("MOTION", "Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
-            toggle("Motion blur", "/appearance/motionBlur"),
-            toggle("Reduce motion", "/appearance/reducedMotion"),
-        ],
-        Section::Preview => vec![
-            group_row("LIVE ISLAND STUDIO", "", Ctl::ShapePreview),
-            badged_preview_row(Some("HUD & SYSTEM"), "Volume HUD", "Preview", PreviewKind::VolumeHud, Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
-            badged_preview_row(None, "Bluetooth Device Card", "Preview", PreviewKind::BluetoothCard, Icon::Bluetooth, Rgba::hex(0x5E5CE6, 1.0)),
-            badged_preview_row(None, "MagSafe Charging Card", "Preview", PreviewKind::ChargingCard, Icon::Storm, Rgba::hex(0x30D158, 1.0)),
-            badged_preview_row(None, "Download Live Activity", "Preview", PreviewKind::DownloadActivity, Icon::External, Rgba::hex(0x64D2FF, 1.0)),
-            badged_preview_row(Some("ALERTS & PRAYER"), "Prayer Time Card", "Preview", PreviewKind::PrayerCard, Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
-            badged_preview_row(None, "Notification Banner", "Preview", PreviewKind::Notification, Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
-            badged_preview_row(None, "Focus Summary Peek", "Preview", PreviewKind::FocusSummary, Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
-            badged_preview_row(Some("QUICK TOOLS"), "Color Picker (Eyedropper)", "Pick", PreviewKind::ColorPicker, Icon::WaterDrop, Rgba::hex(0xFF375F, 1.0)),
-            badged_preview_row(None, "Quick Mirror (Webcam)", "Toggle", PreviewKind::QuickMirror, Icon::Camera, Rgba::hex(0x30D158, 1.0)),
-            badged_preview_row(None, "Caffeine (Keep Awake)", "Toggle", PreviewKind::CaffeineToggle, Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
-        ],
-        Section::Display => vec![
-            group_row("MONITOR", "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS)),
-            row("Monitor", Ctl::Monitor),
-        ],
-        Section::Hud => vec![
-            group_toggle("SYSTEM HUD", "Volume", "/hud/volume"),
-            toggle("Brightness", "/hud/brightness"),
-            toggle("Caps Lock", "/hud/capsLock"),
-            toggle("Input language", "/hud/inputLanguage"),
-            group_toggle("STATUS POPUPS", "Battery popup", "/hud/popupBattery"),
-            toggle("Wi-Fi popup", "/hud/popupWifi"),
-            toggle("Bluetooth popup", "/hud/popupBluetooth"),
-        ],
-        Section::Music => vec![
-            group_toggle("PLAYBACK & LYRICS", "Show lyrics", "/music/showLyrics"),
-            toggle("Compact lyrics", "/music/compactLyrics"),
-            toggle("Audio output switcher", "/music/audioSwitcher"),
-            row("Show lyrics earlier by", Ctl::Seg("/music/lyricsEarlier", LEAD_OPTS)),
-        ],
-        Section::Shelf => vec![
-            group_toggle("FILE SHELF", "Clear shelf on startup", "/shelf/clearOnStartup"),
-            group_toggle("CLIPBOARD HISTORY", "Clipboard history", "/shelf/clipboardEnabled"),
+            group_toggle("SHELF & CLIPBOARD", "Clear shelf on startup", "/shelf/clearOnStartup"),
+            toggle("Clipboard history", "/shelf/clipboardEnabled"),
             slider("Max clipboard items", "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
             toggle("Keep history after restart", "/shelf/clipboardKeep"),
             toggle("Smart clipboard suggestions", "/shelf/smartClipboard"),
-            group_toggle("CAPTURE", "Screenshot pill", "/shelf/screenshotPill"),
-        ],
-        Section::Pomodoro => vec![
-            group_slider("DURATIONS", "Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),
-            slider("Short break", "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
-            slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
-            group_toggle("FLOW MODE", "Smart Flow Mode", "/pomodoro/flowMode"),
-            toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
-            toggle("Focus summary", "/pomodoro/focusSummary"),
-        ],
-        Section::Todo => vec![
-            group_toggle("TASKS & REMINDERS", "Remind at start", "/todo/remindStart"),
+            toggle("Screenshot pill", "/shelf/screenshotPill"),
+            group_toggle("TO-DO & CALENDAR", "Remind at start", "/todo/remindStart"),
             toggle("Remind at end", "/todo/remindEnd"),
             row("Snooze", Ctl::Seg("/todo/snoozeMin", SNOOZE_OPTS)),
             toggle("Ordered tasks", "/todo/ordered"),
-            group_row("CALENDAR", "Week starts on", Ctl::Seg("/todo/weekMonday", WEEK_OPTS)),
+            row("Week starts on", Ctl::Seg("/todo/weekMonday", WEEK_OPTS)),
             row("Default calendar view", Ctl::Seg("/todo/calendarWeek", VIEW_OPTS)),
             row("Calendar (.ics) link", Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
             toggle("Meeting countdown", "/todo/meetingCountdown"),
-        ],
-        Section::Water => vec![
-            group_toggle("HYDRATION", "Water reminders", "/water/enabled"),
+            group_slider("POMODORO", "Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),
+            slider("Short break", "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
+            slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
+            toggle("Smart Flow Mode", "/pomodoro/flowMode"),
+            toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
+            toggle("Focus summary", "/pomodoro/focusSummary"),
+            group_toggle("TODAY & NOTIFICATIONS", "Show notifications", "/today/notifications"),
+            toggle("Show message preview", "/today/notificationPreview"),
+            group_toggle("WATER", "Water reminders", "/water/enabled"),
             slider("Daily goal", "/water/goalMl", 1000.0, 4000.0, 250.0, " ml"),
             slider("Bottle size", "/water/bottleMl", 100.0, 1000.0, 50.0, " ml"),
-            group_slider("SCHEDULE", "Active from", "/water/startHour", 0.0, 23.0, 1.0, " h"),
+            slider("Active from", "/water/startHour", 0.0, 23.0, 1.0, " h"),
             slider("Active until", "/water/endHour", 0.0, 23.0, 1.0, " h"),
         ],
-        Section::Today => vec![
-            group_toggle("NOTIFICATIONS", "Show notifications", "/today/notifications"),
-            toggle("Show message preview", "/today/notificationPreview"),
-        ],
         Section::Widgets => vec![
-            group_row("WIDGET SLOTS", "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
+            group_row("WIDGETS & WEATHER", "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
             row("Right widget", Ctl::Drop("/widgets/right", WIDGET_OPTS)),
-            group_row("WIDGET OPTIONS", "World clock city 1", Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
+            row("World clock city 1", Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
             row("World clock city 2", Ctl::Drop("/widgets/worldClockCities/1", CITY_OPTS)),
             row("Countdown event", Ctl::Drop("/widgets/countdownEvent", EVENT_OPTS)),
-        ],
-        Section::Prayer => vec![
-            group_toggle("LOCATION & METHOD", "Prayer times", "/prayer/enabled"),
+            group_toggle("PRAYER", "Prayer times", "/prayer/enabled"),
             row("Location", Ctl::Seg("/prayer/locationMode", LOC_OPTS)),
             row("City", Ctl::Text("/prayer/city", "Jakarta")),
             row("Calculation method", Ctl::Drop("/prayer/method", METHOD_OPTS)),
-            group_toggle("REMINDERS", "Remind at prayer time", "/prayer/reminder"),
+            toggle("Remind at prayer time", "/prayer/reminder"),
             toggle("Remind 10 minutes early", "/prayer/earlyReminder"),
             toggle("Reminder sound", "/prayer/sound"),
             toggle("Pause media", "/prayer/pauseMedia"),
-            group_slider("TIME ADJUSTMENTS", "Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
+            group_slider("PRAYER ADJUSTMENTS", "Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
             slider("Dzuhur adjustment", "/prayer/adjustments/dzuhur", -30.0, 30.0, 1.0, " min"),
             slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
             slider("Maghrib adjustment", "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
             slider("Isya adjustment", "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
-        ],
-        Section::AskNeux => vec![
-            group_row("GEMINI API", "Gemini API key", Ctl::ApiKey),
+            group_row("ASK NEUX", "Gemini API key", Ctl::ApiKey),
             row("Model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
-            group_row("TRANSLATION", "Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
+            row("Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
             row("Translate to", Ctl::Drop("/askXarr/translateTo", LANG_TO_OPTS)),
             row("Shortcut: Ctrl + Alt + Space opens Ask Neux", Ctl::Info),
             row("The key is encrypted with Windows DPAPI and never stored in settings.json.", Ctl::Info),
         ],
         Section::About => vec![
             group_row("NEUX", "", Ctl::Version),
-            row("Pure native Rust notch overlay for Windows.", Ctl::Info),
+            row("Pure native Rust Dynamic Island & Liquid Glass Dock for Windows.", Ctl::Info),
             group_toggle("UPDATES", "Check for updates automatically", "/updates/autoCheck"),
             row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
             row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
@@ -693,7 +730,7 @@ pub fn search_rows(query: &str) -> (Vec<Row>, Vec<Section>) {
         let sec_matches = sec_title.to_ascii_lowercase().contains(&q);
         let mut first_in_sec = true;
         for r in rows(s) {
-            if matches!(r.ctl, Ctl::Info | Ctl::KeyValue(_) | Ctl::ShapePreview | Ctl::Version) {
+            if matches!(r.ctl, Ctl::Info | Ctl::KeyValue(_) | Ctl::ShapePreview | Ctl::Version | Ctl::ThemeGrid(_)) {
                 continue;
             }
             let label_matches = r.label.to_ascii_lowercase().contains(&q);
@@ -763,6 +800,10 @@ pub fn row_height(ctl: &Ctl) -> f32 {
         Ctl::Info => L::INFO_ROW_H,
         Ctl::Version => 42.0,
         Ctl::ShapePreview => PREVIEW_CARD_H,
+        Ctl::ThemeGrid(_) => {
+            let rows = DOCK_THEMES.len().div_ceil(THEME_GRID_COLS) as f32;
+            rows * THEME_SWATCH_H + (rows - 1.0).max(0.0) * THEME_SWATCH_GAP + 20.0
+        }
         _ => L::ROW_H,
     }
 }
@@ -861,13 +902,30 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
             let tw = L::TEXT_W - 20.0;
             Rect::new(r - tw, cy(L::TEXT_H), tw, L::TEXT_H)
         }
+        Ctl::FilePath(..) => {
+            let (field, btn) = file_path_rects(lay);
+            Rect::new(field.x, field.y, btn.right() - field.x, field.h)
+        }
         Ctl::Button(..) => Rect::new(r - 112.0, cy(L::BUTTON_H), 112.0, L::BUTTON_H),
         Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, inner_right() - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
         Ctl::ApiKey => key_rects(lay).0,
         Ctl::Info | Ctl::ShapePreview => Rect::new(inner_left(), lay.y, inner_right() - inner_left(), lay.h),
         Ctl::KeyValue(_) => Rect::new(r - 180.0, lay.y, 180.0, lay.h),
         Ctl::Version => Rect::new(l, lay.y, r - l, lay.h),
+        Ctl::ThemeGrid(_) => Rect::new(l, lay.y + 10.0, r - l, (lay.h - 20.0).max(0.0)),
     }
+}
+
+/// (text field, Browse button) for a `Ctl::FilePath` row.
+pub fn file_path_rects(lay: RowLayout) -> (Rect, Rect) {
+    let r = card_inner_right();
+    let y = lay.y + (lay.h - L::TEXT_H) * 0.5;
+    let btn_w = 72.0;
+    let gap = 6.0;
+    let field_w = 176.0;
+    let btn = Rect::new(r - btn_w, y, btn_w, L::TEXT_H);
+    let field = Rect::new(btn.x - gap - field_w, y, field_w, L::TEXT_H);
+    (field, btn)
 }
 
 /// (field, save button, remove button) for the API key row.
@@ -897,6 +955,7 @@ pub enum Hit {
     Drop(usize),
     DropOpt(usize, usize),
     Text(usize),
+    Browse(usize),
     PageRow(usize),
     PageToggle(usize),
     KeyField(usize),
@@ -904,6 +963,7 @@ pub enum Hit {
     KeyRemove,
     Button(usize),
     PreviewMode(usize),
+    ThemeSwatch(usize, usize),
 }
 
 /// Hit-test content-space point (`cx`, `cy`). `open` = row index of the open dropdown,
@@ -964,11 +1024,25 @@ pub fn hit_test_with_drop_w(
             }
             Ctl::Drop(..) | Ctl::Monitor if rect.contains(cx, cy) => return Some(Hit::Drop(i)),
             Ctl::Text(..) if rect.contains(cx, cy) => return Some(Hit::Text(i)),
+            Ctl::FilePath(..) => {
+                let (field, btn) = file_path_rects(*l);
+                if btn.contains(cx, cy) {
+                    return Some(Hit::Browse(i));
+                }
+                if field.contains(cx, cy) {
+                    return Some(Hit::Text(i));
+                }
+            }
             Ctl::Button(..) if rect.contains(cx, cy) => return Some(Hit::Button(i)),
             Ctl::ShapePreview => {
                 let sw = preview_mode_switcher_rect(rect);
                 if let Some(m) = seg_index_at(sw, PREVIEW_MODES.len(), cx, cy) {
                     return Some(Hit::PreviewMode(m));
+                }
+            }
+            Ctl::ThemeGrid(_) => {
+                if let Some(idx) = theme_swatch_at(rect, DOCK_THEMES.len(), cx, cy) {
+                    return Some(Hit::ThemeSwatch(i, idx));
                 }
             }
             Ctl::Pages => {
@@ -1026,7 +1100,12 @@ mod tests {
         for s in SECTIONS {
             for r in rows(s) {
                 let path = match r.ctl {
-                    Ctl::Toggle(p) | Ctl::Seg(p, _) | Ctl::Drop(p, _) | Ctl::Text(p, _) => Some(p),
+                    Ctl::Toggle(p)
+                    | Ctl::Seg(p, _)
+                    | Ctl::Drop(p, _)
+                    | Ctl::Text(p, _)
+                    | Ctl::FilePath(p, _)
+                    | Ctl::ThemeGrid(p) => Some(p),
                     Ctl::Slider { path, .. } => Some(path),
                     _ => None,
                 };
@@ -1097,47 +1176,70 @@ mod tests {
         assert_eq!(lay[0].y, L::HEADER_H);
         assert!(total > lay[lay.len() - 1].y);
         let n = |_i: usize| 0usize;
-        // Toggle on first row
-        let t = control_rect(&rs[0].ctl, 0, lay[0]);
+        // Toggle row ("Start with Windows")
+        let toggle_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Toggle("/general/launchAtStartup")))
+            .unwrap();
+        let t = control_rect(&rs[toggle_idx].ctl, 0, lay[toggle_idx]);
         assert_eq!(
             hit_test(&rs, &lay, &n, None, t.x + 5.0, t.y + 5.0, 600.0),
-            Some(Hit::Toggle(0))
+            Some(Hit::Toggle(toggle_idx))
         );
         // Left of the toggle is not a hit
         assert_eq!(hit_test(&rs, &lay, &n, None, inner_left() + 2.0, t.y + 5.0, 600.0), None);
+        // FilePath row ("Avatar image") has both Text and Browse hit targets
+        let fp_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::FilePath("/general/profileAvatarPath", _)))
+            .unwrap();
+        let (fp_field, fp_btn) = file_path_rects(lay[fp_idx]);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, fp_field.x + 5.0, fp_field.y + 5.0, 600.0),
+            Some(Hit::Text(fp_idx))
+        );
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, fp_btn.x + 5.0, fp_btn.y + 5.0, 600.0),
+            Some(Hit::Browse(fp_idx))
+        );
         // Dropdown row (notch size)
-        let nd = |i: usize| if i == 1 { SIZE_OPTS.len() } else { 0 };
-        let d = control_rect(&rs[1].ctl, SIZE_OPTS.len(), lay[1]);
-        assert_eq!(hit_test(&rs, &lay, &nd, None, d.x + 3.0, d.y + 3.0, 600.0), Some(Hit::Drop(1)));
+        let drop_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Drop("/general/size", _)))
+            .unwrap();
+        let nd = |i: usize| if i == drop_idx { SIZE_OPTS.len() } else { 0 };
+        let d = control_rect(&rs[drop_idx].ctl, SIZE_OPTS.len(), lay[drop_idx]);
+        assert_eq!(hit_test(&rs, &lay, &nd, None, d.x + 3.0, d.y + 3.0, 600.0), Some(Hit::Drop(drop_idx)));
         // Open popup option wins over rows underneath
         let popup = popup_rect(d, SIZE_OPTS.len(), 1000.0);
         assert_eq!(
-            hit_test(&rs, &lay, &nd, Some(1), popup.x + 6.0, popup.y + 4.0 + L::DROP_OPT_H * 2.0 + 3.0, 1000.0),
-            Some(Hit::DropOpt(1, 2))
+            hit_test(&rs, &lay, &nd, Some(drop_idx), popup.x + 6.0, popup.y + 4.0 + L::DROP_OPT_H * 2.0 + 3.0, 1000.0),
+            Some(Hit::DropOpt(drop_idx, 2))
         );
     }
 
     #[test]
     fn pages_list_hit_testing() {
-        let rs = rows(Section::Pages);
+        let rs = rows(Section::Notch);
         let (lay, _) = layout_rows(&rs);
+        let pages_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::Pages)).unwrap();
         let n = |_i: usize| 0usize;
-        let list = control_rect(&Ctl::Pages, 0, lay[1]);
+        let list = control_rect(&Ctl::Pages, 0, lay[pages_idx]);
         let row3 = page_row_rect(list, 3);
         assert_eq!(
-            hit_test(&rs, &lay, &n, None, row3.x + 40.0, row3.y + 5.0, 600.0),
+            hit_test(&rs, &lay, &n, None, row3.x + 40.0, row3.y + 5.0, 2400.0),
             Some(Hit::PageRow(3))
         );
         let tg = page_toggle_rect(row3);
         assert_eq!(
-            hit_test(&rs, &lay, &n, None, tg.x + 2.0, tg.y + 2.0, 600.0),
+            hit_test(&rs, &lay, &n, None, tg.x + 2.0, tg.y + 2.0, 2400.0),
             Some(Hit::PageToggle(3))
         );
     }
 
     #[test]
     fn segment_and_slider_hits() {
-        let rs = rows(Section::Appearance);
+        let rs = rows(Section::Notch);
         let (lay, _) = layout_rows(&rs);
         let n = |i: usize| match rs[i].ctl {
             Ctl::Seg(_, o) | Ctl::Drop(_, o) => o.len(),
@@ -1162,12 +1264,13 @@ mod tests {
 
     #[test]
     fn appearance_has_shape_and_glass_controls_and_every_section_an_icon() {
-        let rs = rows(Section::Appearance);
+        let rs = rows(Section::Notch);
         assert!(matches!(rs[0].ctl, Ctl::Seg("/appearance/notchStyle", o) if o[0].0 == "Notch" && o[1].0 == "Pill"));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Toggle("/appearance/glass"))));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Seg("/appearance/glassStyle", o) if o[0].0 == "Regular" && o[1].0 == "Clear")));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Slider { path: "/appearance/glassTint", .. })));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::ShapePreview)));
+        assert_eq!(SECTIONS.len(), 7);
         for s in SECTIONS {
             let (f, _) = s.icon().codepoints();
             assert!((0xE000..=0xF8FF).contains(&f));
@@ -1195,8 +1298,8 @@ mod tests {
                 assert!(c.rect.bottom() <= total);
             }
         }
-        // Appearance preview card is standalone (excluded from #1C1C22 cards).
-        let rs = rows(Section::Appearance);
+        // Notch preview card is standalone (excluded from inset cards).
+        let rs = rows(Section::Notch);
         let (lay, _) = layout_rows(&rs);
         let cards = layout_cards(&rs, &lay);
         let preview_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ShapePreview)).unwrap();
@@ -1211,14 +1314,14 @@ mod tests {
         let (glass_rows, glass_secs) = search_rows("glass");
         assert_eq!(glass_rows.len(), glass_secs.len());
         assert!(glass_rows.len() >= 3);
-        assert!(glass_secs.iter().all(|s| *s == Section::Appearance));
-        assert_eq!(glass_rows[0].group, Some("Appearance"));
+        assert!(glass_secs.contains(&Section::Notch));
+        assert_eq!(glass_rows[0].group, Some("Notch"));
         assert_eq!(glass_rows[1].group, None);
 
-        // Cross-section query ("sound" matches General and Prayer).
+        // Cross-section query ("sound" matches General and Widgets/Prayer).
         let (sound_rows, sound_secs) = search_rows("sound");
         assert!(sound_secs.contains(&Section::General));
-        assert!(sound_secs.contains(&Section::Prayer));
+        assert!(sound_secs.contains(&Section::Widgets));
         let (lay, _) = layout_rows(&sound_rows);
         let cards = layout_cards(&sound_rows, &lay);
         assert!(cards.len() >= 2);
@@ -1232,7 +1335,11 @@ mod tests {
 
         let rs = rows(Section::General);
         let (lay, _) = layout_rows(&rs);
-        let pill = dropdown_rect(lay[1], dropdown_pill_width(30.0));
+        let drop_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Drop("/general/size", _)))
+            .unwrap();
+        let pill = dropdown_rect(lay[drop_idx], dropdown_pill_width(30.0));
         assert_eq!(pill.w, 74.0);
         assert!((pill.right() - card_inner_right()).abs() < 1e-4);
 
@@ -1240,32 +1347,32 @@ mod tests {
         assert_eq!(pop.w, L::DROP_W);
         assert!((pop.right() - pill.right()).abs() < 1e-4);
 
-        let nd = |i: usize| if i == 1 { SIZE_OPTS.len() } else { 0 };
+        let nd = |i: usize| if i == drop_idx { SIZE_OPTS.len() } else { 0 };
         let dw = |_i: usize| 74.0;
         // Left of compact pill does not hit
         assert_eq!(hit_test_with_drop_w(&rs, &lay, &nd, &dw, None, pill.x - 10.0, pill.y + 5.0, 600.0), None);
-        // Inside compact pill hits Drop(1)
-        assert_eq!(hit_test_with_drop_w(&rs, &lay, &nd, &dw, None, pill.x + 10.0, pill.y + 5.0, 600.0), Some(Hit::Drop(1)));
-        // Open popup option hits DropOpt(1, 0)
+        // Inside compact pill hits Drop(drop_idx)
+        assert_eq!(hit_test_with_drop_w(&rs, &lay, &nd, &dw, None, pill.x + 10.0, pill.y + 5.0, 600.0), Some(Hit::Drop(drop_idx)));
+        // Open popup option hits DropOpt(drop_idx, 0)
         assert_eq!(
-            hit_test_with_drop_w(&rs, &lay, &nd, &dw, Some(1), pop.x + 10.0, pop.y + 6.0, 1000.0),
-            Some(Hit::DropOpt(1, 0))
+            hit_test_with_drop_w(&rs, &lay, &nd, &dw, Some(drop_idx), pop.x + 10.0, pop.y + 6.0, 1000.0),
+            Some(Hit::DropOpt(drop_idx, 0))
         );
     }
 
     #[test]
     fn preview_buttons_present_in_target_sections_and_hit_test() {
         let cases: &[(Section, PreviewKind)] = &[
-            (Section::Preview, PreviewKind::VolumeHud),
-            (Section::Preview, PreviewKind::BluetoothCard),
-            (Section::Preview, PreviewKind::ChargingCard),
-            (Section::Preview, PreviewKind::DownloadActivity),
-            (Section::Preview, PreviewKind::PrayerCard),
-            (Section::Preview, PreviewKind::Notification),
-            (Section::Preview, PreviewKind::FocusSummary),
-            (Section::Preview, PreviewKind::ColorPicker),
-            (Section::Preview, PreviewKind::QuickMirror),
-            (Section::Preview, PreviewKind::CaffeineToggle),
+            (Section::Notch, PreviewKind::VolumeHud),
+            (Section::Notch, PreviewKind::BluetoothCard),
+            (Section::Notch, PreviewKind::ChargingCard),
+            (Section::Notch, PreviewKind::DownloadActivity),
+            (Section::Notch, PreviewKind::PrayerCard),
+            (Section::Notch, PreviewKind::Notification),
+            (Section::Notch, PreviewKind::FocusSummary),
+            (Section::Notch, PreviewKind::ColorPicker),
+            (Section::Notch, PreviewKind::QuickMirror),
+            (Section::Notch, PreviewKind::CaffeineToggle),
         ];
         for &(sec, kind) in cases {
             let rs = rows(sec);
@@ -1278,7 +1385,7 @@ mod tests {
             let n = |_i: usize| 0usize;
             let btn = control_rect(&rs[idx].ctl, 0, lay[idx]);
             assert_eq!(
-                hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 1200.0),
+                hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 2000.0),
                 Some(Hit::Button(idx))
             );
         }
@@ -1286,7 +1393,7 @@ mod tests {
 
     #[test]
     fn appearance_preview_mode_switcher_hit_testing() {
-        let rs = rows(Section::Appearance);
+        let rs = rows(Section::Notch);
         let (lay, _) = layout_rows(&rs);
         let preview_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ShapePreview)).unwrap();
         let area = control_rect(&rs[preview_idx].ctl, 0, lay[preview_idx]);
@@ -1311,6 +1418,32 @@ mod tests {
         assert_eq!(
             hit_test(&rs, &lay, &n, None, area.x + 20.0, area.y + 10.0, 1000.0),
             None
+        );
+    }
+
+    #[test]
+    fn dock_tabs_order_and_theme_grid_hit_testing() {
+        assert_eq!(
+            SECTIONS,
+            [
+                Section::General,
+                Section::Dock,
+                Section::Notch,
+                Section::Media,
+                Section::Productivity,
+                Section::Widgets,
+                Section::About,
+            ]
+        );
+
+        let rs = rows(Section::Dock);
+        let (lay, _) = layout_rows(&rs);
+        let grid_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ThemeGrid(_))).unwrap();
+        let n = |_i: usize| 0usize;
+        let grid = control_rect(&rs[grid_idx].ctl, 0, lay[grid_idx]);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, grid.x + 12.0, grid.y + 12.0, 2000.0),
+            Some(Hit::ThemeSwatch(grid_idx, 0))
         );
     }
 }

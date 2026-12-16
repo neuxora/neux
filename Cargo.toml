@@ -1,6 +1,6 @@
 [package]
 name = "neux"
-version = "1.0.7"
+version = "1.0.8"
 description = "Neux — Pure native Rust Liquid Glass Dynamic Island for Windows, by neuxie"
 authors = ["neuxie"]
 edition = "2021"
