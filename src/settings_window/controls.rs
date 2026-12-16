@@ -130,14 +130,18 @@ pub fn mask(s: &str) -> String {
     "\u{2022}".repeat(s.chars().count())
 }
 
-/// Popup rectangle for an open dropdown; flips above the button when it would overflow `limit_bottom`.
+/// Popup rectangle for an open dropdown; flips above the button when it would overflow `limit_bottom`
+/// and clamps inside the visible viewport so tall menus never clip off-screen.
 pub fn popup_rect(btn: Rect, n: usize, limit_bottom: f32) -> Rect {
     let h = n as f32 * L::DROP_OPT_H + 8.0;
     let below = btn.bottom() + 4.0;
-    let y = if below + h > limit_bottom && btn.y - 4.0 - h >= 0.0 {
+    let view_top = (limit_bottom - (L::WIN_H - L::HEADER_H)).max(0.0);
+    let y = if below + h <= limit_bottom {
+        below
+    } else if btn.y - 4.0 - h >= view_top {
         btn.y - 4.0 - h
     } else {
-        below
+        (limit_bottom - h - 4.0).max(view_top + 4.0)
     };
     let w = btn.w.max(L::DROP_W);
     Rect::new(btn.right() - w, y, w, h)

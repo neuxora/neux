@@ -1895,21 +1895,6 @@ impl Win {
         // Sticky translucent right-pane header drawn over scrolled cards.
         self.draw_sticky_header(&p);
 
-        // Right-pane scrollbar (below sticky header).
-        let vh = sections::view_height();
-        if self.content_h > vh {
-            let track_top = L::HEADER_H + 8.0;
-            let track_h = L::WIN_H - track_top - 12.0;
-            let thumb_h = (vh / self.content_h * track_h).max(28.0);
-            let max_scroll = self.content_h - vh;
-            let ty = track_top + (self.scroll / max_scroll) * (track_h - thumb_h);
-            p.fill_rr(
-                Rect::new(L::WIN_W - L::SCROLLBAR_W - 5.0, ty, L::SCROLLBAR_W, thumb_h),
-                L::SCROLLBAR_W * 0.5,
-                Rgba::hex(0xFFFFFF, 0.24),
-            );
-        }
-
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
@@ -2271,7 +2256,7 @@ impl Win {
                 _ => sections::control_rect(&row.ctl, n, lay),
             };
             let hover = self.hover;
-            let label_w = (rect.x - cl - 12.0).max(80.0);
+            let label_w = (rect.x - cl - 12.0).max(40.0);
             let label_rect = Rect::new(cl, lay.y, label_w, lay.h);
             match row.ctl {
                 Ctl::Info => {

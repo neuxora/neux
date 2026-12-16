@@ -749,7 +749,7 @@ mod win_impl {
         pub d2d_factory: ID2D1Factory1,
         _d2d_device: ID2D1Device,
         pub d2d_ctx: ID2D1DeviceContext,
-        target_bitmap: ID2D1Bitmap1,
+        target_bitmap: Option<ID2D1Bitmap1>,
         _dwrite_factory: IDWriteFactory,
         pub formats: TextFormats,
         dcomp_device: IDCompositionDevice,
@@ -996,7 +996,7 @@ mod win_impl {
                     d2d_factory,
                     _d2d_device: d2d_device,
                     d2d_ctx,
-                    target_bitmap,
+                    target_bitmap: Some(target_bitmap),
                     _dwrite_factory: dwrite_factory,
                     formats,
                     dcomp_device,
@@ -1033,13 +1033,14 @@ mod win_impl {
             }
             unsafe {
                 self.d2d_ctx.SetTarget(None);
-                // Release old bitmap reference before ResizeBuffers.
-                let _ = &self.target_bitmap;
+                // Drop old bitmap reference so COM releases the DXGI backbuffer before ResizeBuffers.
+                self.target_bitmap = None;
                 self.swap_chain
                     .ResizeBuffers(0, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0))
                     .map_err(|e| format!("ResizeBuffers failed: {e}"))?;
-                self.target_bitmap = create_target_bitmap(&self.d2d_ctx, &self.swap_chain, effective_scale)?;
-                self.d2d_ctx.SetTarget(&self.target_bitmap);
+                let bmp = create_target_bitmap(&self.d2d_ctx, &self.swap_chain, effective_scale)?;
+                self.d2d_ctx.SetTarget(&bmp);
+                self.target_bitmap = Some(bmp);
                 self.d2d_ctx.SetDpi(96.0 * effective_scale, 96.0 * effective_scale);
                 self.width_px = w;
                 self.height_px = h;

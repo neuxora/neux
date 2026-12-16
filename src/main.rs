@@ -1946,6 +1946,7 @@ mod win_app {
                     geom.height.max(1) as u32,
                     geom.effective_scale as f32,
                 );
+                self.ensure_anim_timer();
             }
         }
 
