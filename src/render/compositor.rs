@@ -1033,7 +1033,7 @@ mod win_impl {
             }
             unsafe {
                 self.d2d_ctx.SetTarget(None);
-                // Drop old bitmap reference so COM releases the DXGI backbuffer before ResizeBuffers.
+                // Actually drop the COM reference to the DXGI backbuffer BEFORE ResizeBuffers!
                 self.target_bitmap = None;
                 self.swap_chain
                     .ResizeBuffers(0, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0))
@@ -1062,6 +1062,42 @@ mod win_impl {
                 let hrgn = CreateRectRgn(next.0, next.1, next.2, next.3);
                 if !hrgn.is_invalid() {
                     // Ownership of hrgn transfers to the OS on success.
+                    let _ = SetWindowRgn(self.hwnd, hrgn, false);
+                }
+            }
+        }
+
+        /// Animation-friendly hit-region update: avoids per-frame GDI `SetWindowRgn` DWM stalls
+        /// during spring transitions by expanding once to the union of current + target bounds,
+        /// then tightening to the exact pill once springs settle.
+        pub fn update_hit_region_smooth(
+            &mut self,
+            current: &PillRect,
+            target: &PillRect,
+            settled: bool,
+        ) {
+            if settled {
+                self.update_hit_region(current);
+                return;
+            }
+            let cur = current.physical_rgn_rect(self.effective_scale);
+            let tgt = target.physical_rgn_rect(self.effective_scale);
+            let union = (
+                cur.0.min(tgt.0),
+                cur.1.min(tgt.1),
+                cur.2.max(tgt.2),
+                cur.3.max(tgt.3),
+            );
+            if let Some(prev) = self.last_rgn {
+                if prev.0 <= union.0 && prev.1 <= union.1 && prev.2 >= union.2 && prev.3 >= union.3
+                {
+                    return;
+                }
+            }
+            self.last_rgn = Some(union);
+            unsafe {
+                let hrgn = CreateRectRgn(union.0, union.1, union.2, union.3);
+                if !hrgn.is_invalid() {
                     let _ = SetWindowRgn(self.hwnd, hrgn, false);
                 }
             }

@@ -62,11 +62,12 @@ mod win_app {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-        GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
-        ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, IDC_ARROW,
-        MSG, SW_SHOWNOACTIVATE, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE,
-        WM_CAPTURECHANGED, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-        WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+        GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, LoadCursorW, PeekMessageW,
+        PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+        ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, IDC_ARROW, MSG,
+        PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN,
+        WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
         WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
@@ -143,12 +144,11 @@ mod win_app {
         dx: f32,
     }
 
-    const ANIM_FRAME_MS: u32 = 16;
     const CLOCK_TICK_MS: u32 = 1000;
-    const HOVER_OPEN_DELAY_MS: u32 = 180;
-    /// With island gestures on, hover-open waits longer so a press (swipe / hold) can start first.
-    const HOVER_OPEN_DELAY_GESTURE_MS: u32 = 380;
-    const HOVER_CLOSE_DELAY_MS: u32 = 360;
+    const HOVER_OPEN_DELAY_MS: u32 = 80;
+    /// With island gestures on, hover-open waits slightly longer so a press (swipe / hold) can start first.
+    const HOVER_OPEN_DELAY_GESTURE_MS: u32 = 150;
+    const HOVER_CLOSE_DELAY_MS: u32 = 340;
     const HUD_DISMISS_MS: u32 = 1400;
     const POPUP_DISMISS_MS: u32 = 2800;
 
@@ -297,6 +297,10 @@ mod win_app {
         /// Interactive live screen Color Eyedropper mode (hover anywhere, Left-Click to copy, Esc/Right-Click to cancel).
         eyedropper_active: bool,
         eyedropper_arm_released: bool,
+        /// Lazily-started macOS Liquid Glass Dock runtime (None when `settings.dock.enabled == false`).
+        dock: Option<neux_dock::DockRuntime>,
+        /// Cached decoded RGBA album art `(art_hash, (width, height, rgba8))` for Neux Dock.
+        dock_art_cache: Option<(String, (u32, u32, Vec<u8>))>,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -770,7 +774,8 @@ mod win_app {
             self.agenda
                 .refresh_if_due(&self.tokio_rt, &self.bus, &self.settings.todo.calendar_ics_url);
             let w = &self.settings.widgets;
-            if w.left == "weather" || w.right == "weather" {
+            let dock_weather = self.settings.dock.enabled && self.settings.dock.widgets.weather;
+            if w.left == "weather" || w.right == "weather" || dock_weather {
                 self.weather.refresh_if_due(
                     &self.tokio_rt,
                     &self.bus,
@@ -1573,11 +1578,12 @@ mod win_app {
                 && self.pages.focus.timer.phase == crate::services::focus::Phase::Focus
         }
 
-        /// 1 Hz: sample SystemPulse only when compact telemetry or the system_pulse widget is active.
+        /// 1 Hz: sample SystemPulse only when compact telemetry, the system_pulse widget, or Dock sys_stats is active.
         fn tick_sys_pulse(&mut self) {
             let need = self.settings.general.compact_sys_pulse
                 || self.settings.widgets.left == "system_pulse"
-                || self.settings.widgets.right == "system_pulse";
+                || self.settings.widgets.right == "system_pulse"
+                || (self.settings.dock.enabled && self.settings.dock.widgets.sys_stats);
             if need {
                 self.sys_pulse = self.sys_pulse_sampler.sample();
             }
@@ -1844,6 +1850,14 @@ mod win_app {
             }
         }
 
+        fn needs_high_fps(&self) -> bool {
+            self.eyedropper_active
+                || !self.springs.is_settled()
+                || self.motion.is_animating()
+                || self.ctl_motion.borrow().is_animating()
+                || self.webcam_mirror.is_some()
+        }
+
         fn needs_continuous_animation(&self) -> bool {
             if self.eyedropper_active {
                 return true;
@@ -1899,21 +1913,22 @@ mod win_app {
 
         fn ensure_anim_timer(&mut self) {
             if !self.anim_timer_active {
-                unsafe {
-                    let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
-                }
                 self.anim_timer_active = true;
                 self.last_frame = Instant::now();
+                // Safety fallback timer so animations never freeze during Win32 modal loops
+                // (e.g. window drag, context menu, or file picker); killed immediately on settle.
+                unsafe {
+                    let _ = SetTimer(self.hwnd, TIMER_ANIM, 33, None);
+                }
             }
         }
 
         fn stop_anim_timer_if_idle(&mut self) {
             if self.anim_timer_active && !self.needs_continuous_animation() {
+                self.anim_timer_active = false;
                 unsafe {
                     let _ = KillTimer(self.hwnd, TIMER_ANIM);
                 }
-                self.anim_timer_active = false;
-                self.compositor.trim_gpu();
             }
         }
 
@@ -1946,6 +1961,7 @@ mod win_app {
                     geom.height.max(1) as u32,
                     geom.effective_scale as f32,
                 );
+                // Re-render immediately so the resized swapchain shows crisp centered content
                 self.ensure_anim_timer();
             }
         }
@@ -2055,7 +2071,18 @@ mod win_app {
             self.motion.spring("gesture_nx", nudge, MotionPreset::Bump);
 
             let pill = self.current_pill_rect();
-            self.compositor.update_hit_region(&pill);
+            let target_pill = PillRect::centered(
+                self.springs.width.target,
+                self.springs.height.target,
+                self.springs.corner_radius.target,
+                self.springs.top_offset.target,
+                self.is_classic(),
+            );
+            self.compositor.update_hit_region_smooth(
+                &pill,
+                &target_pill,
+                self.springs.is_settled(),
+            );
 
             let want_glass = self.settings.appearance.glass
                 && self.win_transparency
@@ -2088,12 +2115,17 @@ mod win_app {
             let expanded_opacity = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
             let anim_secs = self.start_time.elapsed().as_secs_f32();
 
-            // F4 music pulse: thread captures only while compact + playing + enabled + motion allowed.
-            let pulse_on = self.settings.appearance.music_pulse
+            // F4 music pulse: thread captures while compact island pulse or Dock audio wave is active.
+            let dock_wave_on = self.settings.dock.enabled
+                && self.settings.dock.widgets.audio_wave
+                && self.media.has_session
+                && self.media.playing;
+            let pulse_on = (self.settings.appearance.music_pulse
                 && !reduced
                 && !expanded
                 && self.media.has_session
-                && self.media.playing;
+                && self.media.playing)
+                || dock_wave_on;
             self.audio_pulse_gate.set_active(pulse_on);
             let pulse_lvl = self.motion.spring(
                 "pulse_lvl",
@@ -2612,13 +2644,24 @@ mod win_app {
                         self.media_snapshot_at = Instant::now();
                         self.maybe_fetch_lyrics();
                         self.sync_target_springs();
+                        self.push_dock_media();
                         need_render = true;
                     }
                     AppEvent::BatteryChanged(bat) => {
                         self.battery = bat;
+                        self.push_dock_sys_stats();
                         need_render = true;
                     }
                     AppEvent::Hud(hud) => {
+                        if hud.kind == "volume" {
+                            if let Some(dock) = &self.dock {
+                                dock.update_live_data(neux_dock::DockLiveData {
+                                    master_volume: Some(hud.value.clamp(0.0, 1.0)),
+                                    master_muted: hud.muted,
+                                    ..Default::default()
+                                });
+                            }
+                        }
                         // Transient indicators never show over the expanded island.
                         if self.overlay_state.is_expanded() {
                             continue;
@@ -2689,6 +2732,7 @@ mod win_app {
                     }
                     AppEvent::CalendarUpdated(events) => {
                         self.pages.ical = events;
+                        self.push_dock_calendar();
                         need_render = true;
                     }
                     AppEvent::SettingsChanged => {
@@ -2704,9 +2748,15 @@ mod win_app {
                             .recompute(&self.settings.prayer, Local::now().naive_local());
                         self.service_registry
                             .sync_with_settings(&self.bus, &self.settings);
+                        self.sync_dock_runtime();
+                        self.push_dock_prayer();
+                        self.sync_island_visibility();
                         self.reposition_and_resize();
                         self.sync_target_springs();
                         need_render = true;
+                    }
+                    AppEvent::FullscreenChanged { .. } => {
+                        self.sync_island_visibility();
                     }
                     AppEvent::MonitorsChanged => {
                         self.reposition_and_resize();
@@ -2716,15 +2766,18 @@ mod win_app {
                         if track_key == self.lyrics_track_key {
                             self.lyrics = Some(lyrics);
                             self.sync_target_springs();
+                            self.push_dock_media();
                             need_render = true;
                         }
                     }
                     AppEvent::ShelfUpdated(items) => {
                         self.shelf_items = items;
+                        self.push_dock_shelf();
                         need_render = true;
                     }
                     AppEvent::ClipboardUpdated(items) => {
                         self.on_clipboard_items(items);
+                        self.push_dock_clipboard();
                         need_render = true;
                     }
                     AppEvent::ClipboardImage => {
@@ -2789,9 +2842,12 @@ mod win_app {
                         }
                         self.notifs_initialized = true;
                         self.notifications = items;
+                        self.push_dock_notifications();
                         need_render = true;
                     }
                     AppEvent::DataRefreshed => {
+                        self.push_dock_weather();
+                        self.push_dock_calendar();
                         need_render = true;
                     }
                     AppEvent::HotkeyAskXarr => self.open_ask(None),
@@ -2810,6 +2866,9 @@ mod win_app {
                         if onset {
                             self.motion.snap("pulse_kick", 1.0);
                         }
+                        if self.dock.is_some() {
+                            self.push_dock_media();
+                        }
                         need_render |= self.audio_pulse_gate.is_active();
                     }
                     AppEvent::Activity(m) => {
@@ -2818,6 +2877,7 @@ mod win_app {
                     }
                     AppEvent::SysPulseUpdated(p) => {
                         self.sys_pulse = p;
+                        self.push_dock_sys_stats();
                         need_render = true;
                     }
                     AppEvent::PrivacyChanged { mic, cam } => {
@@ -2852,11 +2912,21 @@ mod win_app {
                         self.handle_preview_event(kind);
                         need_render = true;
                     }
+                    AppEvent::DockEmergencyRestore => {
+                        self.shutdown_dock_and_restore_shell();
+                        if self.settings.dock.enabled {
+                            let _ = self.settings_store.update_patch(serde_json::json!({
+                                "dock": { "enabled": false }
+                            }));
+                            self.settings = self.settings_store.get();
+                            self.reposition_and_resize();
+                        }
+                    }
                     AppEvent::RequestExit => unsafe {
+                        self.shutdown_dock_and_restore_shell();
                         let _ = DestroyWindow(self.hwnd);
                         return;
                     },
-                    _ => {}
                 }
             }
 
@@ -2946,9 +3016,413 @@ mod win_app {
                         LPARAM(0),
                     );
                 },
+                TrayCommand::RestoreWindowsTaskbar => {
+                    self.bus.emit(AppEvent::DockEmergencyRestore);
+                }
                 TrayCommand::Exit => unsafe {
+                    self.shutdown_dock_and_restore_shell();
                     let _ = DestroyWindow(self.hwnd);
                 },
+            }
+        }
+
+        fn build_dock_callbacks(&self) -> neux_dock::DockCallbacks {
+            let bus_settings = self.bus.clone();
+            let bus_ask = self.bus.clone();
+            let bus_toggle = self.bus.clone();
+            let bus_cfg = self.bus.clone();
+            let store_cfg = Arc::clone(&self.settings_store);
+            let bus_restore = self.bus.clone();
+            let bus_vol = self.bus.clone();
+            let bus_quit = self.bus.clone();
+            neux_dock::DockCallbacks {
+                on_open_settings: Some(Arc::new(move || {
+                    bus_settings.emit(AppEvent::TrayAction(TrayCommand::OpenSettings));
+                })),
+                on_open_ask_neux: Some(Arc::new(move || {
+                    bus_ask.emit(AppEvent::HotkeyAskXarr);
+                })),
+                on_toggle_notch: Some(Arc::new(move || {
+                    bus_toggle.emit(AppEvent::TrayAction(TrayCommand::ToggleExpand));
+                })),
+                on_config_changed: Some(Arc::new(move |cfg| {
+                    if let Ok(val) = serde_json::to_value(&cfg) {
+                        let _ = store_cfg.update_patch(serde_json::json!({ "dock": val }));
+                        bus_cfg.emit(AppEvent::SettingsChanged);
+                    }
+                })),
+                on_emergency_restore: Some(Arc::new(move || {
+                    bus_restore.emit(AppEvent::DockEmergencyRestore);
+                })),
+                on_volume_changed: Some(Arc::new(move |vol, muted| {
+                    let v = vol.clamp(0.0, 1.0);
+                    let at_bound = if v <= 0.001 {
+                        Some("min".to_string())
+                    } else if v >= 0.999 {
+                        Some("max".to_string())
+                    } else {
+                        None
+                    };
+                    bus_vol.emit(AppEvent::Hud(HudEventPayload {
+                        kind: "volume".to_string(),
+                        value: v,
+                        muted: Some(muted),
+                        active: None,
+                        label: None,
+                        at_bound,
+                    }));
+                })),
+                on_quit_app: Some(Arc::new(move || {
+                    bus_quit.emit(AppEvent::TrayAction(TrayCommand::Exit));
+                })),
+            }
+        }
+
+        fn sync_dock_runtime(&mut self) {
+            if self.settings.dock.enabled {
+                let mut cfg = self.settings.dock.clone();
+                cfg.widgets.photo_gif = self.settings.general.photo_gif_enabled;
+                if let Some(dock) = &self.dock {
+                    dock.update_config(cfg);
+                    dock.update_live_data(neux_dock::DockLiveData {
+                        user_profile_name: Some(self.settings.general.profile_name.clone()),
+                        user_profile_avatar: Some(self.settings.general.profile_avatar_path.clone()),
+                        photo_gif_path: Some(self.settings.general.photo_gif_path.clone()),
+                        ..Default::default()
+                    });
+                } else {
+                    let cb = self.build_dock_callbacks();
+                    match neux_dock::DockRuntime::start(cfg, cb) {
+                        Ok(rt) => {
+                            self.dock = Some(rt);
+                            self.push_dock_live_data_full();
+                        }
+                        Err(e) => eprintln!("Neux Dock start failed: {e}"),
+                    }
+                }
+            } else if let Some(mut dock) = self.dock.take() {
+                dock.shutdown();
+            }
+        }
+
+        fn build_dock_media(&mut self) -> neux_dock::DockLiveMedia {
+            let elapsed_ms = self.media_snapshot_at.elapsed().as_millis() as u64;
+            let pos_ms = extrapolate_position(
+                self.media.position_ms,
+                self.media.duration_ms,
+                self.media.playing,
+                elapsed_ms,
+            );
+            let album_art_rgba = match self.media.art_hash.as_deref() {
+                Some(hash) => {
+                    let cached_hit = self
+                        .dock_art_cache
+                        .as_ref()
+                        .is_some_and(|(h, _)| h == hash);
+                    if !cached_hit {
+                        let decoded = self
+                            .media_ctrl
+                            .art_cache
+                            .get(hash)
+                            .and_then(|a| decode_album_art_rgba(&a.bytes));
+                        self.dock_art_cache = decoded.map(|px| (hash.to_string(), px));
+                    }
+                    self.dock_art_cache.as_ref().map(|(_, px)| px.clone())
+                }
+                None => {
+                    self.dock_art_cache = None;
+                    None
+                }
+            };
+            let lrc_lyrics = self.lyrics.as_ref().and_then(|l| {
+                if !l.synced.is_empty() {
+                    let mut out = String::new();
+                    for line in &l.synced {
+                        let mins = line.time_ms / 60_000;
+                        let secs = (line.time_ms % 60_000) / 1_000;
+                        let centis = (line.time_ms % 1_000) / 10;
+                        out.push_str(&format!("[{:02}:{:02}.{:02}]{}\n", mins, secs, centis, line.text));
+                    }
+                    Some(out)
+                } else {
+                    l.plain.clone()
+                }
+            });
+            neux_dock::DockLiveMedia {
+                title: self.media.title.clone(),
+                artist: self.media.artist.clone(),
+                album: self.media.album.clone(),
+                playing: self.media.has_session && self.media.playing,
+                position_ms: pos_ms,
+                duration_ms: self.media.duration_ms,
+                audio_level: self.audio_level,
+                album_art_rgba,
+                lrc_lyrics,
+            }
+        }
+
+        fn build_dock_weather(&self) -> Option<neux_dock::DockLiveWeather> {
+            let w = self.weather.get()?;
+            let location = if self.settings.prayer.city.trim().is_empty() {
+                "Local Weather".to_string()
+            } else {
+                self.settings.prayer.city.clone()
+            };
+            let hourly = w
+                .hourly
+                .iter()
+                .take(6)
+                .map(|h| neux_dock::HourlyForecastSlot {
+                    hour_label: h.hour_label.clone(),
+                    temp_c: h.temp_c as f32,
+                    condition: map_weather_condition(&h.symbol_code, &h.condition),
+                })
+                .collect();
+            let daily = w
+                .daily
+                .iter()
+                .take(7)
+                .map(|d| neux_dock::DailyForecastSlot {
+                    day_label: d.day_label.clone(),
+                    condition: map_weather_condition(&d.symbol_code, &d.condition),
+                    high_c: d.high_c as f32,
+                    low_c: d.low_c as f32,
+                    precip_pct: d.precip_pct,
+                })
+                .collect();
+            Some(neux_dock::DockLiveWeather {
+                location,
+                temp_c: w.temp_c as f32,
+                feels_like_c: w.feels_like_c.unwrap_or(w.temp_c) as f32,
+                humidity_pct: w.humidity.unwrap_or(50.0).clamp(0.0, 100.0).round() as u8,
+                wind_kph: w.wind_kmh.unwrap_or(0.0) as f32,
+                condition: map_weather_condition(&w.symbol_code, &w.condition),
+                use_fahrenheit: false,
+                hourly,
+                daily,
+            })
+        }
+
+        fn build_dock_shelf(&self) -> Vec<std::path::PathBuf> {
+            self.shelf_items
+                .iter()
+                .map(|it| std::path::PathBuf::from(&it.path))
+                .collect()
+        }
+
+        fn build_dock_calendar(&self) -> Vec<neux_dock::DockLiveCalendarEvent> {
+            use chrono::Datelike;
+            let items = self.agenda.items(&self.pages.todo);
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(idx, it)| {
+                    let d = it.when.date();
+                    let start_time = if it.all_day {
+                        "All day".to_string()
+                    } else {
+                        it.when.format("%H:%M").to_string()
+                    };
+                    neux_dock::DockLiveCalendarEvent {
+                        id: format!("agenda-{idx}-{}", d.format("%Y%m%d")),
+                        title: it.title,
+                        date_ymd: (d.year(), d.month(), d.day()),
+                        start_time,
+                        end_time: String::new(),
+                        location: None,
+                    }
+                })
+                .collect()
+        }
+
+        fn build_dock_audio_devices(&self) -> Vec<neux_dock::DockLiveAudioDevice> {
+            self.audio_devices
+                .iter()
+                .map(|d| neux_dock::DockLiveAudioDevice {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    is_default: d.is_default,
+                })
+                .collect()
+        }
+
+        fn build_dock_notifications(&self) -> Vec<neux_dock::DockLiveNotification> {
+            let show_preview = self.settings.today.notification_preview;
+            self.notifications
+                .iter()
+                .map(|raw| {
+                    let item = crate::platform::notifications::redact(raw, show_preview);
+                    let ts_label = chrono::DateTime::from_timestamp(item.timestamp, 0)
+                        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+                        .unwrap_or_default();
+                    neux_dock::DockLiveNotification {
+                        id: item.id,
+                        app_name: item.app_name,
+                        title: item.title,
+                        body: item.body,
+                        timestamp_label: ts_label,
+                    }
+                })
+                .collect()
+        }
+
+        fn build_dock_sys_stats(&self) -> neux_dock::DockLiveSysStats {
+            neux_dock::DockLiveSysStats {
+                cpu_pct: self.sys_pulse.cpu_pct,
+                ram_pct: self.sys_pulse.ram_pct,
+                ram_used_gb: self.sys_pulse.ram_used_gb,
+                ram_total_gb: self.sys_pulse.ram_total_gb,
+                net_down_mbps: self.sys_pulse.net_down_kbps / 1000.0,
+                net_up_mbps: self.sys_pulse.net_up_kbps / 1000.0,
+                battery_percent: self.battery.has_battery.then_some(self.battery.percent),
+                on_ac_power: self.battery.plugged_in || self.battery.charging,
+            }
+        }
+
+        fn build_dock_clipboard(&self) -> Vec<String> {
+            self.clip_items.iter().map(|it| it.text.clone()).collect()
+        }
+
+        fn build_dock_prayer_schedule(&self) -> Vec<(String, String, bool)> {
+            let now = Local::now().naive_local();
+            let next = self.prayer_rt.next(now);
+            self.prayer_rt
+                .day
+                .times
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    (
+                        PRAYER_NAMES[i].to_string(),
+                        t.format("%H:%M").to_string(),
+                        i == next.idx,
+                    )
+                })
+                .collect()
+        }
+
+        fn push_dock_live_data_full(&mut self) {
+            if self.dock.is_none() {
+                return;
+            }
+            if self.audio_devices.is_empty() {
+                self.audio_devices = crate::platform::audio_devices::list_output_devices();
+            }
+            let data = neux_dock::DockLiveData {
+                media: Some(self.build_dock_media()),
+                weather: self.build_dock_weather(),
+                shelf_paths: Some(self.build_dock_shelf()),
+                calendar_events: Some(self.build_dock_calendar()),
+                audio_devices: Some(self.build_dock_audio_devices()),
+                notifications: Some(self.build_dock_notifications()),
+                sys_stats: Some(self.build_dock_sys_stats()),
+                master_volume: None,
+                master_muted: None,
+                clipboard_items: Some(self.build_dock_clipboard()),
+                prayer_schedule: Some(self.build_dock_prayer_schedule()),
+                user_profile_name: Some(self.settings.general.profile_name.clone()),
+                user_profile_avatar: Some(self.settings.general.profile_avatar_path.clone()),
+                photo_gif_path: Some(self.settings.general.photo_gif_path.clone()),
+            };
+            if let Some(dock) = &self.dock {
+                dock.update_live_data(data);
+            }
+        }
+
+        fn push_dock_media(&mut self) {
+            if self.dock.is_none() {
+                return;
+            }
+            let media = self.build_dock_media();
+            if let Some(dock) = &self.dock {
+                dock.update_live_data(neux_dock::DockLiveData {
+                    media: Some(media),
+                    ..Default::default()
+                });
+            }
+        }
+
+        fn push_dock_weather(&self) {
+            let Some(dock) = &self.dock else { return };
+            if let Some(weather) = self.build_dock_weather() {
+                dock.update_live_data(neux_dock::DockLiveData {
+                    weather: Some(weather),
+                    ..Default::default()
+                });
+            }
+        }
+
+        fn push_dock_shelf(&self) {
+            let Some(dock) = &self.dock else { return };
+            dock.update_live_data(neux_dock::DockLiveData {
+                shelf_paths: Some(self.build_dock_shelf()),
+                ..Default::default()
+            });
+        }
+
+        fn push_dock_calendar(&self) {
+            let Some(dock) = &self.dock else { return };
+            dock.update_live_data(neux_dock::DockLiveData {
+                calendar_events: Some(self.build_dock_calendar()),
+                ..Default::default()
+            });
+        }
+
+        fn push_dock_audio_devices(&self) {
+            let Some(dock) = &self.dock else { return };
+            dock.update_live_data(neux_dock::DockLiveData {
+                audio_devices: Some(self.build_dock_audio_devices()),
+                ..Default::default()
+            });
+        }
+
+        fn push_dock_notifications(&self) {
+            let Some(dock) = &self.dock else { return };
+            dock.update_live_data(neux_dock::DockLiveData {
+                notifications: Some(self.build_dock_notifications()),
+                ..Default::default()
+            });
+        }
+
+        fn push_dock_sys_stats(&self) {
+            let Some(dock) = &self.dock else { return };
+            dock.update_live_data(neux_dock::DockLiveData {
+                sys_stats: Some(self.build_dock_sys_stats()),
+                ..Default::default()
+            });
+        }
+
+        fn push_dock_clipboard(&self) {
+            let Some(dock) = &self.dock else { return };
+            dock.update_live_data(neux_dock::DockLiveData {
+                clipboard_items: Some(self.build_dock_clipboard()),
+                ..Default::default()
+            });
+        }
+
+        fn push_dock_prayer(&self) {
+            let Some(dock) = &self.dock else { return };
+            dock.update_live_data(neux_dock::DockLiveData {
+                prayer_schedule: Some(self.build_dock_prayer_schedule()),
+                ..Default::default()
+            });
+        }
+
+        fn shutdown_dock_and_restore_shell(&mut self) {
+            if let Some(mut dock) = self.dock.take() {
+                dock.shutdown();
+            }
+            neux_dock::shell::emergency_restore_windows_shell();
+        }
+
+        fn sync_island_visibility(&self) {
+            let fs_hidden = self.overlay_state.fullscreen_hidden.load(Ordering::Relaxed);
+            let show = self.settings.general.island_enabled && !fs_hidden;
+            unsafe {
+                let _ = ShowWindow(
+                    self.hwnd,
+                    if show { SW_SHOWNOACTIVATE } else { SW_HIDE },
+                );
             }
         }
 
@@ -3191,6 +3665,7 @@ mod win_app {
                 {
                     let _ = crate::platform::audio_devices::set_default_output_device(&dev_id);
                     self.audio_devices = crate::platform::audio_devices::list_output_devices();
+                    self.push_dock_audio_devices();
                     self.render_frame();
                     return;
                 }
@@ -3268,6 +3743,7 @@ mod win_app {
                     self.audio_picker_open = !self.audio_picker_open;
                     if self.audio_picker_open {
                         self.audio_devices = crate::platform::audio_devices::list_output_devices();
+                        self.push_dock_audio_devices();
                     }
                 } else {
                     self.toggle_system_mute();
@@ -3514,7 +3990,10 @@ mod win_app {
                 qr_share: None,
                 eyedropper_active: false,
                 eyedropper_arm_released: false,
+                dock: None,
+                dock_art_cache: None,
             };
+            app_state.sync_dock_runtime();
             app_state.agenda.refresh_if_due(
                 &app_state.tokio_rt,
                 &app_state.bus,
@@ -3535,8 +4014,18 @@ mod win_app {
             .into();
             let _ = RegisterDragDrop(hwnd, &drop_target);
 
-            // Show without stealing focus and start 1-second clock timer.
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // Register global emergency shell restore hotkey (Ctrl+Alt+Shift+R).
+            let _ = neux_dock::shell::register_emergency_hotkey(hwnd.0 as isize);
+
+            // Show without stealing focus (when Island is enabled) and start 1-second clock timer.
+            let _ = ShowWindow(
+                hwnd,
+                if settings.general.island_enabled {
+                    SW_SHOWNOACTIVATE
+                } else {
+                    SW_HIDE
+                },
+            );
             let _ = SetTimer(hwnd, TIMER_CLOCK, CLOCK_TICK_MS, None);
 
             // Spawn background platform services.
@@ -3600,19 +4089,76 @@ mod win_app {
                 }
             }
 
+            // Hybrid 0%-CPU-idle / native-refresh-rate DWM VSync message loop:
+            // - Idle: blocks on GetMessageW (0% CPU)
+            // - Animating: drains PeekMessageW without input starvation, then renders 1 VSync-paced frame
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            loop {
+                let animating = APP.with(|cell| {
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|b| b.as_ref().map(|app| app.anim_timer_active))
+                        .unwrap_or(false)
+                });
+                if animating {
+                    let mut quit = false;
+                    while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                        if msg.message == WM_QUIT {
+                            quit = true;
+                            break;
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if quit {
+                        break;
+                    }
+                    let t0 = Instant::now();
+                    let (rendered, high_fps) = APP.with(|cell| {
+                        let Ok(mut borrow) = cell.try_borrow_mut() else {
+                            return (false, false);
+                        };
+                        let Some(app) = borrow.as_mut() else {
+                            return (false, false);
+                        };
+                        if app.anim_timer_active {
+                            app.tick_eyedropper();
+                            app.render_frame();
+                            (true, app.needs_high_fps())
+                        } else {
+                            (false, false)
+                        }
+                    });
+                    // Pace frames cleanly: ~120 FPS (8ms) during spring/morph motion,
+                    // ~60 FPS (16ms) during steady background equalizer/lyrics (never spin at 250+ FPS).
+                    if rendered {
+                        let target = if high_fps {
+                            std::time::Duration::from_millis(8)
+                        } else {
+                            std::time::Duration::from_millis(16)
+                        };
+                        if let Some(rem) = target.checked_sub(t0.elapsed()) {
+                            std::thread::sleep(rem);
+                        }
+                    }
+                } else {
+                    if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+                        break;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
 
             service_registry.stop_all();
+            neux_dock::shell::unregister_emergency_hotkey(hwnd.0 as isize);
             let _ = RevokeDragDrop(hwnd);
             drop(drop_target);
             remove_tray_icon(hwnd);
             APP.with(|cell| {
                 *cell.borrow_mut() = None;
             });
+            neux_dock::shell::emergency_restore_windows_shell();
             OleUninitialize();
             CoUninitialize();
             Ok(())
@@ -3719,6 +4265,15 @@ mod win_app {
                             app.tick_c2();
                             app.tick_quick();
                             app.tick_sys_pulse();
+                            if app.dock.is_some() {
+                                app.push_dock_sys_stats();
+                                if clock_changed {
+                                    app.push_dock_prayer();
+                                }
+                                if app.media.has_session && app.media.playing {
+                                    app.push_dock_media();
+                                }
+                            }
                             let prev_trans = app.win_transparency;
                             app.win_transparency = windows_transparency_enabled();
                             if app.settings.display.monitor_mode == "follow_cursor" {
@@ -4070,7 +4625,18 @@ mod win_app {
                     app.render_frame();
                     handled = true;
                 }
+                WM_HOTKEY
+                    if wparam.0 as i32 == neux_dock::shell::EMERGENCY_RESTORE_HOTKEY_ID =>
+                {
+                    app.bus.emit(AppEvent::DockEmergencyRestore);
+                    handled = true;
+                }
+                WM_ENDSESSION => {
+                    app.shutdown_dock_and_restore_shell();
+                    handled = true;
+                }
                 WM_DESTROY => {
+                    app.shutdown_dock_and_restore_shell();
                     let _ = KillTimer(hwnd, TIMER_ANIM);
                     let _ = KillTimer(hwnd, TIMER_CLOCK);
                     PostQuitMessage(0);
@@ -4118,6 +4684,80 @@ mod win_app {
             LRESULT(0)
         } else {
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    fn map_weather_condition(
+        symbol_code: &str,
+        condition: &str,
+    ) -> neux_dock::widgets::WeatherCondition {
+        use neux_dock::widgets::WeatherCondition;
+        let s = symbol_code.to_ascii_lowercase();
+        let c = condition.to_ascii_lowercase();
+        if s.contains("thunder") || c.contains("storm") || c.contains("thunder") {
+            WeatherCondition::Storm
+        } else if s.contains("snow") || s.contains("sleet") || c.contains("snow") {
+            WeatherCondition::Snow
+        } else if s.contains("rain") || s.contains("drizzle") || c.contains("rain") {
+            WeatherCondition::Rain
+        } else if s.contains("fog") || c.contains("fog") || c.contains("mist") {
+            WeatherCondition::Fog
+        } else if s.contains("partlycloudy") || s.contains("fair") || c.contains("partly") {
+            WeatherCondition::PartlyCloudy
+        } else if s.contains("cloudy") || c.contains("cloud") || c.contains("overcast") {
+            WeatherCondition::Cloudy
+        } else {
+            WeatherCondition::Clear
+        }
+    }
+
+    fn decode_album_art_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+        use windows::Win32::Graphics::Imaging::D2D::IWICImagingFactory2;
+        use windows::Win32::Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+            WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+            WICDecodeMetadataCacheOnDemand,
+        };
+        use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+        if bytes.is_empty() {
+            return None;
+        }
+        unsafe {
+            let wic: IWICImagingFactory2 =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let stream = wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = wic
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let conv = wic.CreateFormatConverter().ok()?;
+            conv.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppRGBA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+            let (mut w, mut h) = (0u32, 0u32);
+            conv.GetSize(&mut w, &mut h).ok()?;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let target = 64u32;
+            let scaler = wic.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(&conv, target, target, WICBitmapInterpolationModeFant)
+                .ok()?;
+            let stride = target * 4;
+            let mut rgba = vec![0u8; (stride * target) as usize];
+            scaler
+                .CopyPixels(std::ptr::null(), stride, &mut rgba)
+                .ok()?;
+            Some((target, target, rgba))
         }
     }
 }

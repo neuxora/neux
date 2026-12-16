@@ -1,11 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+  ".",
+  "crates/neux-glass-wgpu",
+  "crates/neux-dock",
+]
+
 [package]
 name = "neux"
-version = "1.0.8"
+version = "1.0.9"
 description = "Neux — Pure native Rust Liquid Glass Dynamic Island for Windows, by neuxie"
 authors = ["neuxie"]
 edition = "2021"
 
 [dependencies]
+neux-dock = { path = "crates/neux-dock" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
