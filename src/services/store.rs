@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 pub const DEFAULT_PAGE_ORDER: [&str; 10] = [
     "music",
@@ -16,6 +16,15 @@ pub const DEFAULT_PAGE_ORDER: [&str; 10] = [
     "water",
     "today",
     "widgets",
+    "prayer",
+];
+
+pub const DEFAULT_HIDDEN_PAGES: [&str; 6] = [
+    "notes",
+    "pomodoro",
+    "todo",
+    "water",
+    "today",
     "prayer",
 ];
 
@@ -215,7 +224,10 @@ impl Default for PagesSettings {
     fn default() -> Self {
         Self {
             order: DEFAULT_PAGE_ORDER.iter().map(|s| (*s).to_string()).collect(),
-            hidden: Vec::new(),
+            hidden: DEFAULT_HIDDEN_PAGES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
         }
     }
 }
@@ -631,15 +643,16 @@ pub fn merge_json(base: &mut Value, patch: Value) {
     }
 }
 
-/// Migrate older or partially populated settings JSON into `SettingsState` v1.
+/// Migrate older or partially populated settings JSON into `SettingsState` v2.
 pub fn migrate_settings(mut raw: Value) -> SettingsState {
     let mut base = serde_json::to_value(SettingsState::default()).unwrap_or(Value::Null);
+    let raw_schema_ver = raw
+        .as_object()
+        .and_then(|obj| obj.get("schemaVersion"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     if let Some(obj) = raw.as_object_mut() {
-        let ver = obj
-            .get("schemaVersion")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        if ver < CURRENT_SCHEMA_VERSION as u64 {
+        if raw_schema_ver < CURRENT_SCHEMA_VERSION as u64 {
             obj.insert(
                 "schemaVersion".to_string(),
                 Value::from(CURRENT_SCHEMA_VERSION),
@@ -648,6 +661,12 @@ pub fn migrate_settings(mut raw: Value) -> SettingsState {
     }
     merge_json(&mut base, raw);
     let mut state: SettingsState = serde_json::from_value(base).unwrap_or_default();
+    if raw_schema_ver < 2 && state.pages.hidden.is_empty() {
+        state.pages.hidden = DEFAULT_HIDDEN_PAGES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
     sanitize_settings(&mut state);
     state
 }
@@ -726,7 +745,17 @@ impl SettingsStore {
                 .ok()
                 .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             {
-                Some(val) => migrate_settings(val),
+                Some(val) => {
+                    let raw_ver = val
+                        .get("schemaVersion")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let migrated = migrate_settings(val);
+                    if raw_ver < CURRENT_SCHEMA_VERSION as u64 {
+                        let _ = write_json_atomic(&path, &migrated);
+                    }
+                    migrated
+                }
                 None => SettingsState::default(),
             }
         } else {
@@ -786,14 +815,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn default_settings_has_schema_v1_and_ten_pages() {
+    fn default_settings_has_schema_v2_and_four_active_pages() {
         let s = SettingsState::default();
         assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(s.schema_version, 2);
         assert_eq!(s.pages.order.len(), 10);
         assert_eq!(s.pages.order[0], "music");
         assert_eq!(s.pages.order[1], "shortcuts");
         assert_eq!(s.pages.order[3], "notes");
         assert_eq!(s.pages.order[9], "prayer");
+        let expected_hidden: Vec<String> = DEFAULT_HIDDEN_PAGES
+            .iter()
+            .map(|p| (*p).to_string())
+            .collect();
+        assert_eq!(s.pages.hidden, expected_hidden);
+        let visible: Vec<&str> = s
+            .pages
+            .order
+            .iter()
+            .map(|p| p.as_str())
+            .filter(|p| !s.pages.hidden.iter().any(|h| h == p))
+            .collect();
+        assert_eq!(visible, vec!["music", "shortcuts", "shelf", "widgets"]);
         assert_eq!(
             s.shortcuts.tiles,
             vec![
@@ -835,7 +878,7 @@ mod tests {
             }
         });
         let migrated = migrate_settings(legacy);
-        assert_eq!(migrated.schema_version, 1);
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
         assert!(migrated.general.minimal);
         assert_eq!(migrated.general.size, "115");
         assert!(migrated.general.hide_fullscreen); // default preserved
@@ -993,5 +1036,55 @@ mod tests {
         assert!(!target.join("data").join("extra.json").exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn schema_v1_to_v2_migration_handles_hidden_pages() {
+        let expected_hidden: Vec<String> = DEFAULT_HIDDEN_PAGES
+            .iter()
+            .map(|p| (*p).to_string())
+            .collect();
+
+        // 1) Legacy schemaVersion: 1 with hidden: [] migrates to schemaVersion: 2 + DEFAULT_HIDDEN_PAGES.
+        let v1_empty = migrate_settings(json!({
+            "schemaVersion": 1,
+            "pages": { "hidden": [] }
+        }));
+        assert_eq!(v1_empty.schema_version, 2);
+        assert_eq!(v1_empty.pages.hidden, expected_hidden);
+
+        // 2) Legacy schemaVersion: 1 with custom hidden: ["water"] preserves ["water"] and bumps to 2.
+        let v1_custom = migrate_settings(json!({
+            "schemaVersion": 1,
+            "pages": { "hidden": ["water"] }
+        }));
+        assert_eq!(v1_custom.schema_version, 2);
+        assert_eq!(v1_custom.pages.hidden, vec!["water".to_string()]);
+
+        // 3) schemaVersion: 2 with hidden: [] stays hidden: [].
+        let v2_empty = migrate_settings(json!({
+            "schemaVersion": 2,
+            "pages": { "hidden": [] }
+        }));
+        assert_eq!(v2_empty.schema_version, 2);
+        assert!(v2_empty.pages.hidden.is_empty());
+
+        // 4) SettingsStore::open_at persists v1 -> v2 migration immediately to disk.
+        let tmp = std::env::temp_dir().join(format!(
+            "neux_store_v1_migrate_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+        fs::write(&tmp, r#"{"schemaVersion":1,"pages":{"hidden":[]}}"#).unwrap();
+        let store = SettingsStore::open_at(tmp.clone());
+        assert_eq!(store.get().schema_version, 2);
+        assert_eq!(store.get().pages.hidden, expected_hidden);
+        let disk_raw: Value =
+            serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
+        assert_eq!(
+            disk_raw.get("schemaVersion").and_then(|v| v.as_u64()),
+            Some(2)
+        );
+        let _ = fs::remove_file(&tmp);
     }
 }

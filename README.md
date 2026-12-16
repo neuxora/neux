@@ -8,15 +8,15 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Latest Release](https://img.shields.io/badge/Release-v1.0.3-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v1.0.4-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
 [![Portable Size](https://img.shields.io/badge/Portable-4.75%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
-[![Installer Size](https://img.shields.io/badge/Installer-3.83%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.3.exe)
+[![Installer Size](https://img.shields.io/badge/Installer-3.83%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.4.exe)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-283%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-284%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.0.3 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.3.exe)**
+**[Download Windows Installer (v1.0.4 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.4.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -65,7 +65,7 @@ The compact island sits cleanly at the top center of your display and adapts aut
 
 ### All 10 Expanded Island Pages
 
-Hover (or click, if configured) the compact island to expand into a 10-page workspace. Every page can be reordered or hidden in **Settings → Pages**.
+Hover (or click, if configured) the compact island to expand into your workspace. Four core slides — **Music**, **Shortcuts**, **File Shelf & Clipboard**, and **Widgets Hub** — are enabled by default for a clean, focused dock, and all 10 pages can be toggled or reordered anytime in **Settings → Pages**.
 
 ![Expanded Pages 1](docs/screenshots/expanded-pages-1.png)
 
@@ -232,7 +232,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.0.3.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.3.exe)** (`3.83 MB`).
+Download and run **[Neux-Setup-1.0.4.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.4.exe)** (`3.83 MB`).
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -255,13 +255,13 @@ Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/n
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (283 tests)
+# Run the full unit test suite (284 tests)
 cargo test
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.0.3.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.0.4.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
@@ -286,7 +286,7 @@ All user data stays locally on your machine under `%APPDATA%\Neux`:
 
 | Path | Purpose |
 | :--- | :--- |
-| `%APPDATA%\Neux\settings.json` | Atomic JSON configuration (`schemaVersion: 1`) |
+| `%APPDATA%\Neux\settings.json` | Atomic JSON configuration (`schemaVersion: 2`) |
 | `%APPDATA%\Neux\ai.key.bin` | Windows DPAPI-encrypted Gemini API key (`CryptProtectData`, current-user scope) |
 | `%APPDATA%\Neux\data\` | Local JSON stores for Notes, To-dos, Focus, Water, Clipboard history, and File Shelf |
 
