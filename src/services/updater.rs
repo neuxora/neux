@@ -313,9 +313,10 @@ fn spawn_apply_helper(
     use std::process::{Command, Stdio};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     let dl = ps_quote(downloaded_exe);
+    let pid = std::process::id();
     let script = if is_installer {
         let relaunch_exe = current_exe
             .parent()
@@ -323,12 +324,13 @@ fn spawn_apply_helper(
             .unwrap_or_else(|| current_exe.to_path_buf());
         let relaunch = ps_quote(&relaunch_exe);
         format!(
-            "$p = Start-Process -FilePath {dl} -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS' -Wait -PassThru; \
-             if ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath {relaunch})) {{ Start-Process -FilePath {relaunch} }}"
+            "$pidToWait = {pid}; \
+             for ($i = 0; $i -lt 40; $i++) {{ if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 250 }}; \
+             $p = Start-Process -FilePath {dl} -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS' -Wait -PassThru; \
+             if ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath {relaunch})) {{ Remove-Item -LiteralPath {dl} -Force -ErrorAction SilentlyContinue; Start-Process -FilePath {relaunch} }}"
         )
     } else {
         let target = ps_quote(current_exe);
-        let pid = std::process::id();
         format!(
             "$pidToWait = {pid}; \
              for ($i = 0; $i -lt 60; $i++) {{ if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 250 }}; \
@@ -349,7 +351,7 @@ fn spawn_apply_helper(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map_err(|e| format!("Failed to launch update helper: {e}"))?;
 

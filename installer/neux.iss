@@ -3,7 +3,7 @@
 
 #define MyAppName "Neux"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.2"
+  #define MyAppVersion "1.0.3"
 #endif
 #define MyAppPublisher "neuxie"
 #define MyAppURL "https://github.com/neuxora/neux"
@@ -29,7 +29,6 @@ UninstallDisplayName={#MyAppName}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-AppMutex=Local\Neux.SingleInstance
 CloseApplications=force
 
 [Languages]
@@ -58,6 +57,7 @@ var
   ResultCode: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM neux.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
 end;
 
 function InitializeSetup(): Boolean;
