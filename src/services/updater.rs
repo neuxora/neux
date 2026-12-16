@@ -11,9 +11,37 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-/// GitHub Releases API endpoint for the latest Neux release.
+/// GitHub Releases API endpoint for the latest stable Neux release.
 pub const GITHUB_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/neuxora/neux/releases/latest";
+
+/// GitHub Releases API endpoint for recent Neux releases (used by the Beta channel).
+pub const GITHUB_RELEASES_LIST_URL: &str =
+    "https://api.github.com/repos/neuxora/neux/releases?per_page=15";
+
+/// Update release channel configured in `UpdatesSettings::channel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub fn from_setting(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("beta") {
+            Self::Beta
+        } else {
+            Self::Stable
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+}
 
 const CHECK_TIMEOUT_SECS: u64 = 10;
 const DOWNLOAD_TIMEOUT_SECS: u64 = 120;
@@ -33,6 +61,8 @@ pub struct ReleaseInfo {
     pub installer_url: Option<String>,
     /// Direct download URL for the portable binary (`neux.exe`), if attached.
     pub portable_url: Option<String>,
+    /// True when the release is marked as a GitHub pre-release or carries a SemVer pre-release suffix.
+    pub prerelease: bool,
 }
 
 /// Result of checking GitHub Releases against the running Neux version.
@@ -47,6 +77,10 @@ struct GitHubReleasePayload {
     tag_name: String,
     #[serde(default)]
     html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     assets: Vec<GitHubAssetPayload>,
 }
@@ -80,16 +114,70 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Parse a semantic version string (`major.minor.patch`), tolerating a leading `v`/`V` and
-/// stripping any `-prerelease` or `+build` suffix.
-pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreIdent {
+    Numeric(u64),
+    Alpha(String),
+}
+
+impl Ord for PreIdent {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::Alpha(_)) => std::cmp::Ordering::Less,
+            (Self::Alpha(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FullSemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<PreIdent>,
+}
+
+impl Ord for FullSemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let core = (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch));
+        if core != std::cmp::Ordering::Equal {
+            return core;
+        }
+        // SemVer 2.0.0: a normal version has higher precedence than a pre-release version.
+        match (self.pre.is_empty(), other.pre.is_empty()) {
+            (true, true) => std::cmp::Ordering::Equal,
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            (false, false) => self.pre.cmp(&other.pre),
+        }
+    }
+}
+
+impl PartialOrd for FullSemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver_full(s: &str) -> Option<FullSemVer> {
     let trimmed = s.trim();
     let no_v = trimmed
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed);
     let no_build = no_v.split('+').next()?;
-    let core = no_build.split('-').next()?;
+    let (core, pre_str) = match no_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (no_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -97,12 +185,41 @@ pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    let mut pre = Vec::new();
+    if let Some(p) = pre_str {
+        if p.is_empty() {
+            return None;
+        }
+        for seg in p.split('.') {
+            if seg.is_empty() {
+                return None;
+            }
+            if let Ok(num) = seg.parse::<u64>() {
+                pre.push(PreIdent::Numeric(num));
+            } else {
+                pre.push(PreIdent::Alpha(seg.to_ascii_lowercase()));
+            }
+        }
+    }
+    Some(FullSemVer {
+        major,
+        minor,
+        patch,
+        pre,
+    })
 }
 
-/// Return `true` when `latest` is strictly newer than `current` by semantic version comparison.
+/// Parse a semantic version string (`major.minor.patch`), tolerating a leading `v`/`V` and
+/// stripping any `-prerelease` or `+build` suffix.
+pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
+    let parsed = parse_semver_full(s)?;
+    Some((parsed.major, parsed.minor, parsed.patch))
+}
+
+/// Return `true` when `latest` is strictly newer than `current` by SemVer 2.0 comparison
+/// (including pre-release ordering: `1.1.0 > 1.1.0-beta.2 > 1.1.0-beta.1 > 1.0.5`).
 pub fn is_newer(latest: &str, current: &str) -> bool {
-    match (parse_semver(latest), parse_semver(current)) {
+    match (parse_semver_full(latest), parse_semver_full(current)) {
         (Some(l), Some(c)) => l > c,
         _ => false,
     }
@@ -139,14 +256,10 @@ pub fn select_asset_url(info: &ReleaseInfo, installed: bool) -> Option<(&str, bo
     }
 }
 
-/// Parse a GitHub Releases API `/releases/latest` JSON body into [`ReleaseInfo`].
-pub fn parse_github_release_json(body: &str) -> Result<ReleaseInfo, String> {
-    let payload: GitHubReleasePayload =
-        serde_json::from_str(body).map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+fn release_info_from_payload(payload: GitHubReleasePayload) -> Result<ReleaseInfo, String> {
     let tag_name = payload.tag_name.trim().to_string();
-    if tag_name.is_empty() || parse_semver(&tag_name).is_none() {
-        return Err(format!("Unsupported release tag: {tag_name:?}"));
-    }
+    let parsed = parse_semver_full(&tag_name)
+        .ok_or_else(|| format!("Unsupported release tag: {tag_name:?}"))?;
     let version = tag_name
         .strip_prefix('v')
         .or_else(|| tag_name.strip_prefix('V'))
@@ -169,13 +282,56 @@ pub fn parse_github_release_json(body: &str) -> Result<ReleaseInfo, String> {
         }
     }
 
+    let prerelease = payload.prerelease || !parsed.pre.is_empty();
+
     Ok(ReleaseInfo {
         version,
         tag_name,
         html_url: payload.html_url,
         installer_url,
         portable_url,
+        prerelease,
     })
+}
+
+/// Parse a GitHub Releases API `/releases/latest` JSON body into [`ReleaseInfo`].
+pub fn parse_github_release_json(body: &str) -> Result<ReleaseInfo, String> {
+    let payload: GitHubReleasePayload =
+        serde_json::from_str(body).map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+    release_info_from_payload(payload)
+}
+
+/// Parse a GitHub Releases API `/releases` array JSON body and pick the highest SemVer release
+/// eligible for `channel` (ignoring drafts; skipping pre-releases on [`UpdateChannel::Stable`]).
+pub fn parse_github_releases_list_json(
+    body: &str,
+    channel: UpdateChannel,
+) -> Result<ReleaseInfo, String> {
+    let payloads: Vec<GitHubReleasePayload> =
+        serde_json::from_str(body).map_err(|e| format!("Invalid GitHub releases JSON: {e}"))?;
+
+    let mut best: Option<(FullSemVer, ReleaseInfo)> = None;
+    for payload in payloads {
+        if payload.draft {
+            continue;
+        }
+        let Some(ver) = parse_semver_full(&payload.tag_name) else {
+            continue;
+        };
+        let is_pre = payload.prerelease || !ver.pre.is_empty();
+        if channel == UpdateChannel::Stable && is_pre {
+            continue;
+        }
+        let Ok(info) = release_info_from_payload(payload) else {
+            continue;
+        };
+        if best.as_ref().map(|(b, _)| ver > *b).unwrap_or(true) {
+            best = Some((ver, info));
+        }
+    }
+
+    best.map(|(_, info)| info)
+        .ok_or_else(|| format!("No eligible releases found for {} channel", channel.as_str()))
 }
 
 /// Verify that downloaded update bytes look like a genuine Windows PE executable rather than a
@@ -214,11 +370,17 @@ fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("HTTP client error: {e}"))
 }
 
-/// Async check against GitHub Releases API (`neuxora/neux`).
-pub async fn check_latest_release_async() -> Result<UpdateStatus, String> {
+/// Async check against GitHub Releases API (`neuxora/neux`) for the requested [`UpdateChannel`].
+pub async fn check_latest_release_for_channel_async(
+    channel: UpdateChannel,
+) -> Result<UpdateStatus, String> {
+    let url = match channel {
+        UpdateChannel::Stable => GITHUB_LATEST_RELEASE_URL,
+        UpdateChannel::Beta => GITHUB_RELEASES_LIST_URL,
+    };
     let client = build_http_client(CHECK_TIMEOUT_SECS)?;
     let resp = client
-        .get(GITHUB_LATEST_RELEASE_URL)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
@@ -232,7 +394,10 @@ pub async fn check_latest_release_async() -> Result<UpdateStatus, String> {
         .text()
         .await
         .map_err(|e| format!("Failed to read response: {e}"))?;
-    let info = parse_github_release_json(&body)?;
+    let info = match channel {
+        UpdateChannel::Stable => parse_github_release_json(&body)?,
+        UpdateChannel::Beta => parse_github_releases_list_json(&body, UpdateChannel::Beta)?,
+    };
     let current = current_version().to_string();
 
     if is_newer(&info.version, &current) {
@@ -244,13 +409,23 @@ pub async fn check_latest_release_async() -> Result<UpdateStatus, String> {
     }
 }
 
-/// Blocking wrapper for [`check_latest_release_async`] suitable for calling on a background thread.
-pub fn check_latest_release() -> Result<UpdateStatus, String> {
+/// Async check against GitHub Releases API (`neuxora/neux`) on the Stable channel.
+pub async fn check_latest_release_async() -> Result<UpdateStatus, String> {
+    check_latest_release_for_channel_async(UpdateChannel::Stable).await
+}
+
+/// Blocking wrapper for [`check_latest_release_for_channel_async`] suitable for calling on a background thread.
+pub fn check_latest_release_for_channel(channel: UpdateChannel) -> Result<UpdateStatus, String> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("Runtime init failed: {e}"))?;
-    rt.block_on(check_latest_release_async())
+    rt.block_on(check_latest_release_for_channel_async(channel))
+}
+
+/// Blocking wrapper for [`check_latest_release_async`] suitable for calling on a background thread.
+pub fn check_latest_release() -> Result<UpdateStatus, String> {
+    check_latest_release_for_channel(UpdateChannel::Stable)
 }
 
 /// Download the selected release asset to `%TEMP%\neux-update-<version>.exe`, validate its HTTP
@@ -395,6 +570,23 @@ mod tests {
         assert!(!is_newer("1.0.0", "1.0.1"));
         assert!(!is_newer("invalid", "1.0.1"));
         assert!(!is_newer("1.0.2", "invalid"));
+        // SemVer 2.0 pre-release ordering:
+        assert!(is_newer("1.1.0-beta.1", "1.0.5"));
+        assert!(is_newer("1.1.0-beta.2", "1.1.0-beta.1"));
+        assert!(is_newer("1.1.0-beta.10", "1.1.0-beta.2"));
+        assert!(is_newer("1.1.0-rc.1", "1.1.0-beta.10"));
+        assert!(is_newer("1.1.0", "1.1.0-beta.1"));
+        assert!(is_newer("1.1.0", "1.1.0-rc.1"));
+        assert!(!is_newer("1.1.0-beta.1", "1.1.0"));
+        assert!(!is_newer("1.1.0-beta.1", "1.1.0-beta.1"));
+    }
+
+    #[test]
+    fn update_channel_parses_settings_cleanly() {
+        assert_eq!(UpdateChannel::from_setting("beta"), UpdateChannel::Beta);
+        assert_eq!(UpdateChannel::from_setting("BETA"), UpdateChannel::Beta);
+        assert_eq!(UpdateChannel::from_setting("stable"), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::from_setting(""), UpdateChannel::Stable);
     }
 
     #[test]
@@ -405,6 +597,7 @@ mod tests {
             html_url: "https://github.com/neuxora/neux/releases/tag/v1.0.2".into(),
             installer_url: Some("https://example.com/Neux-Setup-1.0.2.exe".into()),
             portable_url: Some("https://example.com/neux.exe".into()),
+            prerelease: false,
         };
         assert_eq!(
             select_asset_url(&both, true),
@@ -510,5 +703,46 @@ mod tests {
     fn parse_github_release_json_rejects_bad_tags() {
         let bad = r#"{"tag_name": "nightly", "html_url": "", "assets": []}"#;
         assert!(parse_github_release_json(bad).is_err());
+    }
+
+    #[test]
+    fn parse_github_releases_list_respects_channel_and_drafts() {
+        let list = r#"[
+            {
+                "tag_name": "v1.2.0-beta.1",
+                "html_url": "https://github.com/neuxora/neux/releases/tag/v1.2.0-beta.1",
+                "draft": true,
+                "prerelease": true,
+                "assets": []
+            },
+            {
+                "tag_name": "v1.0.6",
+                "html_url": "https://github.com/neuxora/neux/releases/tag/v1.0.6",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    { "name": "Neux-Setup-1.0.6.exe", "browser_download_url": "https://example.com/Neux-Setup-1.0.6.exe" }
+                ]
+            },
+            {
+                "tag_name": "v1.1.0-beta.2",
+                "html_url": "https://github.com/neuxora/neux/releases/tag/v1.1.0-beta.2",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    { "name": "Neux-Setup-1.1.0-beta.2.exe", "browser_download_url": "https://example.com/Neux-Setup-1.1.0-beta.2.exe" }
+                ]
+            }
+        ]"#;
+
+        let beta = parse_github_releases_list_json(list, UpdateChannel::Beta)
+            .expect("beta channel should select highest non-draft release");
+        assert_eq!(beta.version, "1.1.0-beta.2");
+        assert!(beta.prerelease);
+
+        let stable = parse_github_releases_list_json(list, UpdateChannel::Stable)
+            .expect("stable channel should ignore prereleases and drafts");
+        assert_eq!(stable.version, "1.0.6");
+        assert!(!stable.prerelease);
     }
 }

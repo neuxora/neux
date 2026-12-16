@@ -8,15 +8,15 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Latest Release](https://img.shields.io/badge/Release-v1.0.4-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Latest Release](https://img.shields.io/badge/Release-v1.0.5-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
 [![Portable Size](https://img.shields.io/badge/Portable-4.75%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
-[![Installer Size](https://img.shields.io/badge/Installer-3.83%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.4.exe)
+[![Installer Size](https://img.shields.io/badge/Installer-3.83%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.5.exe)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
 [![Tests](https://img.shields.io/badge/Tests-284%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.0.4 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.4.exe)**
+**[Download Windows Installer (v1.0.5 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.5.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -232,7 +232,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.0.4.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.4.exe)** (`3.83 MB`).
+Download and run **[Neux-Setup-1.0.5.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.5.exe)** (`3.83 MB`).
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -261,7 +261,7 @@ cargo test
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.0.4.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.0.5.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 

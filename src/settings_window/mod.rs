@@ -647,7 +647,11 @@ impl Win {
                 self.status = format!("Neux v{cur} is up to date");
             }
             UpdateUiState::Available(info) => {
-                self.status = format!("Update available: v{} — click Install update", info.version);
+                let badge = if info.prerelease { " (Beta)" } else { "" };
+                self.status = format!(
+                    "Update available: v{}{badge} — click Install update",
+                    info.version
+                );
             }
             UpdateUiState::Downloading(ver) => {
                 self.status = format!("Downloading v{ver}...");
@@ -674,10 +678,11 @@ impl Win {
             *guard = UpdateUiState::Checking;
         }
         self.status = check_for_updates();
+        let channel = updater::UpdateChannel::from_setting(&self.store.get().updates.channel);
         let state = Arc::clone(&self.update_state);
         let raw_hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || {
-            let next = match updater::check_latest_release() {
+            let next = match updater::check_latest_release_for_channel(channel) {
                 Ok(UpdateStatus::UpToDate { current }) => UpdateUiState::UpToDate(current),
                 Ok(UpdateStatus::Available(info)) => UpdateUiState::Available(info),
                 Err(e) => UpdateUiState::Error(e),
@@ -821,6 +826,12 @@ impl Win {
             if let Some(b) = val.as_bool() {
                 let _ = autostart::set_enabled(b);
             }
+        } else if path == "/updates/channel" {
+            updater::cache_available_release(None);
+            if let Ok(mut guard) = self.update_state.lock() {
+                *guard = UpdateUiState::Idle;
+            }
+            self.start_update_check();
         }
     }
 

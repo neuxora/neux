@@ -3567,14 +3567,18 @@ mod win_app {
 
             if settings.updates.auto_check {
                 let update_bus = bus.clone();
+                let channel =
+                    crate::services::updater::UpdateChannel::from_setting(&settings.updates.channel);
                 rt_handle.spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
                     if let Ok(crate::services::updater::UpdateStatus::Available(info)) =
-                        crate::services::updater::check_latest_release_async().await
+                        crate::services::updater::check_latest_release_for_channel_async(channel)
+                            .await
                     {
+                        let badge = if info.prerelease { " (Beta)" } else { "" };
                         update_bus.emit(AppEvent::Popup(PopupEventPayload {
                             kind: "update".to_string(),
-                            title: format!("Neux v{} available", info.version),
+                            title: format!("Neux v{}{badge} available", info.version),
                             subtitle: "Open Settings → About to update".to_string(),
                             level: None,
                             state: info.tag_name,
