@@ -108,9 +108,9 @@ const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20)
 const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
 const DWMWA_BORDER_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(34);
 const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-/// Animation frame timer (springs: toggle knobs, segmented capsule, sidebar highlight, preview).
+/// Animation frame timer (springs, smooth inertia scroll, icon effects, preview).
 const TIMER_ANIM: usize = 1;
-const ANIM_FRAME_MS: u32 = 16;
+const ANIM_FRAME_MS: u32 = 8;
 /// Duration of one-shot SF Symbols-style icon animations (sidebar badges & search bar).
 const ICON_ANIM_DUR_SECS: f32 = 0.55;
 /// Duration of dropdown checkmark `DrawOn` reveal.
@@ -118,16 +118,17 @@ const POPUP_CHECK_ANIM_DUR_SECS: f32 = 0.35;
 
 // iPadOS 26 / macOS Tahoe Dark Liquid Glass palette for the Settings window.
 const CANVAS_BG: Rgba = Rgba::hex(0x0D0D0F, 1.0);
-const CANVAS_GLASS_BG: Rgba = Rgba::hex(0x0A0B10, 0.62);
+const CANVAS_GLASS_BG: Rgba = Rgba::hex(0x0A0B10, 0.54);
 const CARD_BG: Rgba = D4::CARD_FILL;
-const CARD_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.08);
+const CARD_GLASS_BG: Rgba = Rgba::hex(0x1C1E26, 0.62);
+const CARD_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.06);
 const GROUP_HEADER_COL: Rgba = Rgba::hex(0x98989F, 1.0);
 const SIDEBAR_OPAQUE_BG: Rgba = Rgba::hex(0x18181E, 0.96);
-const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.14);
-const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.08);
+const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.15);
+const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.14);
 const BADGE_SIZE: f32 = 22.0;
-const SIDEBAR_ITEM_H: f32 = 32.0;
-const SIDEBAR_LIST_TOP: f32 = 132.0;
+const SIDEBAR_ITEM_H: f32 = 36.0;
+const SIDEBAR_LIST_TOP: f32 = 134.0;
 
 /// Pure formatting helper for the running version status (performs no network I/O).
 pub fn check_for_updates() -> String {
@@ -390,7 +391,10 @@ struct Win {
     lay: Vec<RowLayout>,
     content_h: f32,
     scroll: f32,
+    scroll_target: f32,
     side_scroll: f32,
+    side_scroll_target: f32,
+    scroll_animating: bool,
     cursor_x: f32,
     scale: f32,
     hover: Option<Hit>,
@@ -450,6 +454,8 @@ struct Win {
     backdrop_active: bool,
     /// Shared non-blocking auto-updater state updated from background threads.
     update_state: Arc<Mutex<UpdateUiState>>,
+    /// Deferred Win32 `GetOpenFileNameW` target JSON path (executed outside `WIN` borrow).
+    pending_browse: Option<&'static str>,
 }
 
 thread_local! {
@@ -553,6 +559,28 @@ pub(crate) fn anim_progress(elapsed: f32, duration: f32) -> Option<f32> {
     }
 }
 
+/// Exponentially damp `current` toward `target` over `dt` seconds for 60-120fps inertia scroll.
+/// Returns `(next_value, still_animating)`.
+pub(crate) fn step_smooth_scroll(
+    current: f32,
+    target: f32,
+    dt: f32,
+    reduced_motion: bool,
+) -> (f32, bool) {
+    let diff = target - current;
+    if reduced_motion || diff.abs() < 0.25 {
+        return (target, false);
+    }
+    let dt = dt.clamp(0.001, 0.05);
+    let alpha = 1.0 - (-14.0 * dt).exp();
+    let next = current + diff * alpha;
+    if (target - next).abs() < 0.25 {
+        (target, false)
+    } else {
+        (next, true)
+    }
+}
+
 impl Win {
     fn is_searching(&self) -> bool {
         !self.search_query.trim().is_empty()
@@ -563,12 +591,19 @@ impl Win {
         let list = sidebar_list_rect();
         let item_top = idx as f32 * SIDEBAR_ITEM_H;
         let item_bot = item_top + SIDEBAR_ITEM_H;
-        if item_top < self.side_scroll {
-            self.side_scroll = item_top;
-        } else if item_bot > self.side_scroll + list.h {
-            self.side_scroll = (item_bot - list.h).max(0.0);
+        let mut target = self.side_scroll_target;
+        if item_top < target {
+            target = item_top;
+        } else if item_bot > target + list.h {
+            target = (item_bot - list.h).max(0.0);
         }
-        self.side_scroll = clamp_scroll(self.side_scroll, sidebar_content_h(), list.h);
+        self.side_scroll_target = clamp_scroll(target, sidebar_content_h(), list.h);
+        if self.reduced_motion {
+            self.side_scroll = self.side_scroll_target;
+        } else if (self.side_scroll_target - self.side_scroll).abs() >= 0.25 {
+            self.scroll_animating = true;
+            self.start_anim_timer();
+        }
     }
 
     fn start_anim_timer(&self) {
@@ -601,6 +636,7 @@ impl Win {
         self.lay = lay;
         self.content_h = h;
         self.scroll = 0.0;
+        self.scroll_target = 0.0;
         self.open_dd = None;
         self.popup_anim_at = None;
         self.focus = None;
@@ -613,8 +649,8 @@ impl Win {
             self.trigger_side_anim(idx);
         }
         match s {
-            Section::Display => self.monitors = enumerate_monitors(),
-            Section::AskNeux => self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path()),
+            Section::General => self.monitors = enumerate_monitors(),
+            Section::Widgets => self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path()),
             Section::About => {
                 if let Some(info) = updater::cached_available_release() {
                     if let Ok(mut guard) = self.update_state.lock() {
@@ -770,6 +806,7 @@ impl Win {
         self.key_focus = false;
         self.hover = None;
         self.scroll = 0.0;
+        self.scroll_target = 0.0;
         if self.is_searching() {
             let (rows, secs) = sections::search_rows(&self.search_query);
             let (lay, h) = sections::layout_rows(&rows);
@@ -912,12 +949,25 @@ impl Win {
 
     fn commit_text(&mut self) {
         if let Some(i) = self.focus.take() {
-            if let Ctl::Text(path, _) = self.rows[i].ctl {
+            let path = match self.rows[i].ctl {
+                Ctl::Text(path, _) | Ctl::FilePath(path, _) => Some(path),
+                _ => None,
+            };
+            if let Some(path) = path {
                 let new = std::mem::take(&mut self.text_buf);
                 let old = self.cur(path).and_then(|v| v.as_str()).unwrap_or("").to_string();
                 if new != old {
-                    if path.ends_with("accentColor") && !valid_hex_color(&new) {
+                    if (path.ends_with("accentColor") || path.ends_with("accent_hex"))
+                        && !valid_hex_color(&new)
+                    {
                         self.status = "Accent color must look like #RRGGBB".to_string();
+                    } else if path == "/dock/glass/custom_start_icon" {
+                        let val = if new.trim().is_empty() {
+                            Value::Null
+                        } else {
+                            Value::String(new)
+                        };
+                        self.apply(path, val);
                     } else {
                         self.apply(path, Value::String(new));
                     }
@@ -932,7 +982,7 @@ impl Win {
             return;
         }
         self.commit_text();
-        if let Ctl::Text(path, _) = self.rows[i].ctl {
+        if let Ctl::Text(path, _) | Ctl::FilePath(path, _) = self.rows[i].ctl {
             self.text_buf = self.cur(path).and_then(|v| v.as_str()).unwrap_or("").to_string();
             self.focus = Some(i);
         }
@@ -1231,6 +1281,11 @@ impl Win {
                 self.start_anim_timer();
             }
             Some(Hit::Text(i)) => self.focus_text(i),
+            Some(Hit::Browse(i)) => {
+                if let Ctl::FilePath(path, _) = self.rows[i].ctl {
+                    self.pending_browse = Some(path);
+                }
+            }
             Some(Hit::KeyField(_)) => {
                 self.focus = None;
                 self.key_focus = true;
@@ -1247,12 +1302,24 @@ impl Win {
                 Ctl::Button(_, Action::Preview(kind)) => {
                     self.status = dispatch_preview(&self.bus, kind);
                 }
+                Ctl::Button(_, Action::ResetWidgetOrder) => {
+                    self.apply("/dock/widget_order", Value::Array(Vec::new()));
+                    self.apply("/dock/item_order", Value::Array(Vec::new()));
+                    self.status = "Dock item order reset".to_string();
+                }
                 _ => {}
             },
             Some(Hit::PreviewMode(idx)) => {
                 if let Some(mode) = PreviewMode::from_index(idx) {
                     self.preview_mode = mode;
                     self.start_anim_timer();
+                }
+            }
+            Some(Hit::ThemeSwatch(i, idx)) => {
+                if let (Ctl::ThemeGrid(path), Some(swatch)) =
+                    (self.rows[i].ctl, sections::DOCK_THEMES.get(idx))
+                {
+                    self.apply(path, Value::String(swatch.id.to_string()));
                 }
             }
             Some(Hit::PageRow(p)) => {
@@ -1287,11 +1354,23 @@ impl Win {
         self.open_dd = None;
         self.popup_anim_at = None;
         if self.cursor_x < L::SIDEBAR_W {
-            let next = self.side_scroll - (delta as f32 / 120.0) * 34.0;
-            self.side_scroll = clamp_scroll(next, sidebar_content_h(), sidebar_list_rect().h);
+            let next = self.side_scroll_target - (delta as f32 / 120.0) * 44.0;
+            self.side_scroll_target = clamp_scroll(next, sidebar_content_h(), sidebar_list_rect().h);
+            if self.reduced_motion {
+                self.side_scroll = self.side_scroll_target;
+            } else {
+                self.scroll_animating = true;
+                self.start_anim_timer();
+            }
         } else {
-            let next = self.scroll - (delta as f32 / 120.0) * 48.0;
-            self.scroll = clamp_scroll(next, self.content_h, sections::view_height());
+            let next = self.scroll_target - (delta as f32 / 120.0) * 64.0;
+            self.scroll_target = clamp_scroll(next, self.content_h, sections::view_height());
+            if self.reduced_motion {
+                self.scroll = self.scroll_target;
+            } else {
+                self.scroll_animating = true;
+                self.start_anim_timer();
+            }
         }
         self.invalidate();
     }
@@ -1367,6 +1446,15 @@ impl Win {
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
         self.motion.step(dt);
+
+        // Smooth inertia scrolling for right pane and sidebar.
+        let (next_scroll, main_scrolling) =
+            step_smooth_scroll(self.scroll, self.scroll_target, dt, reduced);
+        let (next_side, side_scrolling) =
+            step_smooth_scroll(self.side_scroll, self.side_scroll_target, dt, reduced);
+        self.scroll = next_scroll;
+        self.side_scroll = next_side;
+        self.scroll_animating = main_scrolling || side_scrolling;
 
         let sec = if self.is_searching() {
             format!("search:{}", self.search_query)
@@ -1489,8 +1577,8 @@ impl Win {
             radiusY: (radius - half).max(0.0),
         };
         let stops = [
-            D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.09).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 0.35, color: Rgba::hex(0xFFFFFF, 0.06).to_d2d() },
+            D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.13).to_d2d() },
+            D2D1_GRADIENT_STOP { position: 0.35, color: Rgba::hex(0xFFFFFF, 0.07).to_d2d() },
             D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xFFFFFF, 0.04).to_d2d() },
         ];
         unsafe {
@@ -1690,15 +1778,22 @@ impl Win {
             p.stroke_squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
         }
 
-        // Identity text: bold "Neux" + muted "by neuxie · v1.0".
+        // Identity text: custom profile name (or "Neux") + muted version caption.
+        let display_name = self
+            .cur("/general/profileName")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Neux");
         p.text(
-            "Neux",
+            display_name,
             Rect::new(id_r.x + 48.0, id_r.y + 7.0, id_r.w - 54.0, 18.0),
             &p.f.label_bold,
             Rgba::hex(0xFFFFFF, 1.0),
         );
+        let subtitle = format!("Neux v{} \u{00B7} by neuxie", env!("CARGO_PKG_VERSION"));
         p.text(
-            "by neuxie \u{00B7} v1.0",
+            &subtitle,
             Rect::new(id_r.x + 48.0, id_r.y + 24.0, id_r.w - 54.0, 16.0),
             &p.f.small,
             Rgba::hex(0xFFFFFF, 0.56),
@@ -1895,27 +1990,12 @@ impl Win {
         // Sticky translucent right-pane header drawn over scrolled cards.
         self.draw_sticky_header(&p);
 
-        // Right-pane scrollbar (below sticky header).
-        let vh = sections::view_height();
-        if self.content_h > vh {
-            let track_top = L::HEADER_H + 8.0;
-            let track_h = L::WIN_H - track_top - 12.0;
-            let thumb_h = (vh / self.content_h * track_h).max(28.0);
-            let max_scroll = self.content_h - vh;
-            let ty = track_top + (self.scroll / max_scroll) * (track_h - thumb_h);
-            p.fill_rr(
-                Rect::new(L::WIN_W - L::SCROLLBAR_W - 5.0, ty, L::SCROLLBAR_W, thumb_h),
-                L::SCROLLBAR_W * 0.5,
-                Rgba::hex(0xFFFFFF, 0.24),
-            );
-        }
-
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
-            // Keep frames coming only while a spring or icon effect is moving (idle = 0 % CPU).
-            if self.motion.is_animating() || self.has_active_icon_anims() {
+            // Keep frames coming only while a spring, smooth scroll, or icon effect is moving (idle = 0 % CPU).
+            if self.motion.is_animating() || self.has_active_icon_anims() || self.scroll_animating {
                 let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
             } else {
                 let _ = KillTimer(self.hwnd, TIMER_ANIM);
@@ -2248,7 +2328,8 @@ impl Win {
                     GROUP_HEADER_COL,
                 );
             }
-            p.fill_rr(card.rect, sections::CARD_RADIUS, CARD_BG);
+            let card_fill = if self.backdrop_active { CARD_GLASS_BG } else { CARD_BG };
+            p.fill_rr(card.rect, sections::CARD_RADIUS, card_fill);
             self.stroke_card_specular(p, card.rect, sections::CARD_RADIUS);
             // Inset horizontal dividers between rows inside the card (never below the last row).
             for row_idx in card.start_row..card.end_row.saturating_sub(1) {
@@ -2271,7 +2352,7 @@ impl Win {
                 _ => sections::control_rect(&row.ctl, n, lay),
             };
             let hover = self.hover;
-            let label_w = (rect.x - cl - 12.0).max(80.0);
+            let label_w = (rect.x - cl - 12.0).max(40.0);
             let label_rect = Rect::new(cl, lay.y, label_w, lay.h);
             match row.ctl {
                 Ctl::Info => {
@@ -2285,6 +2366,24 @@ impl Win {
                 }
                 Ctl::ShapePreview => {
                     self.draw_shape_preview(p, Rect::new(l, lay.y, r - l, lay.h));
+                    continue;
+                }
+                Ctl::ThemeGrid(path) => {
+                    let active_id = self.cur(path).and_then(|v| v.as_str()).unwrap_or("tahoe_clear");
+                    let rects = controls::theme_swatch_rects(rect, sections::DOCK_THEMES.len());
+                    for (idx, (swatch, sr)) in sections::DOCK_THEMES.iter().zip(rects.into_iter()).enumerate() {
+                        let selected = swatch.id == active_id;
+                        let hov = matches!(hover, Some(Hit::ThemeSwatch(h, s)) if h == i && s == idx);
+                        p.theme_swatch(
+                            sr,
+                            swatch.label,
+                            swatch.bg_hex,
+                            swatch.accent_hex,
+                            swatch.light_surface,
+                            selected,
+                            hov,
+                        );
+                    }
                     continue;
                 }
                 Ctl::Pages => {
@@ -2377,6 +2476,27 @@ impl Win {
                     };
                     p.text_field(rect, &txt, ph, focused);
                 }
+                Ctl::FilePath(path, ph) => {
+                    let (field, btn) = sections::file_path_rects(lay);
+                    let focused = self.focus == Some(i);
+                    let txt = if focused {
+                        self.text_buf.clone()
+                    } else {
+                        let raw = self.cur(path).and_then(|v| v.as_str()).unwrap_or("");
+                        if raw.len() > 26 {
+                            std::path::Path::new(raw)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| format!("...\\{n}"))
+                                .unwrap_or_else(|| raw.to_string())
+                        } else {
+                            raw.to_string()
+                        }
+                    };
+                    p.text_field(field, &txt, ph, focused);
+                    let hov_btn = matches!(hover, Some(Hit::Browse(h)) if h == i);
+                    p.button(btn, "Browse", hov_btn, false, false);
+                }
                 Ctl::Button(label, action) => {
                     let hov = matches!(hover, Some(Hit::Button(h)) if h == i);
                     match action {
@@ -2394,7 +2514,7 @@ impl Win {
                             };
                             p.button(rect, &txt, hov, primary, false);
                         }
-                        Action::Preview(_) => {
+                        Action::Preview(_) | Action::ResetWidgetOrder => {
                             p.button(rect, label, hov, false, false);
                         }
                     }
@@ -2425,6 +2545,91 @@ impl Win {
                 self.reduced_motion,
             );
         }
+    }
+}
+
+#[repr(C)]
+struct OpenFileNameW {
+    l_struct_size: u32,
+    hwnd_owner: *mut core::ffi::c_void,
+    h_instance: *mut core::ffi::c_void,
+    lpstr_filter: *const u16,
+    lpstr_custom_filter: *mut u16,
+    n_max_cust_filter: u32,
+    n_filter_index: u32,
+    lpstr_file: *mut u16,
+    n_max_file: u32,
+    lpstr_file_title: *mut u16,
+    n_max_file_title: u32,
+    lpstr_initial_dir: *const u16,
+    lpstr_title: *const u16,
+    flags: u32,
+    n_file_offset: u16,
+    n_file_extension: u16,
+    lpstr_def_ext: *const u16,
+    l_cust_data: isize,
+    lpfn_hook: *const core::ffi::c_void,
+    lp_template_name: *const u16,
+    pv_reserved: *mut core::ffi::c_void,
+    dw_reserved: u32,
+    flags_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+}
+
+/// Native Win32 file picker for PNG / JPG / GIF assets using `GetOpenFileNameW`.
+pub(crate) fn pick_image_file(owner: HWND) -> Option<String> {
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+    const OFN_EXPLORER: u32 = 0x0008_0000;
+
+    let filter: Vec<u16> =
+        "Images & GIFs (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let title: Vec<u16> = "Choose Image or GIF\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 4096];
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner.0,
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..end]);
+    if path.trim().is_empty() {
+        None
+    } else {
+        Some(path)
     }
 }
 
@@ -2601,7 +2806,10 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             lay,
             content_h,
             scroll: 0.0,
+            scroll_target: 0.0,
             side_scroll: 0.0,
+            side_scroll_target: 0.0,
+            scroll_animating: false,
             cursor_x: L::SIDEBAR_W,
             scale,
             hover: None,
@@ -2648,6 +2856,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
                     .map(UpdateUiState::Available)
                     .unwrap_or(UpdateUiState::Idle),
             )),
+            pending_browse: None,
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
@@ -2681,6 +2890,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     let mut capture = false;
     let mut release = false;
     let mut close = false;
+    let mut browse_path: Option<&'static str> = None;
 
     WIN.with(|cell| {
         // Win32 calls made while we are borrowed (SetWindowPos, SetCapture, ...) re-enter here.
@@ -2737,6 +2947,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 let (x, y) = lparam_xy(lparam);
                 capture = w.on_lbutton_down(x as f32 / s, y as f32 / s);
                 close = w.close_requested;
+                browse_path = w.pending_browse.take();
                 result = Some(LRESULT(0));
             }
             WM_LBUTTONUP => {
@@ -2805,6 +3016,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
     if capture {
         SetCapture(hwnd);
+    }
+    if let Some(path) = browse_path {
+        if let Some(chosen) = pick_image_file(hwnd) {
+            WIN.with(|cell| {
+                if let Ok(mut borrow) = cell.try_borrow_mut() {
+                    if let Some(w) = borrow.as_mut() {
+                        w.apply(path, Value::String(chosen));
+                        w.invalidate();
+                    }
+                }
+            });
+        }
     }
     if close {
         let _ = DestroyWindow(hwnd);
@@ -2923,5 +3146,26 @@ mod tests {
             assert!(w >= 150.0 && w <= 260.0, "shell width out of range for {mode:?}: {w}");
             assert!(h >= 24.0 && h <= 44.0, "shell height out of range for {mode:?}: {h}");
         }
+    }
+
+    #[test]
+    fn smooth_scroll_converges_and_respects_reduced_motion() {
+        // Reduced motion snaps immediately in one frame.
+        assert_eq!(step_smooth_scroll(0.0, 120.0, 0.016, true), (120.0, false));
+        // Normal inertia glides smoothly toward target and converges within ~0.6s.
+        let mut cur = 0.0f32;
+        let target = 200.0f32;
+        let mut animating = true;
+        let mut frames = 0;
+        while animating && frames < 120 {
+            let (next, still) = step_smooth_scroll(cur, target, 1.0 / 120.0, false);
+            assert!(next > cur && next <= target);
+            cur = next;
+            animating = still;
+            frames += 1;
+        }
+        assert!(!animating, "smooth scroll should settle cleanly");
+        assert_eq!(cur, target);
+        assert!(frames > 10, "smooth scroll should take multiple frames to glide");
     }
 }

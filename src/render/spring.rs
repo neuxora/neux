@@ -23,8 +23,10 @@ pub enum SpringPreset {
 impl SpringPreset {
     pub const fn params(self) -> (f32, f32) {
         match self {
-            Self::Open => (300.0, 25.6344),
-            Self::Close => (420.0, 32.7902),
+            // Silky iPhone Dynamic Island elastic glide (~4% gentle overshoot, fluid settle)
+            Self::Open => (275.0, 23.2),
+            // Crisp, taut return with zero wobble
+            Self::Close => (390.0, 34.5),
             Self::PeekIn => (110.0, 15.5),
             Self::PeekOut => (240.0, 30.9839),
             Self::IdleMini => (200.0, 29.0),
@@ -90,9 +92,9 @@ impl Spring1D {
         self.velocity = 0.0;
     }
 
-    /// Returns true when the spring has converged within Nusa's idle sleep threshold.
+    /// Returns true when the spring has converged within high-refresh idle sleep threshold.
     pub fn is_settled(&self) -> bool {
-        self.velocity.abs() < 0.05 && (self.target - self.value).abs() < 0.1
+        self.velocity.abs() < 0.03 && (self.target - self.value).abs() < 0.05
     }
 
     /// Advance the spring by `dt` seconds. Uses <=4ms substeps for unconditional stability.

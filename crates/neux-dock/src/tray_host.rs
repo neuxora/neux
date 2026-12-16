@@ -1,0 +1,583 @@
+//! Real Windows 11/10 System Tray host proxy (Lucent-style `Shell_TrayWnd` interceptor).
+//!
+//! Windows 11 moved the Notification Area to XAML Islands (`TopLevelWindowForOverflowXamlIsland`),
+//! which hides live tray icons from legacy `ToolbarWindow32` scraping. Instead, every app sends
+//! `Shell_NotifyIcon` via `WM_COPYDATA` (`dwData == 1`, magic `0x3475_3423`) to the topmost
+//! `Shell_TrayWnd` window.
+//!
+//! This module spawns a lightweight background thread owning an invisible `Shell_TrayWnd` proxy
+//! window positioned above Explorer's taskbar:
+//! - Every `WM_COPYDATA` is forwarded synchronously to Explorer's real `Shell_TrayWnd` via
+//!   `SendMessageTimeoutW` so Windows's own tray stays 100% exact and recovers cleanly on exit.
+//! - Each `Shell_NotifyIcon` payload is parsed to record the app's live `hwnd`, `uid`,
+//!   `callback_msg`, `version`, `tip`, and `hidden` state.
+//! - On startup, `RegisterWindowMessageW("TaskbarCreated")` is broadcast to running windows so
+//!   already-running tray apps (Discord, Steam, IDM, NVIDIA, etc.) re-register their live icons.
+//! - Clicking or right-clicking any tray icon forwards the exact Win32 v3/v4 callback messages
+//!   at the current cursor position so the app's real native window or context menu opens.
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+/// Magic header in `SHELLTRAYDATA` sent by `Shell_NotifyIcon` via `WM_COPYDATA`.
+pub const NOTIFY_MAGIC: u32 = 0x3475_3423;
+
+pub const NIM_ADD: u32 = 0;
+pub const NIM_MODIFY: u32 = 1;
+pub const NIM_DELETE: u32 = 2;
+pub const NIM_SETVERSION: u32 = 4;
+
+const WM_USER_VAL: u32 = 0x0400;
+const NIN_SELECT: u32 = WM_USER_VAL;
+const WM_LBUTTONDOWN_VAL: u32 = 0x0201;
+const WM_LBUTTONUP_VAL: u32 = 0x0202;
+const WM_LBUTTONDBLCLK_VAL: u32 = 0x0203;
+const WM_RBUTTONDOWN_VAL: u32 = 0x0204;
+const WM_RBUTTONUP_VAL: u32 = 0x0205;
+const WM_CONTEXTMENU_VAL: u32 = 0x007B;
+
+/// Parsed fields from a `Shell_NotifyIcon` `WM_COPYDATA` payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedNotify {
+    pub message: u32,
+    pub hwnd: u32,
+    pub uid: u32,
+    pub callback: Option<u32>,
+    pub tip: Option<String>,
+    pub hidden: Option<bool>,
+    pub version: u32,
+}
+
+/// Live tray icon tracked by the `Shell_TrayWnd` proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveTrayIcon {
+    pub hwnd: isize,
+    pub uid: u32,
+    pub pid: u32,
+    pub exe_path: String,
+    pub exe_lower: String,
+    pub callback_msg: u32,
+    pub version: u32,
+    pub tip: String,
+    pub hidden: bool,
+}
+
+/// Mouse click kind forwarded to a tray icon owner window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayClick {
+    Left,
+    Double,
+    Right,
+}
+
+static STARTED: AtomicBool = AtomicBool::new(false);
+static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
+static REAL_TASKBAR_HWND: AtomicIsize = AtomicIsize::new(0);
+static LIVE_ICONS: OnceLock<Mutex<Vec<LiveTrayIcon>>> = OnceLock::new();
+
+fn live_store() -> &'static Mutex<Vec<LiveTrayIcon>> {
+    LIVE_ICONS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Parse a `WM_COPYDATA` `SHELLTRAYDATA` buffer sent by `Shell_NotifyIcon` (64-bit Windows).
+/// Bounds-checks every field so untrusted payloads can never panic.
+pub fn parse_notify_blob(blob: &[u8]) -> Option<ParsedNotify> {
+    let at = |offset: usize| -> Option<u32> {
+        blob.get(offset..offset + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    if at(0)? != NOTIFY_MAGIC {
+        return None;
+    }
+    let flags = at(20)?;
+    let has = |bit: u32| (flags & bit) != 0;
+
+    // `szTip` is up to 128 UTF-16 code units at byte offsets 32..288 when `NIF_TIP` (0x04) is set.
+    let tip = if has(0x04) {
+        blob.get(32..288).map(|raw| {
+            let units: Vec<u16> = raw
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+            String::from_utf16_lossy(&units[..end]).trim().to_string()
+        })
+    } else {
+        None
+    };
+
+    let hidden = if has(0x08) && (at(292).unwrap_or(0) & 1) != 0 {
+        at(288).map(|s| (s & 1) != 0)
+    } else {
+        None
+    };
+
+    Some(ParsedNotify {
+        message: at(4)?,
+        hwnd: at(12)?,
+        uid: at(16)?,
+        callback: has(0x01).then(|| at(24)).flatten(),
+        tip,
+        hidden,
+        version: at(808).unwrap_or(0),
+    })
+}
+
+/// Build the exact `(wParam, lParam)` sequence Explorer sends for `click`, per `NOTIFYICON_VERSION`.
+pub fn click_params(version: u32, uid: u32, click: TrayClick, x: i32, y: i32) -> Vec<(usize, isize)> {
+    let mut msgs = match click {
+        TrayClick::Left => vec![WM_LBUTTONDOWN_VAL, WM_LBUTTONUP_VAL],
+        TrayClick::Double => vec![WM_LBUTTONDBLCLK_VAL, WM_LBUTTONUP_VAL],
+        TrayClick::Right => vec![WM_RBUTTONDOWN_VAL, WM_RBUTTONUP_VAL],
+    };
+    if version >= 3 {
+        match click {
+            TrayClick::Left => msgs.push(NIN_SELECT),
+            TrayClick::Right => msgs.push(WM_CONTEXTMENU_VAL),
+            TrayClick::Double => {}
+        }
+    }
+    msgs.into_iter()
+        .map(|m| {
+            if version >= 4 {
+                let wp = (((y as u16) as usize) << 16) | ((x as u16) as usize);
+                let lp = ((((uid as u16) as u32) << 16) | m) as isize;
+                (wp, lp)
+            } else {
+                (uid as usize, m as isize)
+            }
+        })
+        .collect()
+}
+
+/// Snapshot all currently live, visible tray icons captured by the `Shell_TrayWnd` proxy.
+pub fn live_icons() -> Vec<LiveTrayIcon> {
+    let Ok(mut guard) = live_store().lock() else {
+        return Vec::new();
+    };
+    // Prune dead HWNDs on read
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+        guard.retain(|item| unsafe {
+            IsWindow(HWND(item.hwnd as *mut core::ffi::c_void)).as_bool()
+        });
+    }
+    guard.iter().filter(|i| !i.hidden).cloned().collect()
+}
+
+/// Forward a native Win32 tray click (`Left`, `Double`, or `Right`) at the current cursor position.
+pub fn send_click(
+    hwnd: isize,
+    pid: u32,
+    callback_msg: u32,
+    version: u32,
+    uid: u32,
+    click: TrayClick,
+) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, GetCursorPos, IsWindow, PostMessageW, SetForegroundWindow,
+            ASFW_ANY,
+        };
+
+        if hwnd == 0 || callback_msg == 0 {
+            return false;
+        }
+        let target = HWND(hwnd as *mut core::ffi::c_void);
+        let mut cursor = POINT::default();
+        unsafe {
+            if !IsWindow(target).as_bool() {
+                return false;
+            }
+            let _ = GetCursorPos(&mut cursor);
+            let _ = AllowSetForegroundWindow(if pid != 0 { pid } else { ASFW_ANY });
+            let _ = SetForegroundWindow(target);
+        }
+        let params = click_params(version, uid, click, cursor.x, cursor.y);
+        let mut any_ok = false;
+        for (w, l) in params {
+            if unsafe { PostMessageW(target, callback_msg, WPARAM(w), LPARAM(l)) }.is_ok() {
+                any_ok = true;
+            }
+        }
+        any_ok
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, pid, callback_msg, version, uid, click);
+        false
+    }
+}
+
+/// Ensure the background `Shell_TrayWnd` proxy thread is running (idempotent).
+pub fn ensure_started() {
+    #[cfg(windows)]
+    {
+        if STARTED
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("neux-tray-host".to_string())
+            .spawn(platform::run_host_thread);
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
+
+    use windows::core::{w, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+        EnumWindows, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+        RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW,
+        SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG,
+        SWP_NOACTIVATE, WM_COPYDATA, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_POPUP,
+    };
+
+    use super::{
+        live_store, parse_notify_blob, LiveTrayIcon, ParsedNotify, HOST_HWND, NIM_DELETE,
+        NIM_SETVERSION, REAL_TASKBAR_HWND,
+    };
+
+    const FORWARD_TIMEOUT_MS: u32 = 3000;
+
+    fn find_explorer_taskbar() -> Option<HWND> {
+        struct Search {
+            my_pid: u32,
+            found: Option<HWND>,
+        }
+        unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let st = &mut *(lparam.0 as *mut Search);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 || pid == st.my_pid {
+                return BOOL(1);
+            }
+            let mut cls = [0u16; 32];
+            let len = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut cls);
+            if len > 0 {
+                let name = String::from_utf16_lossy(&cls[..len as usize]);
+                if name == "Shell_TrayWnd" {
+                    st.found = Some(hwnd);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+        let mut st = Search {
+            my_pid: std::process::id(),
+            found: None,
+        };
+        let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut st as *mut _ as isize)) };
+        st.found
+    }
+
+    fn query_exe_path(pid: u32) -> Option<String> {
+        let hproc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(hproc, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len)
+        }
+        .is_ok();
+        unsafe {
+            let _ = CloseHandle(hproc);
+        }
+        if ok && len > 0 {
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        } else {
+            None
+        }
+    }
+
+    fn record_notify(n: ParsedNotify) {
+        let hwnd = n.hwnd as isize;
+        if hwnd == 0 {
+            return;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(HWND(hwnd as *mut c_void), Some(&mut pid));
+        }
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        let Ok(mut guard) = live_store().lock() else {
+            return;
+        };
+        if n.message == NIM_DELETE {
+            guard.retain(|item| !(item.hwnd == hwnd && item.uid == n.uid));
+            return;
+        }
+
+        if let Some(existing) = guard
+            .iter_mut()
+            .find(|item| item.hwnd == hwnd && item.uid == n.uid)
+        {
+            if let Some(cb) = n.callback {
+                existing.callback_msg = cb;
+            }
+            if n.message == NIM_SETVERSION {
+                existing.version = n.version;
+            }
+            if let Some(hidden) = n.hidden {
+                existing.hidden = hidden;
+            }
+            if let Some(tip) = n.tip {
+                if !tip.is_empty() {
+                    existing.tip = tip;
+                }
+            }
+            return;
+        }
+
+        let exe_path = query_exe_path(pid).unwrap_or_default();
+        let exe_lower = std::path::Path::new(&exe_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if exe_lower.is_empty() || crate::tray_apps::is_skipped_system_exe(&exe_lower) {
+            return;
+        }
+
+        guard.push(LiveTrayIcon {
+            hwnd,
+            uid: n.uid,
+            pid,
+            exe_path,
+            exe_lower,
+            callback_msg: n.callback.unwrap_or(0),
+            version: if n.message == NIM_SETVERSION {
+                n.version
+            } else {
+                0
+            },
+            tip: n.tip.unwrap_or_default(),
+            hidden: n.hidden.unwrap_or(false),
+        });
+    }
+
+    fn forward_to_explorer(msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let mut real_raw = REAL_TASKBAR_HWND.load(Ordering::SeqCst);
+        let mut real = HWND(real_raw as *mut c_void);
+        if real_raw == 0 || !unsafe { IsWindow(real) }.as_bool() {
+            if let Some(found) = find_explorer_taskbar() {
+                real = found;
+                real_raw = found.0 as isize;
+                REAL_TASKBAR_HWND.store(real_raw, Ordering::SeqCst);
+            } else {
+                return LRESULT(0);
+            }
+        }
+        let mut answer = 0usize;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                real,
+                msg,
+                wparam,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                FORWARD_TIMEOUT_MS,
+                Some(&mut answer),
+            )
+        };
+        if ok.0 != 0 {
+            LRESULT(answer as isize)
+        } else {
+            LRESULT(0)
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_COPYDATA {
+            let answer = forward_to_explorer(msg, wparam, lparam);
+            let cds = lparam.0 as *const COPYDATASTRUCT;
+            if !cds.is_null() {
+                let cds_ref = &*cds;
+                if cds_ref.dwData == 1 && !cds_ref.lpData.is_null() && cds_ref.cbData >= 32 {
+                    let blob = std::slice::from_raw_parts(
+                        cds_ref.lpData as *const u8,
+                        cds_ref.cbData as usize,
+                    );
+                    if let Some(parsed) = parse_notify_blob(blob) {
+                        record_notify(parsed);
+                    }
+                }
+            }
+            return answer;
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    fn broadcast_taskbar_created(real: HWND) {
+        struct Ctx {
+            msg: u32,
+            skip_pids: [u32; 2],
+        }
+        unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &*(lparam.0 as *const Ctx);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 && !ctx.skip_pids.contains(&pid) {
+                let _ = SendNotifyMessageW(hwnd, ctx.msg, WPARAM(0), LPARAM(0));
+            }
+            BOOL(1)
+        }
+        let mut explorer_pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(real, Some(&mut explorer_pid));
+            let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+            let ctx = Ctx {
+                msg,
+                skip_pids: [std::process::id(), explorer_pid],
+            };
+            let _ = EnumWindows(Some(cb), LPARAM(&ctx as *const Ctx as isize));
+        }
+    }
+
+    pub fn run_host_thread() {
+        let Some(real) = find_explorer_taskbar() else {
+            return;
+        };
+        REAL_TASKBAR_HWND.store(real.0 as isize, Ordering::SeqCst);
+
+        let hinst: windows::Win32::Foundation::HINSTANCE =
+            unsafe { GetModuleHandleW(None).ok() }
+                .map(Into::into)
+                .unwrap_or_default();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst,
+            lpszClassName: w!("Shell_TrayWnd"),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = RegisterClassW(&wc);
+        }
+
+        let mut rect = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(real, &mut rect);
+        }
+        let w = (rect.right - rect.left).max(1);
+        let h = (rect.bottom - rect.top).max(1);
+
+        let Ok(hwnd) = (unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                w!("Shell_TrayWnd"),
+                w!("Neux Tray Host"),
+                WS_POPUP,
+                rect.left,
+                rect.top,
+                w,
+                h,
+                None,
+                None,
+                hinst,
+                None,
+            )
+        }) else {
+            return;
+        };
+
+        HOST_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        unsafe {
+            let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                rect.left,
+                rect.top,
+                w,
+                h,
+                SWP_NOACTIVATE,
+            );
+        }
+
+        // Ask all currently running tray apps to re-register their live icons through our proxy
+        broadcast_taskbar_created(real);
+
+        let mut msg = MSG::default();
+        unsafe {
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_shell_notify_icon_blob_and_rejects_bad_magic() {
+        let mut blob = vec![0u8; 964];
+        blob[0..4].copy_from_slice(&NOTIFY_MAGIC.to_le_bytes());
+        blob[4..8].copy_from_slice(&NIM_ADD.to_le_bytes());
+        blob[12..16].copy_from_slice(&0x1234u32.to_le_bytes());
+        blob[16..20].copy_from_slice(&7u32.to_le_bytes());
+        blob[20..24].copy_from_slice(&(0x01u32 | 0x04u32).to_le_bytes()); // NIF_MESSAGE | NIF_TIP
+        blob[24..28].copy_from_slice(&0x0405u32.to_le_bytes());
+        let tip: Vec<u16> = "Discord\0".encode_utf16().collect();
+        for (i, u) in tip.iter().enumerate() {
+            blob[32 + i * 2..32 + i * 2 + 2].copy_from_slice(&u.to_le_bytes());
+        }
+        blob[808..812].copy_from_slice(&4u32.to_le_bytes());
+
+        let parsed = parse_notify_blob(&blob).expect("valid notify blob");
+        assert_eq!(parsed.message, NIM_ADD);
+        assert_eq!(parsed.hwnd, 0x1234);
+        assert_eq!(parsed.uid, 7);
+        assert_eq!(parsed.callback, Some(0x0405));
+        assert_eq!(parsed.tip.as_deref(), Some("Discord"));
+        assert_eq!(parsed.version, 4);
+
+        blob[0] = 0;
+        assert!(parse_notify_blob(&blob).is_none());
+    }
+
+    #[test]
+    fn formats_click_params_for_v3_and_v4_protocols() {
+        let v0_right = click_params(0, 9, TrayClick::Right, 100, 200);
+        assert_eq!(
+            v0_right,
+            vec![
+                (9, WM_RBUTTONDOWN_VAL as isize),
+                (9, WM_RBUTTONUP_VAL as isize),
+            ]
+        );
+
+        let v4_right = click_params(4, 9, TrayClick::Right, 100, 200);
+        assert_eq!(v4_right.len(), 3);
+        let expected_wp = (200usize << 16) | 100usize;
+        assert_eq!(v4_right[0].0, expected_wp);
+        assert_eq!(v4_right[2].1, ((9u32 << 16) | WM_CONTEXTMENU_VAL) as isize);
+    }
+}

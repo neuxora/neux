@@ -130,14 +130,18 @@ pub fn mask(s: &str) -> String {
     "\u{2022}".repeat(s.chars().count())
 }
 
-/// Popup rectangle for an open dropdown; flips above the button when it would overflow `limit_bottom`.
+/// Popup rectangle for an open dropdown; flips above the button when it would overflow `limit_bottom`
+/// and clamps inside the visible viewport so tall menus never clip off-screen.
 pub fn popup_rect(btn: Rect, n: usize, limit_bottom: f32) -> Rect {
     let h = n as f32 * L::DROP_OPT_H + 8.0;
     let below = btn.bottom() + 4.0;
-    let y = if below + h > limit_bottom && btn.y - 4.0 - h >= 0.0 {
+    let view_top = (limit_bottom - (L::WIN_H - L::HEADER_H)).max(0.0);
+    let y = if below + h <= limit_bottom {
+        below
+    } else if btn.y - 4.0 - h >= view_top {
         btn.y - 4.0 - h
     } else {
-        below
+        (limit_bottom - h - 4.0).max(view_top + 4.0)
     };
     let w = btn.w.max(L::DROP_W);
     Rect::new(btn.right() - w, y, w, h)
@@ -172,6 +176,45 @@ pub fn seg_index_at(area: Rect, n: usize, x: f32, y: f32) -> Option<usize> {
         return None;
     }
     Some((((x - area.x) / (area.w / n as f32)) as usize).min(n - 1))
+}
+
+/// Number of columns in the visual 13-theme swatch grid.
+pub const THEME_GRID_COLS: usize = 5;
+/// Height of one theme swatch tile in logical pixels.
+pub const THEME_SWATCH_H: f32 = 54.0;
+/// Spacing between theme swatch tiles in logical pixels.
+pub const THEME_SWATCH_GAP: f32 = 8.0;
+
+/// Compute bounding rectangles for `count` visual theme swatches arranged inside `area`.
+pub fn theme_swatch_rects(area: Rect, count: usize) -> Vec<Rect> {
+    if count == 0 || area.w <= 0.0 {
+        return Vec::new();
+    }
+    let cols = THEME_GRID_COLS;
+    let total_gap = THEME_SWATCH_GAP * (cols.saturating_sub(1)) as f32;
+    let cell_w = ((area.w - total_gap) / cols as f32).max(20.0);
+    (0..count)
+        .map(|i| {
+            let r = i / cols;
+            let c = i % cols;
+            Rect::new(
+                area.x + c as f32 * (cell_w + THEME_SWATCH_GAP),
+                area.y + r as f32 * (THEME_SWATCH_H + THEME_SWATCH_GAP),
+                cell_w,
+                THEME_SWATCH_H,
+            )
+        })
+        .collect()
+}
+
+/// Hit-test a logical point against the visual theme swatch grid.
+pub fn theme_swatch_at(area: Rect, count: usize, x: f32, y: f32) -> Option<usize> {
+    if !area.contains(x, y) || count == 0 {
+        return None;
+    }
+    theme_swatch_rects(area, count)
+        .into_iter()
+        .position(|r| r.contains(x, y))
 }
 
 /// Linear blend `a -> b` by `t` (springs may overshoot, colors/positions follow).
@@ -452,12 +495,12 @@ impl Painter<'_> {
         self.text(label, lr, &self.f.small_right, Rgba::hex(0x8E8E93, 1.0));
     }
 
-    /// iOS 26 Segmented Control: dark capsule track (`#2C2C32`, radius 9) with elevated
+    /// iOS 26 Segmented Control: translucent frosted capsule track with elevated
     /// glass-tinted spring-sliding thumb pill + specular rim.
     pub fn segmented(&self, area: Rect, labels: &[String], sel: Option<usize>, pos: f32, hover: Option<usize>) {
         let track_r = L::CTL_RADIUS;
-        self.fill_rr(area, track_r, Rgba::hex(0x2C2C32, 1.0));
-        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.06), 1.0);
+        self.fill_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.07));
+        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.10), 1.0);
         let segs = seg_rects(area, labels.len());
         let pill_r = (track_r - 2.0).max(4.0);
         for (i, r) in segs.iter().enumerate() {
@@ -465,7 +508,7 @@ impl Painter<'_> {
                 self.fill_rr(
                     Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0),
                     pill_r,
-                    Rgba::hex(0xFFFFFF, 0.06),
+                    Rgba::hex(0xFFFFFF, 0.07),
                 );
             }
         }
@@ -474,10 +517,10 @@ impl Painter<'_> {
             self.fill_rr(
                 Rect::new(cap.x, cap.y + 1.25, cap.w, cap.h),
                 pill_r,
-                Rgba::hex(0x000000, 0.30),
+                Rgba::hex(0x000000, 0.28),
             );
-            self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.19));
-            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.12), 1.0);
+            self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.21));
+            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.16), 1.0);
         }
         for (i, r) in segs.iter().enumerate() {
             let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
@@ -544,7 +587,9 @@ impl Painter<'_> {
         };
         self.fill_rr(r, rad, bg);
         if open {
-            self.stroke_rr(r, rad, L::ACCENT.with_alpha(0.55), 1.0);
+            self.stroke_rr(r, rad, L::ACCENT.with_alpha(0.60), 1.0);
+        } else {
+            self.stroke_rr(r, rad, Rgba::hex(0xFFFFFF, 0.10), 1.0);
         }
         let col = if dim {
             L::TEXT_FAINT
@@ -632,13 +677,13 @@ impl Painter<'_> {
         let bg = if focused {
             Rgba::hex(0xFFFFFF, 0.12)
         } else {
-            Rgba::hex(0xFFFFFF, 0.08)
+            Rgba::hex(0xFFFFFF, 0.07)
         };
         self.fill_rr(r, rad, bg);
         let border = if focused {
-            L::ACCENT.with_alpha(0.75)
+            L::ACCENT.with_alpha(0.78)
         } else {
-            Rgba::hex(0xFFFFFF, 0.07)
+            Rgba::hex(0xFFFFFF, 0.11)
         };
         self.stroke_rr(r, rad, border, 1.0);
         let inner = Rect::new(r.x + 12.0, r.y, (r.w - 24.0).max(0.0), r.h);
@@ -664,8 +709,8 @@ impl Painter<'_> {
             let bg = if hover { Rgba::hex(0xFF453A, 0.24) } else { Rgba::hex(0xFF453A, 0.15) };
             (bg, Rgba::hex(0xFF453A, 0.24), L::DANGER)
         } else {
-            let bg = if hover { Rgba::hex(0xFFFFFF, 0.15) } else { Rgba::hex(0xFFFFFF, 0.09) };
-            (bg, Rgba::hex(0xFFFFFF, 0.07), L::TEXT)
+            let bg = if hover { Rgba::hex(0xFFFFFF, 0.17) } else { Rgba::hex(0xFFFFFF, 0.10) };
+            (bg, Rgba::hex(0xFFFFFF, 0.12), L::TEXT)
         };
         self.fill_rr(r, rad, bg);
         self.stroke_rr(r, rad, border, 1.0);
@@ -701,6 +746,62 @@ impl Painter<'_> {
         let col = if visible { L::TEXT } else { L::TEXT_FAINT };
         self.text(name, Rect::new(r.x + 38.0, r.y, r.w - 116.0, r.h), &self.f.label, col);
         self.toggle(toggle, on_t, false);
+    }
+
+    /// Visual theme swatch card for the 13-theme Dock Optics grid.
+    pub fn theme_swatch(
+        &self,
+        r: Rect,
+        label: &str,
+        bg_hex: u32,
+        accent_hex: u32,
+        light_surface: bool,
+        selected: bool,
+        hover: bool,
+    ) {
+        let rad = 11.0;
+        let fill = Rgba::hex(bg_hex, 0.94);
+        self.fill_rr(r, rad, fill);
+        if hover && !selected {
+            self.fill_rr(r, rad, Rgba::hex(0xFFFFFF, 0.08));
+        }
+
+        // Mini floating dock preview pill inside the top half of the swatch.
+        let pill_w = (r.w - 22.0).max(24.0);
+        let pill = Rect::new(r.x + (r.w - pill_w) * 0.5, r.y + 11.0, pill_w, 13.0);
+        let pill_bg = if light_surface {
+            Rgba::hex(0xFFFFFF, 0.72)
+        } else {
+            Rgba::hex(0xFFFFFF, 0.16)
+        };
+        self.fill_rr(pill, 6.5, pill_bg);
+        self.stroke_rr(pill, 6.5, Rgba::hex(accent_hex, 0.85), 1.0);
+
+        // Three tiny app dots inside the mini dock preview pill.
+        let dot_y = pill.y + pill.h * 0.5;
+        let cx = pill.x + pill.w * 0.5;
+        self.fill_circle(cx - 10.0, dot_y, 2.4, Rgba::hex(accent_hex, 0.95));
+        self.fill_circle(cx, dot_y, 2.4, Rgba::hex(0xFFFFFF, if light_surface { 0.95 } else { 0.82 }));
+        self.fill_circle(cx + 10.0, dot_y, 2.4, Rgba::hex(0x30D158, 0.90));
+
+        // Swatch name caption along bottom edge.
+        let text_col = if light_surface {
+            Rgba::hex(0x1C1C1E, 0.95)
+        } else {
+            Rgba::hex(0xFFFFFF, 0.92)
+        };
+        self.text(
+            label,
+            Rect::new(r.x + 4.0, r.bottom() - 21.0, r.w - 8.0, 17.0),
+            &self.f.small_center,
+            text_col,
+        );
+
+        if selected {
+            self.stroke_rr(r, rad, L::ACCENT, 2.0);
+        } else {
+            self.stroke_rr(r, rad, Rgba::hex(0xFFFFFF, 0.14), 1.0);
+        }
     }
 }
 
@@ -796,5 +897,18 @@ mod tests {
         assert_eq!(s, "abcd"); // capped
         assert_eq!(mask(&s), "\u{2022}\u{2022}\u{2022}\u{2022}");
         assert!(!edit_text(&mut String::new(), 8, 4));
+    }
+
+    #[test]
+    fn theme_swatch_grid_layout_and_hit_testing() {
+        let area = Rect::new(20.0, 40.0, 496.0, 180.0);
+        let rects = theme_swatch_rects(area, 13);
+        assert_eq!(rects.len(), 13);
+        assert!((rects[0].x - 20.0).abs() < 1e-3);
+        assert!((rects[4].right() - area.right()).abs() < 1e-2);
+        assert!(rects[5].y > rects[0].bottom());
+        assert_eq!(theme_swatch_at(area, 13, rects[7].x + 5.0, rects[7].y + 5.0), Some(7));
+        assert_eq!(theme_swatch_at(area, 13, rects[12].x + 5.0, rects[12].y + 5.0), Some(12));
+        assert_eq!(theme_swatch_at(area, 13, area.right() - 2.0, area.bottom() - 2.0), None);
     }
 }

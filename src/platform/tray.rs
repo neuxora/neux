@@ -22,6 +22,7 @@ const CMD_MON_FOLLOW: u32 = 1021;
 const CMD_MON_SPECIFIC_BASE: u32 = 1100;
 const CMD_AUTOSTART: u32 = 1030;
 const CMD_SETTINGS: u32 = 1040;
+const CMD_RESTORE_TASKBAR: u32 = 1045;
 const CMD_EXIT: u32 = 1099;
 
 #[cfg(windows)]
@@ -184,6 +185,15 @@ pub fn show_tray_context_menu(
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
+        // Emergency restore native Windows taskbar
+        let lbl_restore = wide("Restore Windows Taskbar");
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_RESTORE_TASKBAR as usize,
+            PCWSTR(lbl_restore.as_ptr()),
+        );
+
         // Exit
         let lbl_exit = wide("Exit Neux");
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, PCWSTR(lbl_exit.as_ptr()));
@@ -221,6 +231,7 @@ pub fn show_tray_context_menu(
             CMD_MON_FOLLOW => Some(TrayCommand::SetMonitorFollowCursor),
             CMD_AUTOSTART => Some(TrayCommand::ToggleAutostart),
             CMD_SETTINGS => Some(TrayCommand::OpenSettings),
+            CMD_RESTORE_TASKBAR => Some(TrayCommand::RestoreWindowsTaskbar),
             CMD_EXIT => Some(TrayCommand::Exit),
             id if id >= CMD_MON_SPECIFIC_BASE => {
                 let idx = (id - CMD_MON_SPECIFIC_BASE) as usize;

@@ -1,0 +1,26 @@
+[package]
+name = "neux-glass-wgpu"
+version = "0.1.0"
+edition = "2021"
+description = "Clean-room wgpu + WGSL Liquid Glass and Genie rendering engine for Neux Dock"
+authors = ["neuxie"]
+
+[dependencies]
+wgpu = { version = "31", default-features = false, features = ["dx12", "wgsl"] }
+bytemuck = { version = "1", features = ["derive"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.58"
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+naga = { version = "31", features = ["wgsl-in"] }

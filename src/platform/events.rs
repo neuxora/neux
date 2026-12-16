@@ -80,6 +80,7 @@ pub enum TrayCommand {
     SetMonitorSpecific(String),
     ToggleAutostart,
     ToggleExpand,
+    RestoreWindowsTaskbar,
     OpenSettings,
     Exit,
 }
@@ -140,6 +141,8 @@ pub enum AppEvent {
     Activity(crate::services::activities::ActivityMsg),
     /// Settings window preview button pressed: show a live preview on the overlay.
     Preview(PreviewKind),
+    /// Emergency restore of the native Windows taskbar & work area (Ctrl+Alt+Shift+R or tray).
+    DockEmergencyRestore,
     RequestExit,
 }
 

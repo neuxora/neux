@@ -749,7 +749,7 @@ mod win_impl {
         pub d2d_factory: ID2D1Factory1,
         _d2d_device: ID2D1Device,
         pub d2d_ctx: ID2D1DeviceContext,
-        target_bitmap: ID2D1Bitmap1,
+        target_bitmap: Option<ID2D1Bitmap1>,
         _dwrite_factory: IDWriteFactory,
         pub formats: TextFormats,
         dcomp_device: IDCompositionDevice,
@@ -996,7 +996,7 @@ mod win_impl {
                     d2d_factory,
                     _d2d_device: d2d_device,
                     d2d_ctx,
-                    target_bitmap,
+                    target_bitmap: Some(target_bitmap),
                     _dwrite_factory: dwrite_factory,
                     formats,
                     dcomp_device,
@@ -1033,13 +1033,14 @@ mod win_impl {
             }
             unsafe {
                 self.d2d_ctx.SetTarget(None);
-                // Release old bitmap reference before ResizeBuffers.
-                let _ = &self.target_bitmap;
+                // Actually drop the COM reference to the DXGI backbuffer BEFORE ResizeBuffers!
+                self.target_bitmap = None;
                 self.swap_chain
                     .ResizeBuffers(0, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0))
                     .map_err(|e| format!("ResizeBuffers failed: {e}"))?;
-                self.target_bitmap = create_target_bitmap(&self.d2d_ctx, &self.swap_chain, effective_scale)?;
-                self.d2d_ctx.SetTarget(&self.target_bitmap);
+                let bmp = create_target_bitmap(&self.d2d_ctx, &self.swap_chain, effective_scale)?;
+                self.d2d_ctx.SetTarget(&bmp);
+                self.target_bitmap = Some(bmp);
                 self.d2d_ctx.SetDpi(96.0 * effective_scale, 96.0 * effective_scale);
                 self.width_px = w;
                 self.height_px = h;
@@ -1061,6 +1062,42 @@ mod win_impl {
                 let hrgn = CreateRectRgn(next.0, next.1, next.2, next.3);
                 if !hrgn.is_invalid() {
                     // Ownership of hrgn transfers to the OS on success.
+                    let _ = SetWindowRgn(self.hwnd, hrgn, false);
+                }
+            }
+        }
+
+        /// Animation-friendly hit-region update: avoids per-frame GDI `SetWindowRgn` DWM stalls
+        /// during spring transitions by expanding once to the union of current + target bounds,
+        /// then tightening to the exact pill once springs settle.
+        pub fn update_hit_region_smooth(
+            &mut self,
+            current: &PillRect,
+            target: &PillRect,
+            settled: bool,
+        ) {
+            if settled {
+                self.update_hit_region(current);
+                return;
+            }
+            let cur = current.physical_rgn_rect(self.effective_scale);
+            let tgt = target.physical_rgn_rect(self.effective_scale);
+            let union = (
+                cur.0.min(tgt.0),
+                cur.1.min(tgt.1),
+                cur.2.max(tgt.2),
+                cur.3.max(tgt.3),
+            );
+            if let Some(prev) = self.last_rgn {
+                if prev.0 <= union.0 && prev.1 <= union.1 && prev.2 >= union.2 && prev.3 >= union.3
+                {
+                    return;
+                }
+            }
+            self.last_rgn = Some(union);
+            unsafe {
+                let hrgn = CreateRectRgn(union.0, union.1, union.2, union.3);
+                if !hrgn.is_invalid() {
                     let _ = SetWindowRgn(self.hwnd, hrgn, false);
                 }
             }

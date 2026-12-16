@@ -1,0 +1,914 @@
+//! DirectWrite + Direct2D/WIC premultiplied BGRA text rasterizer and LRU cache for Neux Dock.
+//!
+//! Font priority matches Neux's Apple HIG typography stack (`src/render/fonts.rs`):
+//! 1. Locally installed Apple SF Pro (`SF Pro Text` / `SF Pro Display` / `SF Pro Rounded`)
+//! 2. Bundled in-memory Inter static TTFs (loaded via `IDWriteFactory5`, zero disk writes)
+//! 3. Windows system `Segoe UI Variable` / `Segoe UI` fallback
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+pub const SF_PRO_TEXT: &str = "SF Pro Text";
+pub const SF_PRO_DISPLAY: &str = "SF Pro Display";
+pub const SF_PRO_ROUNDED: &str = "SF Pro Rounded";
+pub const INTER_FAMILY: &str = "Inter";
+pub const SEGOE_VAR_TEXT: &str = "Segoe UI Variable Text";
+pub const SEGOE_VAR_DISPLAY: &str = "Segoe UI Variable Display";
+pub const SEGOE_UI: &str = "Segoe UI";
+
+/// Default maximum number of cached rasterized text bitmaps before LRU eviction.
+pub const DEFAULT_TEXT_CACHE_CAPACITY: usize = 256;
+
+/// Dedicated high-bit texture ID namespace so text textures never collide with
+/// app icons or SF-Symbol icon textures in `UiRenderer`.
+const TEXT_TEX_NAMESPACE: u64 = 0x5445_5854_0000_0000;
+
+/// Bundled static Inter weights (SIL OFL 1.1, v4.1): Regular 400, Medium 500, SemiBold 600, Bold 700.
+#[cfg(windows)]
+const INTER_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+#[cfg(windows)]
+const INTER_MEDIUM_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medium.ttf");
+#[cfg(windows)]
+const INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
+#[cfg(windows)]
+const INTER_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Bold.ttf");
+
+#[cfg(windows)]
+const BUNDLED_INTER_WEIGHTS: [&[u8]; 4] = [
+    INTER_REGULAR_TTF,
+    INTER_MEDIUM_TTF,
+    INTER_SEMIBOLD_TTF,
+    INTER_BOLD_TTF,
+];
+
+/// Which font tier was resolved for the Dock text rasterizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontSource {
+    SfPro,
+    BundledInter,
+    SystemFallback,
+}
+
+/// Supported Apple HIG font weights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontWeight {
+    #[default]
+    Regular,
+    Medium,
+    SemiBold,
+    Bold,
+}
+
+impl FontWeight {
+    pub const fn dwrite_weight(self) -> i32 {
+        match self {
+            Self::Regular => 400,
+            Self::Medium => 500,
+            Self::SemiBold => 600,
+            Self::Bold => 700,
+        }
+    }
+}
+
+/// Horizontal text alignment within the rasterized bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// Styling parameters for rasterizing a single line of Dock or Popup text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextStyle {
+    /// Font size in target/physical pixels.
+    pub font_size: f32,
+    pub weight: FontWeight,
+    pub align: TextAlign,
+    /// Straight RGBA color in `0.0..=1.0`.
+    pub color_rgba: [f32; 4],
+    /// Maximum layout width in pixels.
+    pub max_width: f32,
+    /// Maximum layout height in pixels.
+    pub max_height: f32,
+    /// Enable OpenType tabular numerals (`tnum`) for jitter-free Dock Clock / counters.
+    pub tabular_figures: bool,
+    /// Prefer rounded font family (`SF Pro Rounded` when available).
+    pub rounded: bool,
+    /// Enable character-level ellipsis (`...`) trimming when text exceeds `max_width`.
+    pub ellipsis: bool,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            font_size: 13.0,
+            weight: FontWeight::Medium,
+            align: TextAlign::Left,
+            color_rgba: [1.0, 1.0, 1.0, 0.96],
+            max_width: 512.0,
+            max_height: 64.0,
+            tabular_figures: false,
+            rounded: false,
+            ellipsis: true,
+        }
+    }
+}
+
+impl TextStyle {
+    pub fn new(font_size: f32) -> Self {
+        Self {
+            font_size: font_size.clamp(6.0, 256.0),
+            ..Self::default()
+        }
+    }
+
+    pub fn weight(mut self, weight: FontWeight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    pub fn align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    pub fn color(mut self, rgba: [f32; 4]) -> Self {
+        self.color_rgba = rgba;
+        self
+    }
+
+    pub fn max_size(mut self, width: f32, height: f32) -> Self {
+        self.max_width = width.clamp(8.0, 2048.0);
+        self.max_height = height.clamp(8.0, 512.0);
+        self
+    }
+
+    pub fn tabular(mut self, enabled: bool) -> Self {
+        self.tabular_figures = enabled;
+        self
+    }
+
+    pub fn rounded(mut self, enabled: bool) -> Self {
+        self.rounded = enabled;
+        self
+    }
+
+    pub fn ellipsis(mut self, enabled: bool) -> Self {
+        self.ellipsis = enabled;
+        self
+    }
+}
+
+/// Premultiplied BGRA8 rasterized text bitmap ready for `UiRenderer::upload_texture_bgra`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextBitmap {
+    pub tex_id: u64,
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied BGRA8 pixels (`width * height * 4` bytes).
+    pub pixels_bgra: Vec<u8>,
+}
+
+/// Pure, platform-independent font selection plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontPlan {
+    pub source: FontSource,
+    pub family_text: String,
+    pub family_display: String,
+    pub family_rounded: String,
+}
+
+impl FontPlan {
+    pub fn family_for_size(&self, size: f32, rounded: bool) -> &str {
+        if rounded {
+            &self.family_rounded
+        } else if size >= 20.0 {
+            &self.family_display
+        } else {
+            &self.family_text
+        }
+    }
+}
+
+/// Resolve the active font family names according to Neux's Apple HIG fallback chain.
+pub fn select_font_plan(
+    has_sf_text: bool,
+    has_sf_display: bool,
+    has_sf_rounded: bool,
+    bundled_inter_family: Option<&str>,
+    has_segoe_var_text: bool,
+    has_segoe_var_display: bool,
+) -> FontPlan {
+    if has_sf_text || has_sf_display || has_sf_rounded {
+        let family_text = if has_sf_text {
+            SF_PRO_TEXT
+        } else if has_sf_display {
+            SF_PRO_DISPLAY
+        } else {
+            SF_PRO_ROUNDED
+        };
+        let family_display = if has_sf_display {
+            SF_PRO_DISPLAY
+        } else if has_sf_text {
+            SF_PRO_TEXT
+        } else {
+            SF_PRO_ROUNDED
+        };
+        let family_rounded = if has_sf_rounded {
+            SF_PRO_ROUNDED
+        } else {
+            family_display
+        };
+        return FontPlan {
+            source: FontSource::SfPro,
+            family_text: family_text.to_string(),
+            family_display: family_display.to_string(),
+            family_rounded: family_rounded.to_string(),
+        };
+    }
+
+    if let Some(inter_family) = bundled_inter_family.filter(|s| !s.trim().is_empty()) {
+        let fam = inter_family.to_string();
+        return FontPlan {
+            source: FontSource::BundledInter,
+            family_text: fam.clone(),
+            family_display: fam.clone(),
+            family_rounded: fam,
+        };
+    }
+
+    let family_text = if has_segoe_var_text {
+        SEGOE_VAR_TEXT
+    } else {
+        SEGOE_UI
+    };
+    let family_display = if has_segoe_var_display {
+        SEGOE_VAR_DISPLAY
+    } else {
+        SEGOE_UI
+    };
+    FontPlan {
+        source: FontSource::SystemFallback,
+        family_text: family_text.to_string(),
+        family_display: family_display.to_string(),
+        family_rounded: family_text.to_string(),
+    }
+}
+
+/// Compute a deterministic, collision-resistant texture ID for `(text, style)`.
+pub fn content_hash(text: &str, style: &TextStyle) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mix = |hash: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *hash ^= b as u64;
+            *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+
+    mix(&mut h, text.as_bytes());
+    mix(&mut h, &[0xFF]);
+    let size_q = (style.font_size.clamp(6.0, 256.0) * 4.0).round() as u32;
+    mix(&mut h, &size_q.to_le_bytes());
+    mix(&mut h, &(style.weight.dwrite_weight() as u16).to_le_bytes());
+    let align_byte = match style.align {
+        TextAlign::Left => 0u8,
+        TextAlign::Center => 1u8,
+        TextAlign::Right => 2u8,
+    };
+    mix(&mut h, &[align_byte]);
+    for c in style.color_rgba {
+        let q = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        mix(&mut h, &[q]);
+    }
+    let max_w_q = style.max_width.clamp(8.0, 2048.0).round() as u32;
+    let max_h_q = style.max_height.clamp(8.0, 512.0).round() as u32;
+    mix(&mut h, &max_w_q.to_le_bytes());
+    mix(&mut h, &max_h_q.to_le_bytes());
+    let flags = (style.tabular_figures as u8)
+        | ((style.rounded as u8) << 1)
+        | ((style.ellipsis as u8) << 2);
+    mix(&mut h, &[flags]);
+
+    TEXT_TEX_NAMESPACE | ((h ^ (h >> 32)) & 0x0000_0000_FFFF_FFFF)
+}
+
+struct CacheEntry {
+    bitmap: Arc<TextBitmap>,
+    last_used: u64,
+}
+
+/// DirectWrite + Direct2D WIC text rasterizer with bounded LRU cache.
+///
+/// Steady-state frames hit the in-memory LRU cache with zero DirectWrite/WIC/D2D allocations.
+pub struct TextRasterizer {
+    backend: platform::TextBackend,
+    cache: HashMap<u64, CacheEntry>,
+    max_entries: usize,
+    tick: u64,
+}
+
+impl TextRasterizer {
+    /// Create a new `TextRasterizer` with the default 256-entry LRU cache.
+    pub fn new() -> Result<Self, String> {
+        Self::with_capacity(DEFAULT_TEXT_CACHE_CAPACITY)
+    }
+
+    /// Create a new `TextRasterizer` with a custom LRU cache capacity.
+    pub fn with_capacity(max_entries: usize) -> Result<Self, String> {
+        let backend = platform::TextBackend::new()?;
+        Ok(Self {
+            backend,
+            cache: HashMap::new(),
+            max_entries: max_entries.max(16),
+            tick: 0,
+        })
+    }
+
+    /// Which font tier (`SfPro`, `BundledInter`, or `SystemFallback`) is active.
+    pub fn font_source(&self) -> FontSource {
+        self.backend.font_source()
+    }
+
+    /// Number of currently cached text bitmaps.
+    pub fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    /// Clear all cached text bitmaps.
+    pub fn clear_cache(&mut self) {
+        self.cache.clear();
+    }
+
+    /// Measure the logical pixel dimensions `(width, height)` of `text` with `style`.
+    pub fn measure(&mut self, text: &str, style: &TextStyle) -> (f32, f32) {
+        if text.is_empty() {
+            return (0.0, 0.0);
+        }
+        let tex_id = content_hash(text, style);
+        if let Some(entry) = self.cache.get_mut(&tex_id) {
+            self.tick = self.tick.wrapping_add(1);
+            entry.last_used = self.tick;
+            return (entry.bitmap.width as f32, entry.bitmap.height as f32);
+        }
+        self.backend.measure(text, style)
+    }
+
+    /// Rasterize `text` with `style` into a cached premultiplied BGRA8 `TextBitmap`.
+    ///
+    /// Returns `None` for empty strings or if rasterization fails.
+    pub fn rasterize(&mut self, text: &str, style: &TextStyle) -> Option<Arc<TextBitmap>> {
+        if text.is_empty() {
+            return None;
+        }
+        let tex_id = content_hash(text, style);
+        self.tick = self.tick.wrapping_add(1);
+        let now = self.tick;
+
+        if let Some(entry) = self.cache.get_mut(&tex_id) {
+            entry.last_used = now;
+            return Some(Arc::clone(&entry.bitmap));
+        }
+
+        let bitmap = Arc::new(self.backend.rasterize(tex_id, text, style)?);
+        self.evict_if_needed();
+        self.cache.insert(
+            tex_id,
+            CacheEntry {
+                bitmap: Arc::clone(&bitmap),
+                last_used: now,
+            },
+        );
+        Some(bitmap)
+    }
+
+    fn evict_if_needed(&mut self) {
+        while self.cache.len() >= self.max_entries {
+            let oldest_key = self
+                .cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(&k, _)| k);
+            if let Some(k) = oldest_key {
+                self.cache.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use windows::core::{Interface, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
+    };
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1CreateFactory, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+        D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    };
+    use windows::Win32::Graphics::DirectWrite::{
+        DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection,
+        IDWriteFontCollection1, IDWriteInMemoryFontFileLoader, IDWriteTextFormat,
+        IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
+        DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+        WICBitmapCacheOnLoad,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    };
+
+    pub struct TextBackend {
+        wic_factory: IWICImagingFactory,
+        d2d_factory: ID2D1Factory,
+        dwrite_factory: IDWriteFactory,
+        plan: FontPlan,
+        collection: Option<IDWriteFontCollection>,
+        _loader: Option<IDWriteInMemoryFontFileLoader>,
+    }
+
+    impl TextBackend {
+        pub fn new() -> Result<Self, String> {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let wic_factory: IWICImagingFactory =
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                        .map_err(|e| format!("WIC factory creation failed: {e}"))?;
+                let d2d_factory: ID2D1Factory =
+                    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                        .map_err(|e| format!("D2D1 factory creation failed: {e}"))?;
+                let dwrite_factory: IDWriteFactory =
+                    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                        .map_err(|e| format!("DirectWrite factory creation failed: {e}"))?;
+
+                let (plan, collection, loader) = resolve_fonts(&dwrite_factory);
+                Ok(Self {
+                    wic_factory,
+                    d2d_factory,
+                    dwrite_factory,
+                    plan,
+                    collection,
+                    _loader: loader,
+                })
+            }
+        }
+
+        pub fn font_source(&self) -> FontSource {
+            self.plan.source
+        }
+
+        fn create_layout(&self, text: &str, style: &TextStyle) -> Option<IDWriteTextLayout> {
+            let font_size = style.font_size.clamp(6.0, 256.0);
+            let max_w = style.max_width.clamp(8.0, 2048.0);
+            let max_h = style.max_height.clamp(8.0, 512.0);
+            let family = self.plan.family_for_size(font_size, style.rounded);
+            let family_w = HSTRING::from(family);
+            let locale_w = HSTRING::from("en-us");
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+
+            let dwrite_align = match style.align {
+                TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+            };
+
+            unsafe {
+                let format: IDWriteTextFormat = self
+                    .dwrite_factory
+                    .CreateTextFormat(
+                        PCWSTR(family_w.as_ptr()),
+                        self.collection.as_ref(),
+                        DWRITE_FONT_WEIGHT(style.weight.dwrite_weight()),
+                        DWRITE_FONT_STYLE_NORMAL,
+                        DWRITE_FONT_STRETCH_NORMAL,
+                        font_size,
+                        PCWSTR(locale_w.as_ptr()),
+                    )
+                    .ok()?;
+
+                let _ = format.SetTextAlignment(dwrite_align);
+                let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+
+                if style.ellipsis {
+                    let trimming = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(&format) {
+                        let _ = format.SetTrimming(&trimming, &sign);
+                    }
+                }
+
+                let layout = self
+                    .dwrite_factory
+                    .CreateTextLayout(&utf16, &format, max_w, max_h)
+                    .ok()?;
+
+                if style.tabular_figures {
+                    if let Ok(typo) = self.dwrite_factory.CreateTypography() {
+                        let feat = DWRITE_FONT_FEATURE {
+                            nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                            parameter: 1,
+                        };
+                        if typo.AddFontFeature(feat).is_ok() {
+                            let _ = layout.SetTypography(
+                                &typo,
+                                DWRITE_TEXT_RANGE {
+                                    startPosition: 0,
+                                    length: utf16.len() as u32,
+                                },
+                            );
+                        }
+                    }
+                }
+
+                Some(layout)
+            }
+        }
+
+        pub fn measure(&self, text: &str, style: &TextStyle) -> (f32, f32) {
+            let Some(layout) = self.create_layout(text, style) else {
+                return (0.0, 0.0);
+            };
+            unsafe {
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                if layout.GetMetrics(&mut metrics).is_err() {
+                    return (0.0, 0.0);
+                }
+                let pad = 4.0f32;
+                let w = (metrics.widthIncludingTrailingWhitespace.ceil() + pad)
+                    .min(style.max_width.clamp(8.0, 2048.0))
+                    .max(1.0);
+                let h = (metrics.height.ceil() + pad)
+                    .min(style.max_height.clamp(8.0, 512.0))
+                    .max(1.0);
+                (w, h)
+            }
+        }
+
+        pub fn rasterize(&self, tex_id: u64, text: &str, style: &TextStyle) -> Option<TextBitmap> {
+            let layout = self.create_layout(text, style)?;
+            let max_w = style.max_width.clamp(8.0, 2048.0);
+            let max_h = style.max_height.clamp(8.0, 512.0);
+
+            unsafe {
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics).ok()?;
+                let pad_x = 2.0f32;
+                let pad_y = 2.0f32;
+
+                let (bmp_w, bmp_h, draw_x) = match style.align {
+                    TextAlign::Left => {
+                        let w = (metrics.widthIncludingTrailingWhitespace.ceil() + pad_x * 2.0)
+                            .clamp(1.0, max_w.ceil()) as u32;
+                        let h = (metrics.height.ceil() + pad_y * 2.0)
+                            .clamp(1.0, max_h.ceil()) as u32;
+                        let _ = layout.SetMaxWidth((w as f32 - pad_x * 2.0).max(1.0));
+                        let _ = layout.SetMaxHeight(h as f32);
+                        (w, h, pad_x)
+                    }
+                    TextAlign::Center | TextAlign::Right => {
+                        let w = (metrics.widthIncludingTrailingWhitespace.ceil() + pad_x * 2.0)
+                            .clamp(1.0, max_w.ceil()) as u32;
+                        // Respect explicit container width when centering/right-aligning in a bounded box.
+                        let target_w = if max_w <= 512.0 {
+                            (max_w.ceil() as u32).max(w)
+                        } else {
+                            w
+                        };
+                        let h = (metrics.height.ceil() + pad_y * 2.0)
+                            .clamp(1.0, max_h.ceil()) as u32;
+                        let _ = layout.SetMaxWidth(target_w as f32);
+                        let _ = layout.SetMaxHeight(h as f32);
+                        (target_w, h, 0.0)
+                    }
+                };
+
+                let wic_bmp = self
+                    .wic_factory
+                    .CreateBitmap(
+                        bmp_w,
+                        bmp_h,
+                        &GUID_WICPixelFormat32bppPBGRA,
+                        WICBitmapCacheOnLoad,
+                    )
+                    .ok()?;
+
+                let rt_props = D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                    minLevel: Default::default(),
+                };
+
+                let rt = self
+                    .d2d_factory
+                    .CreateWicBitmapRenderTarget(&wic_bmp, &rt_props)
+                    .ok()?;
+
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+                let color = D2D1_COLOR_F {
+                    r: style.color_rgba[0].clamp(0.0, 1.0),
+                    g: style.color_rgba[1].clamp(0.0, 1.0),
+                    b: style.color_rgba[2].clamp(0.0, 1.0),
+                    a: style.color_rgba[3].clamp(0.0, 1.0),
+                };
+                let brush = rt.CreateSolidColorBrush(&color, None).ok()?;
+
+                rt.BeginDraw();
+                rt.Clear(Some(&D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                }));
+                rt.DrawTextLayout(
+                    D2D_POINT_2F { x: draw_x, y: 0.0 },
+                    &layout,
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+                rt.EndDraw(None, None).ok()?;
+
+                let stride = bmp_w.checked_mul(4)?;
+                let mut pixels_bgra = vec![0u8; (stride as usize) * (bmp_h as usize)];
+                wic_bmp
+                    .CopyPixels(std::ptr::null(), stride, &mut pixels_bgra)
+                    .ok()?;
+
+                Some(TextBitmap {
+                    tex_id,
+                    width: bmp_w,
+                    height: bmp_h,
+                    pixels_bgra,
+                })
+            }
+        }
+    }
+
+    fn system_family_exists(factory: &IDWriteFactory, name: &str) -> bool {
+        unsafe {
+            let mut coll: Option<IDWriteFontCollection> = None;
+            if factory.GetSystemFontCollection(&mut coll, false).is_err() {
+                return false;
+            }
+            let Some(coll) = coll else { return false };
+            let wide = HSTRING::from(name);
+            let (mut idx, mut exists) = (0u32, BOOL(0));
+            coll.FindFamilyName(PCWSTR(wide.as_ptr()), &mut idx, &mut exists)
+                .is_ok()
+                && exists.as_bool()
+        }
+    }
+
+    fn load_bundled_inter(
+        factory: &IDWriteFactory,
+    ) -> Result<(IDWriteFontCollection1, IDWriteInMemoryFontFileLoader, String), String> {
+        unsafe {
+            let factory5: IDWriteFactory5 = factory
+                .cast()
+                .map_err(|e| format!("cast IDWriteFactory5 failed: {e}"))?;
+            let loader = factory5
+                .CreateInMemoryFontFileLoader()
+                .map_err(|e| format!("CreateInMemoryFontFileLoader failed: {e}"))?;
+            factory5
+                .RegisterFontFileLoader(&loader)
+                .map_err(|e| format!("RegisterFontFileLoader failed: {e}"))?;
+
+            let builder = factory5
+                .CreateFontSetBuilder()
+                .map_err(|e| format!("CreateFontSetBuilder failed: {e}"))?;
+
+            for bytes in BUNDLED_INTER_WEIGHTS {
+                let font_file = loader
+                    .CreateInMemoryFontFileReference(
+                        factory,
+                        bytes.as_ptr() as *const core::ffi::c_void,
+                        bytes.len() as u32,
+                        None,
+                    )
+                    .map_err(|e| format!("CreateInMemoryFontFileReference failed: {e}"))?;
+                builder
+                    .AddFontFile(&font_file)
+                    .map_err(|e| format!("AddFontFile failed: {e}"))?;
+            }
+
+            let font_set = builder
+                .CreateFontSet()
+                .map_err(|e| format!("CreateFontSet failed: {e}"))?;
+            let collection1 = factory5
+                .CreateFontCollectionFromFontSet(&font_set)
+                .map_err(|e| format!("CreateFontCollectionFromFontSet failed: {e}"))?;
+
+            let family_name = first_family_name(&collection1).unwrap_or_else(|| INTER_FAMILY.to_string());
+            Ok((collection1, loader, family_name))
+        }
+    }
+
+    fn first_family_name(collection: &IDWriteFontCollection1) -> Option<String> {
+        unsafe {
+            if collection.GetFontFamilyCount() == 0 {
+                return None;
+            }
+            let family = collection.GetFontFamily(0).ok()?;
+            let names = family.GetFamilyNames().ok()?;
+            let len = names.GetStringLength(0).ok()? as usize;
+            let mut buf = vec![0u16; len + 1];
+            names.GetString(0, &mut buf).ok()?;
+            let trimmed = buf.split(|&c| c == 0).next().unwrap_or(&[]);
+            let s = String::from_utf16_lossy(trimmed);
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
+        }
+    }
+
+    fn resolve_fonts(
+        factory: &IDWriteFactory,
+    ) -> (
+        FontPlan,
+        Option<IDWriteFontCollection>,
+        Option<IDWriteInMemoryFontFileLoader>,
+    ) {
+        let has_sf_text = system_family_exists(factory, SF_PRO_TEXT);
+        let has_sf_display = system_family_exists(factory, SF_PRO_DISPLAY);
+        let has_sf_rounded = system_family_exists(factory, SF_PRO_ROUNDED);
+
+        if has_sf_text || has_sf_display || has_sf_rounded {
+            let plan = select_font_plan(has_sf_text, has_sf_display, has_sf_rounded, None, false, false);
+            return (plan, None, None);
+        }
+
+        if let Ok((coll1, loader, inter_fam)) = load_bundled_inter(factory) {
+            if let Ok(coll) = coll1.cast::<IDWriteFontCollection>() {
+                let plan = select_font_plan(false, false, false, Some(&inter_fam), false, false);
+                return (plan, Some(coll), Some(loader));
+            }
+        }
+
+        let has_segoe_var_text = system_family_exists(factory, SEGOE_VAR_TEXT);
+        let has_segoe_var_display = system_family_exists(factory, SEGOE_VAR_DISPLAY);
+        let plan = select_font_plan(
+            false,
+            false,
+            false,
+            None,
+            has_segoe_var_text,
+            has_segoe_var_display,
+        );
+        (plan, None, None)
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use super::*;
+
+    pub struct TextBackend;
+
+    impl TextBackend {
+        pub fn new() -> Result<Self, String> {
+            Ok(Self)
+        }
+
+        pub fn font_source(&self) -> FontSource {
+            FontSource::SystemFallback
+        }
+
+        pub fn measure(&self, text: &str, style: &TextStyle) -> (f32, f32) {
+            let w = (text.chars().count() as f32 * style.font_size * 0.55)
+                .clamp(1.0, style.max_width.clamp(8.0, 2048.0));
+            let h = (style.font_size * 1.25).clamp(1.0, style.max_height.clamp(8.0, 512.0));
+            (w, h)
+        }
+
+        pub fn rasterize(&self, tex_id: u64, text: &str, style: &TextStyle) -> Option<TextBitmap> {
+            let (wf, hf) = self.measure(text, style);
+            let width = wf.ceil() as u32;
+            let height = hf.ceil() as u32;
+            let mut pixels_bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+            let a = (style.color_rgba[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+            let af = a as f32 / 255.0;
+            let b = (style.color_rgba[2].clamp(0.0, 1.0) * 255.0 * af).round() as u8;
+            let g = (style.color_rgba[1].clamp(0.0, 1.0) * 255.0 * af).round() as u8;
+            let r = (style.color_rgba[0].clamp(0.0, 1.0) * 255.0 * af).round() as u8;
+            for px in pixels_bgra.chunks_exact_mut(4) {
+                px[0] = b;
+                px[1] = g;
+                px[2] = r;
+                px[3] = a;
+            }
+            Some(TextBitmap {
+                tex_id,
+                width,
+                height,
+                pixels_bgra,
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_plan_prioritizes_sf_pro_then_inter_then_segoe() {
+        let sf = select_font_plan(true, true, true, Some("Inter"), true, true);
+        assert_eq!(sf.source, FontSource::SfPro);
+        assert_eq!(sf.family_for_size(14.0, false), SF_PRO_TEXT);
+        assert_eq!(sf.family_for_size(24.0, false), SF_PRO_DISPLAY);
+        assert_eq!(sf.family_for_size(16.0, true), SF_PRO_ROUNDED);
+
+        let inter = select_font_plan(false, false, false, Some("Inter"), true, true);
+        assert_eq!(inter.source, FontSource::BundledInter);
+        assert_eq!(inter.family_for_size(14.0, false), "Inter");
+
+        let segoe = select_font_plan(false, false, false, None, true, true);
+        assert_eq!(segoe.source, FontSource::SystemFallback);
+        assert_eq!(segoe.family_for_size(14.0, false), SEGOE_VAR_TEXT);
+        assert_eq!(segoe.family_for_size(24.0, false), SEGOE_VAR_DISPLAY);
+    }
+
+    #[test]
+    fn content_hash_distinguishes_text_and_style() {
+        let s1 = TextStyle::new(14.0).weight(FontWeight::SemiBold);
+        let s2 = TextStyle::new(14.0).weight(FontWeight::Bold);
+        let s3 = TextStyle::new(14.0).weight(FontWeight::SemiBold).tabular(true);
+
+        assert_ne!(content_hash("17:05", &s1), content_hash("17:06", &s1));
+        assert_ne!(content_hash("17:05", &s1), content_hash("17:05", &s2));
+        assert_ne!(content_hash("17:05", &s1), content_hash("17:05", &s3));
+        assert_eq!(content_hash("17:05", &s1), content_hash("17:05", &s1));
+    }
+
+    #[test]
+    fn rasterizer_renders_non_empty_alpha_and_caches_with_lru() {
+        let mut r = TextRasterizer::with_capacity(16).expect("TextRasterizer init");
+
+        let clock_style = TextStyle::new(15.0)
+            .weight(FontWeight::SemiBold)
+            .tabular(true)
+            .color([1.0, 1.0, 1.0, 1.0])
+            .max_size(120.0, 32.0);
+
+        let bmp1 = r.rasterize("17:05", &clock_style).expect("clock bitmap");
+        assert!(bmp1.width > 0 && bmp1.height > 0);
+        assert_eq!(bmp1.pixels_bgra.len(), (bmp1.width * bmp1.height * 4) as usize);
+        let non_zero_alpha = bmp1
+            .pixels_bgra
+            .chunks_exact(4)
+            .filter(|px| px[3] > 0)
+            .count();
+        assert!(non_zero_alpha > 10, "expected rendered glyph alpha pixels");
+
+        // Second call hits cache and returns the exact same Arc allocation.
+        let bmp2 = r.rasterize("17:05", &clock_style).expect("cached bitmap");
+        assert!(Arc::ptr_eq(&bmp1, &bmp2));
+
+        // Verify LRU eviction bounds memory to capacity.
+        for i in 0..24 {
+            let _ = r.rasterize(&format!("Label {i}"), &TextStyle::new(13.0));
+        }
+        assert_eq!(r.cache_len(), 16);
+    }
+
+    #[test]
+    fn rasterizer_handles_ellipsis_and_alignment() {
+        let mut r = TextRasterizer::new().expect("TextRasterizer init");
+        let style = TextStyle::new(14.0)
+            .align(TextAlign::Center)
+            .max_size(80.0, 28.0)
+            .ellipsis(true);
+        let bmp = r
+            .rasterize("A Very Long Media Track Title That Should Trim", &style)
+            .expect("trimmed bitmap");
+        assert!(bmp.width <= 80);
+        assert!(bmp.height <= 28);
+        assert!(bmp.pixels_bgra.chunks_exact(4).any(|px| px[3] > 0));
+    }
+}
