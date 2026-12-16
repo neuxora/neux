@@ -251,8 +251,6 @@ mod win_app {
         indicator_hot: bool,
         /// Page indicator has expanded into the hover-hold icon dock.
         dock_open: bool,
-        /// Last non-gap compact lyric pill width (preserved across instrumental gaps).
-        last_lyric_width: f32,
         /// F6: compact layout key of the previous frame (`u8::MAX` while expanded).
         layout_key: u8,
         // ---- D6 ----
@@ -517,16 +515,13 @@ mod win_app {
             use crate::render::ui_compact::COMPACT_LYRIC_CHROME_W;
 
             if self.settings.music.show_lyrics && self.has_synced_lyrics() {
-                let (cur, next) = self.compact_lyric_pair();
+                let (cur, _) = self.compact_lyric_pair();
                 match cur {
                     Some(c) => {
                         let wc = self.compositor.measure_text(c, TextStyle::Compact, false);
-                        let wn = next
-                            .map(|n| self.compositor.measure_text(n, TextStyle::Compact, false))
-                            .unwrap_or(0.0);
-                        (lyric_mode_width(wc.max(wn), COMPACT_LYRIC_CHROME_W), true)
+                        (lyric_mode_width(wc, COMPACT_LYRIC_CHROME_W), true)
                     }
-                    None => (self.last_lyric_width.max(LYRIC_W_MIN), false),
+                    None => (LYRIC_W_MIN, false),
                 }
             } else {
                 let wt = self
@@ -972,12 +967,6 @@ mod win_app {
         fn sync_target_springs(&mut self) {
             let prev_mode = self.mode;
             let (next_mode, target_pill) = self.compute_target_mode_and_pill();
-            if next_mode == 0 {
-                let (w, is_line) = self.compact_lyric_target_width();
-                if is_line {
-                    self.last_lyric_width = w;
-                }
-            }
             let preset = SpringPreset::for_transition(prev_mode, next_mode);
             self.mode = next_mode;
             self.overlay_state
@@ -2577,7 +2566,6 @@ mod win_app {
             }
             self.lyrics_track_key = key.clone();
             self.lyrics = None;
-            self.last_lyric_width = crate::render::tokens::LYRIC_W_MIN;
 
             let title = self.media.title.clone();
             let artist = self.media.artist.clone();
@@ -3010,9 +2998,6 @@ mod win_app {
                 let _ = KillTimer(self.hwnd, TIMER_HOVER_OPEN);
             }
             let next = !self.settings.music.compact_lyrics;
-            if !next {
-                self.last_lyric_width = crate::render::tokens::LYRIC_W_MIN;
-            }
             let _ = self
                 .settings_store
                 .update_patch(serde_json::json!({ "music": { "compactLyrics": next } }));
@@ -3499,7 +3484,6 @@ mod win_app {
                 list_scroll: 0,
                 indicator_hot: false,
                 dock_open: false,
-                last_lyric_width: crate::render::tokens::LYRIC_W_MIN,
                 layout_key: u8::MAX,
                 music_muted: false,
                 notes_store: crate::services::notes::NotesStore::load(),

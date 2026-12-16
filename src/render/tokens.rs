@@ -85,17 +85,14 @@ pub const PILL_COMPACT_LYRICS: PillGeometry = PillGeometry {
     corner_radius: 10.0,
 };
 
-/// Lyric-mode compact width limits and quantization step (logical px).
-pub const LYRIC_W_MIN: f32 = 240.0;
+/// Lyric-mode compact width limits (logical px).
+pub const LYRIC_W_MIN: f32 = 208.0;
 pub const LYRIC_W_MAX: f32 = 480.0;
-pub const LYRIC_W_STEP: f32 = 24.0;
 
-/// Compact width for lyric mode: text width + art + paddings + equalizer, clamped to
-/// `LYRIC_W_MIN..=LYRIC_W_MAX` and rounded up to `LYRIC_W_STEP` so it does not jitter every line.
+/// Compact width for lyric mode: exact text width + art + paddings + equalizer,
+/// rounded up to the next logical pixel and clamped to `LYRIC_W_MIN..=LYRIC_W_MAX`.
 pub fn lyric_mode_width(text_w: f32, chrome_w: f32) -> f32 {
-    let raw = (text_w + chrome_w).max(0.0);
-    let q = (raw / LYRIC_W_STEP).ceil() * LYRIC_W_STEP;
-    q.clamp(LYRIC_W_MIN, LYRIC_W_MAX)
+    (text_w + chrome_w).max(0.0).ceil().clamp(LYRIC_W_MIN, LYRIC_W_MAX)
 }
 
 /// Live Activity compact pill (progress ring + label + percent).
@@ -1042,15 +1039,18 @@ mod tests {
     }
 
     #[test]
-    fn lyric_mode_width_quantizes_and_clamps() {
-        // Short / zero / negative widths clamp to LYRIC_W_MIN (240).
+    fn lyric_mode_width_exact_and_clamped() {
+        assert_eq!(LYRIC_W_MIN, PILL_COMPACT_MEDIA.width);
+        // Short / zero / negative widths clamp to LYRIC_W_MIN (208).
         assert_eq!(lyric_mode_width(0.0, 80.0), LYRIC_W_MIN);
         assert_eq!(lyric_mode_width(-20.0, 0.0), LYRIC_W_MIN);
         assert_eq!(lyric_mode_width(100.0, 80.0), LYRIC_W_MIN);
-        // Mid widths round up to the next 24 px step.
-        assert_eq!(lyric_mode_width(161.0, 80.0), 264.0);
-        assert_eq!(lyric_mode_width(184.0, 80.0), 264.0); // exact multiple (264)
-        assert_eq!(lyric_mode_width(185.0, 80.0), 288.0);
+        assert_eq!(lyric_mode_width(128.0, 80.0), LYRIC_W_MIN);
+        // Mid widths track exact continuous text + chrome width (ceiled to integer px).
+        assert_eq!(lyric_mode_width(128.2, 80.0), 209.0);
+        assert_eq!(lyric_mode_width(161.0, 80.0), 241.0);
+        assert_eq!(lyric_mode_width(184.4, 80.0), 265.0);
+        assert_eq!(lyric_mode_width(240.0, 80.0), 320.0);
         // Huge widths clamp to LYRIC_W_MAX (480).
         assert_eq!(lyric_mode_width(600.0, 80.0), LYRIC_W_MAX);
         assert_eq!(lyric_mode_width(400.0, 80.0), LYRIC_W_MAX);
