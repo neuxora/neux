@@ -10,7 +10,7 @@ pub mod sections;
 
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -70,11 +70,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, KillTimer, LoadCursorW,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETICON,
-    WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
+    PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
+    ShowWindow, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_MINIMIZEBOX, WS_POPUP,
 };
 
 use crate::platform::autostart;
@@ -89,6 +90,7 @@ use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::{GlassStyle, Rgba};
 use crate::services::dpapi;
 use crate::services::store::SettingsStore;
+use crate::services::updater::{self, ReleaseInfo, UpdateStatus};
 use controls::{
     clamp_scroll, edit_text, mask, popup_rect, preview_shell, reorder, row_index_at,
     slider_value_to_x, slider_x_to_value, Fmts, Painter, Rect,
@@ -97,6 +99,8 @@ use sections::{Action, Ctl, Hit, PreviewMode, Row, RowLayout, Section, PREVIEW_M
 
 /// Posted to the overlay HWND to request the Settings window (handled via the `Deferred` pattern).
 pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
+/// Posted to the Settings HWND when a background GitHub Releases check/download finishes.
+const WM_APP_UPDATE_STATE: u32 = 0x8000 + 4;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const SLIDER_APPLY_INTERVAL: Duration = Duration::from_millis(60);
@@ -125,12 +129,23 @@ const BADGE_SIZE: f32 = 22.0;
 const SIDEBAR_ITEM_H: f32 = 32.0;
 const SIDEBAR_LIST_TOP: f32 = 132.0;
 
-/// Post-v1 hook: a GitHub Releases updater plugs in here. v1 performs no network I/O.
+/// Pure formatting helper for the running version status (performs no network I/O).
 pub fn check_for_updates() -> String {
     format!(
-        "Neux v{} - update checks arrive after v1.",
+        "Neux v{} - checking GitHub Releases...",
         env!("CARGO_PKG_VERSION")
     )
+}
+
+#[derive(Clone, Debug)]
+enum UpdateUiState {
+    Idle,
+    Checking,
+    UpToDate(String),
+    Available(ReleaseInfo),
+    Downloading(String),
+    Installing(String),
+    Error(String),
 }
 
 /// Brief header status shown after firing an inline Settings feature preview.
@@ -433,6 +448,8 @@ struct Win {
     reduced_motion: bool,
     /// True when Windows 11 DWM Transient/Acrylic system backdrop is active.
     backdrop_active: bool,
+    /// Shared non-blocking auto-updater state updated from background threads.
+    update_state: Arc<Mutex<UpdateUiState>>,
 }
 
 thread_local! {
@@ -598,9 +615,147 @@ impl Win {
         match s {
             Section::Display => self.monitors = enumerate_monitors(),
             Section::AskNeux => self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path()),
+            Section::About => {
+                if let Some(info) = updater::cached_available_release() {
+                    if let Ok(mut guard) = self.update_state.lock() {
+                        if matches!(*guard, UpdateUiState::Idle | UpdateUiState::UpToDate(_)) {
+                            *guard = UpdateUiState::Available(info);
+                        }
+                    }
+                }
+                self.sync_update_state();
+            }
             _ => {}
         }
         self.invalidate();
+    }
+
+    fn current_update_state(&self) -> UpdateUiState {
+        self.update_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(UpdateUiState::Idle)
+    }
+
+    fn sync_update_state(&mut self) {
+        match self.current_update_state() {
+            UpdateUiState::Idle => {}
+            UpdateUiState::Checking => {
+                self.status = check_for_updates();
+            }
+            UpdateUiState::UpToDate(cur) => {
+                self.status = format!("Neux v{cur} is up to date");
+            }
+            UpdateUiState::Available(info) => {
+                self.status = format!("Update available: v{} — click Install update", info.version);
+            }
+            UpdateUiState::Downloading(ver) => {
+                self.status = format!("Downloading v{ver}...");
+            }
+            UpdateUiState::Installing(ver) => {
+                self.status = format!("Installing v{ver}...");
+                self.close_requested = true;
+                self.bus.emit(AppEvent::RequestExit);
+            }
+            UpdateUiState::Error(err) => {
+                self.status = format!("Update failed: {err}");
+            }
+        }
+    }
+
+    fn start_update_check(&mut self) {
+        if matches!(
+            self.current_update_state(),
+            UpdateUiState::Checking | UpdateUiState::Downloading(_) | UpdateUiState::Installing(_)
+        ) {
+            return;
+        }
+        if let Ok(mut guard) = self.update_state.lock() {
+            *guard = UpdateUiState::Checking;
+        }
+        self.status = check_for_updates();
+        let state = Arc::clone(&self.update_state);
+        let raw_hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let next = match updater::check_latest_release() {
+                Ok(UpdateStatus::UpToDate { current }) => UpdateUiState::UpToDate(current),
+                Ok(UpdateStatus::Available(info)) => UpdateUiState::Available(info),
+                Err(e) => UpdateUiState::Error(e),
+            };
+            if let Ok(mut guard) = state.lock() {
+                *guard = next;
+            }
+            if raw_hwnd != 0 {
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(raw_hwnd as *mut core::ffi::c_void),
+                        WM_APP_UPDATE_STATE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
+
+    fn start_update_install(&mut self) {
+        if matches!(
+            self.current_update_state(),
+            UpdateUiState::Checking | UpdateUiState::Downloading(_) | UpdateUiState::Installing(_)
+        ) {
+            return;
+        }
+        let available = match self.current_update_state() {
+            UpdateUiState::Available(info) => Some(info),
+            _ => updater::cached_available_release(),
+        };
+        let Some(info) = available else {
+            self.start_update_check();
+            return;
+        };
+        if let Ok(mut guard) = self.update_state.lock() {
+            *guard = UpdateUiState::Downloading(info.version.clone());
+        }
+        self.status = format!("Downloading v{}...", info.version);
+        let state = Arc::clone(&self.update_state);
+        let bus = self.bus.clone();
+        let raw_hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let ver = info.version.clone();
+            match updater::download_and_apply_update(&info) {
+                Ok(()) => {
+                    if let Ok(mut guard) = state.lock() {
+                        *guard = UpdateUiState::Installing(ver);
+                    }
+                    if raw_hwnd != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(raw_hwnd as *mut core::ffi::c_void),
+                                WM_APP_UPDATE_STATE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                    bus.emit(AppEvent::RequestExit);
+                }
+                Err(e) => {
+                    if let Ok(mut guard) = state.lock() {
+                        *guard = UpdateUiState::Error(e);
+                    }
+                    if raw_hwnd != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(raw_hwnd as *mut core::ffi::c_void),
+                                WM_APP_UPDATE_STATE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn refresh_search(&mut self) {
@@ -1073,7 +1228,10 @@ impl Win {
             Some(Hit::KeyRemove) => self.remove_key(),
             Some(Hit::Button(i)) => match self.rows[i].ctl {
                 Ctl::Button(_, Action::CheckUpdates) => {
-                    self.status = check_for_updates();
+                    self.start_update_check();
+                }
+                Ctl::Button(_, Action::InstallUpdate) => {
+                    self.start_update_install();
                 }
                 Ctl::Button(_, Action::Preview(kind)) => {
                     self.status = dispatch_preview(&self.bus, kind);
@@ -2208,8 +2366,27 @@ impl Win {
                     };
                     p.text_field(rect, &txt, ph, focused);
                 }
-                Ctl::Button(label, _) => {
-                    p.button(rect, label, matches!(hover, Some(Hit::Button(h)) if h == i), false, false);
+                Ctl::Button(label, action) => {
+                    let hov = matches!(hover, Some(Hit::Button(h)) if h == i);
+                    match action {
+                        Action::CheckUpdates => {
+                            let checking = matches!(self.current_update_state(), UpdateUiState::Checking);
+                            let txt = if checking { "Checking..." } else { label };
+                            p.button(rect, txt, hov, false, false);
+                        }
+                        Action::InstallUpdate => {
+                            let (txt, primary) = match self.current_update_state() {
+                                UpdateUiState::Available(info) => (format!("Install v{}", info.version), true),
+                                UpdateUiState::Downloading(_) => ("Downloading...".to_string(), true),
+                                UpdateUiState::Installing(_) => ("Installing...".to_string(), true),
+                                _ => (label.to_string(), false),
+                            };
+                            p.button(rect, &txt, hov, primary, false);
+                        }
+                        Action::Preview(_) => {
+                            p.button(rect, label, hov, false, false);
+                        }
+                    }
                 }
                 Ctl::KeyValue(val) => {
                     p.text(val, rect, &p.f.small_right, GROUP_HEADER_COL);
@@ -2455,6 +2632,11 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             popup_anim_t: None,
             reduced_motion,
             backdrop_active,
+            update_state: Arc::new(Mutex::new(
+                updater::cached_available_release()
+                    .map(UpdateUiState::Available)
+                    .unwrap_or(UpdateUiState::Idle),
+            )),
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
@@ -2572,6 +2754,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 w.invalidate();
             }
             WM_TIMER if wparam.0 == TIMER_ANIM => {
+                w.invalidate();
+                result = Some(LRESULT(0));
+            }
+            WM_APP_UPDATE_STATE => {
+                w.sync_update_state();
+                close = w.close_requested;
                 w.invalidate();
                 result = Some(LRESULT(0));
             }

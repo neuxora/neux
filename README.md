@@ -8,15 +8,15 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Latest Release](https://img.shields.io/badge/Release-v1.0.0-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
-[![Portable Size](https://img.shields.io/badge/Portable-4.67%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
-[![Installer Size](https://img.shields.io/badge/Installer-3.80%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.0.exe)
+[![Latest Release](https://img.shields.io/badge/Release-v1.0.1-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Portable Size](https://img.shields.io/badge/Portable-4.75%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
+[![Installer Size](https://img.shields.io/badge/Installer-3.83%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.1.exe)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-276%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-283%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.0.0 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.0.exe)**
+**[Download Windows Installer (v1.0.1 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.1.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -133,6 +133,7 @@ Open Settings from the system tray or the Shortcuts page to access a native Dire
 
 - **Dedicated Preview Tab:** Includes a 5-mode **Live Island Studio** (`Idle`, `Music`, `HUD`, `Popup`, `Activity`) plus **10 live feature preview triggers** grouped into *HUD & System* (Volume HUD, Bluetooth Card, MagSafe Charging Card, Download Activity), *Alerts & Prayer* (Prayer Time Card, Notification Banner, Focus Summary Peek), and *Quick Tools* (Color Picker, Quick Mirror, Caffeine).
 - **Multi-Monitor & Auto-Scale:** Pin the island to your **Main display**, **Follow cursor** (250 ms hysteresis), or a **Specific monitor**, with automatic scale adaptation (`Auto`, `100%`, `115%`, `130%`, `150%`) and automatic hide in fullscreen apps/games (`QUNS_RUNNING_D3D_FULL_SCREEN` + foreground occlusion check).
+- **GitHub Releases Auto-Updater:** Checks GitHub Releases (`neuxora/neux`) automatically on startup (15-second non-blocking delay, toggleable in *Settings → About*) or on demand via **Check now**, validates downloaded PE headers before applying, and supports silent upgrades for both Inno Setup installations and portable `neux.exe` builds.
 
 ---
 
@@ -231,14 +232,15 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.0.0.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.0.exe)** (`3.80 MB`).
+Download and run **[Neux-Setup-1.0.1.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.0.1.exe)** (`3.83 MB`).
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
+- Supports one-click silent in-place upgrades from **Settings → About → Install update**.
 
 ### Option 2 — Portable Executable
 
-Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/neux.exe)** (`4.67 MB`) and run it from any folder. No installation required.
+Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/neux.exe)** (`4.75 MB`) and run it from any folder. No installation required. Built-in auto-updates swap the executable cleanly on relaunch.
 
 > **Automatic Migration from Legacy XarrIsland:** On first launch, if `%APPDATA%\Neux\settings.json` does not exist yet and a legacy `%APPDATA%\XarrIsland` directory is found, Neux automatically copies `settings.json`, `ai.key.bin`, and `data/` into `%APPDATA%\Neux` without deleting your legacy backup.
 
@@ -253,13 +255,13 @@ Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/n
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (276 tests)
+# Run the full unit test suite (283 tests)
 cargo test
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.0.0.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.0.1.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 

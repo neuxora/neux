@@ -12,11 +12,17 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$CargoTomlPath = Join-Path $RepoRoot "Cargo.toml"
+$CargoText = Get-Content -Path $CargoTomlPath -Raw
+if ($CargoText -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+    throw "Could not parse package version from $CargoTomlPath"
+}
+$AppVersion = $Matches[1]
 $IssPath = Join-Path $RepoRoot "installer\neux.iss"
 $ReleaseExe = Join-Path $RepoRoot "target\release\neux.exe"
 $DistDir = Join-Path $RepoRoot "dist"
 $DistExe = Join-Path $DistDir "neux.exe"
-$DistInstaller = Join-Path $DistDir "Neux-Setup-1.0.0.exe"
+$DistInstaller = Join-Path $DistDir "Neux-Setup-$AppVersion.exe"
 
 Push-Location $RepoRoot
 try {
@@ -70,8 +76,8 @@ try {
         New-Item -ItemType Directory -Path $DistDir | Out-Null
     }
 
-    Write-Host "[4/4] Compiling installer and copying portable binary..." -ForegroundColor Cyan
-    & $IsccPath $IssPath
+    Write-Host "[4/4] Compiling installer (v$AppVersion) and copying portable binary..." -ForegroundColor Cyan
+    & $IsccPath "/DMyAppVersion=$AppVersion" $IssPath
     if ($LASTEXITCODE -ne 0) {
         throw "ISCC.exe failed with exit code $LASTEXITCODE"
     }

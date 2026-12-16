@@ -2665,6 +2665,7 @@ mod win_app {
                             continue;
                         }
                         let p_is_privacy = p.kind == "privacy";
+                        let p_is_update = p.kind == "update";
                         let p_is_prayer = crate::platform::system_hud::is_prayer_card(&p);
                         let p_is_card = crate::platform::system_hud::is_bluetooth_card(&p)
                             || crate::platform::system_hud::is_charging_card(&p);
@@ -2674,6 +2675,8 @@ mod win_app {
                             let _ = KillTimer(self.hwnd, TIMER_HUD_DISMISS);
                             let ms = if p_is_prayer {
                                 6000
+                            } else if p_is_update {
+                                5000
                             } else if p_is_privacy {
                                 2500
                             } else if p_is_card {
@@ -3534,6 +3537,7 @@ mod win_app {
             );
             app_state.refresh_clock();
             app_state.render_frame();
+            let rt_handle = app_state.tokio_rt.handle().clone();
 
             APP.with(|cell| {
                 *cell.borrow_mut() = Some(app_state);
@@ -3576,6 +3580,24 @@ mod win_app {
                 crate::platform::local_api::spawn(bus.clone());
             }
             service_registry.sync_with_settings(&bus, &settings);
+
+            if settings.updates.auto_check {
+                let update_bus = bus.clone();
+                rt_handle.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    if let Ok(crate::services::updater::UpdateStatus::Available(info)) =
+                        crate::services::updater::check_latest_release_async().await
+                    {
+                        update_bus.emit(AppEvent::Popup(PopupEventPayload {
+                            kind: "update".to_string(),
+                            title: format!("Neux v{} available", info.version),
+                            subtitle: "Open Settings → About to update".to_string(),
+                            level: None,
+                            state: info.tag_name,
+                        }));
+                    }
+                });
+            }
 
             // Debug-only smoke hook: open the Settings window at startup.
             #[cfg(debug_assertions)]

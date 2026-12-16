@@ -19,6 +19,7 @@ pub mod store;
 pub mod sys_pulse;
 pub mod todo;
 pub mod translate;
+pub mod updater;
 pub mod water;
 pub mod weather;
 pub mod widgets;

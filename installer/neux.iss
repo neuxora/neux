@@ -2,7 +2,9 @@
 ; Compiles via: ISCC.exe installer\neux.iss
 
 #define MyAppName "Neux"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.1"
+#endif
 #define MyAppPublisher "neuxie"
 #define MyAppURL "https://github.com/neuxora/neux"
 #define MyAppSupportURL "https://github.com/neuxora/neux/issues"

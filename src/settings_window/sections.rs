@@ -127,6 +127,7 @@ pub type Opts = &'static [(&'static str, &'static str)];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     CheckUpdates,
+    InstallUpdate,
     Preview(PreviewKind),
 }
 
@@ -547,6 +548,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             group_toggle("UPDATES", "Check for updates automatically", "/updates/autoCheck"),
             row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
             row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
+            row("Install update", Ctl::Button("Install update", Action::InstallUpdate)),
         ],
     }
 }
