@@ -1,7 +1,3 @@
-node_modules/
-.tools/
-dist/
-src-tauri/target/
-*.log
 target/
-.claude/worktrees/
+dist/
+*.log
