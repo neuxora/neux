@@ -80,7 +80,9 @@ pub fn spawn_fullscreen_watcher(
                     overlay_state
                         .fullscreen_hidden
                         .store(false, Ordering::Relaxed);
-                    restore_overlay_noactivate(raw_hwnd);
+                    if settings.general.island_enabled {
+                        restore_overlay_noactivate(raw_hwnd);
+                    }
                     bus.emit(AppEvent::FullscreenChanged {
                         fullscreen: false,
                         reason: "none".to_string(),

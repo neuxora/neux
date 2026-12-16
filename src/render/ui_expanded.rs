@@ -898,6 +898,34 @@ unsafe fn fill_bitmap_squircle(
     }
 }
 
+/// Compute vertically centered y-positions for the 3-row Music layout inside
+/// `[content_top..content_bottom]`.
+/// Returns `(art_size, art_y, title_top, seek_cy, ctrl_cy)`.
+pub(crate) fn music_vertical_layout(
+    content_top: f32,
+    content_bottom: f32,
+    split: bool,
+) -> (f32, f32, f32, f32, f32) {
+    let avail_h = (content_bottom - content_top).max(80.0);
+    let base_art: f32 = if split { 48.0 } else { 52.0 };
+    let row2_h: f32 = 18.0;
+    let row3_h: f32 = 26.0;
+    let desired_gaps: f32 = if split { 12.0 } else { 16.0 };
+    let art_size = base_art.min((avail_h - row2_h - row3_h - 8.0).max(36.0));
+    let slack = (avail_h - art_size - row2_h - row3_h).max(4.0);
+    let total_gap = desired_gaps.min(slack);
+    let gap12 = total_gap * 0.55;
+    let gap23 = total_gap * 0.45;
+    let block_h = art_size + gap12 + row2_h + gap23 + row3_h;
+    let block_top = content_top + ((avail_h - block_h) * 0.5).max(0.0);
+
+    let art_y = block_top;
+    let title_top = art_y + ((art_size - 38.0) * 0.5).max(0.0);
+    let seek_cy = art_y + art_size + gap12 + row2_h * 0.5;
+    let ctrl_cy = seek_cy + row2_h * 0.5 + gap23 + row3_h * 0.5;
+    (art_size, art_y, title_top, seek_cy, ctrl_cy)
+}
+
 /// Page 1: Music (D6 Nusa-style).
 /// - Normal: top-left rounded square album art beside the status bar, bold title + muted artist,
 ///   inline `elapsed [thick white bar] -remaining` seek row, borderless white transport glyphs
@@ -945,9 +973,10 @@ unsafe fn draw_music_page(
     let split_x = pill.left + pill.width * 0.50;
     let col_r = if split { split_x - 14.0 } else { right };
 
-    // ---- Row 1: top-left rounded square album art + title / artist
-    let art_size = if split { 50.0 } else { 54.0 };
-    let art_y = pill.top + if split { 16.0 } else { 14.0 };
+    let (art_size, art_y, title_top, seek_cy, ctrl_cy) =
+        music_vertical_layout(content_top, content_bottom, split);
+
+    // ---- Row 1: rounded square album art + title / artist (vertically centered in content area)
     let art = HitRect::new(left, art_y, left + art_size, art_y + art_size);
     match album_art {
         Some(bmp) => fill_bitmap_squircle(comp, bmp, art, 10.0),
@@ -955,7 +984,6 @@ unsafe fn draw_music_page(
     }
 
     let text_l = art.right + 12.0;
-    let title_top = pill.top + 32.0;
     let title_r = HitRect::new(text_l, title_top, col_r, title_top + 19.0);
     let title = vm.media.title.as_str();
     let tw = comp.measure_text(title, TextStyle::Title, false);
@@ -1007,7 +1035,6 @@ unsafe fn draw_music_page(
     }
 
     // ---- Row 2: single-line inline seek row (`03:53 [thick white bar] -00:09`)
-    let seek_cy = pill.top + 82.0;
     let has_dur = vm.media.duration_ms > 0;
     let elapsed_w = if has_dur { 42.0 } else { 0.0 };
     let rem_w = if has_dur { 48.0 } else { 0.0 };
@@ -1053,7 +1080,6 @@ unsafe fn draw_music_page(
     );
 
     // ---- Row 3: borderless crisp white glyphs (lyrics left | << || >> center | mute right when not split)
-    let ctrl_cy = pill.top + 116.0;
     let hit_box = |cx: f32| HitRect::new(cx - 16.0, ctrl_cy - 14.0, cx + 16.0, ctrl_cy + 14.0);
 
     // Far left: lyrics quote-bubble toggle
@@ -1154,7 +1180,7 @@ unsafe fn draw_music_page(
     // ---- Right column (when 2-column lyrics split is open)
     if split {
         comp.fill_squircle(
-            (split_x - 0.5, pill.top + 34.0, split_x + 0.5, content_bottom - 8.0),
+            (split_x - 0.5, content_top + 4.0, split_x + 0.5, content_bottom - 4.0),
             0.0,
             colors::SEPARATOR.fade(alpha),
         );
@@ -1865,5 +1891,31 @@ mod tests {
             seen.push(got);
         }
         assert_eq!(page_icon("unknown"), Icon::Sparkle);
+    }
+
+    #[test]
+    fn music_layout_centers_vertically_in_content_bounds() {
+        for &(top, bottom, split) in &[
+            (36.0, 162.0, false),
+            (36.0, 162.0, true),
+            (36.0, 210.0, false),
+            (36.0, 132.0, false),
+        ] {
+            let (art_size, art_y, title_top, seek_cy, ctrl_cy) =
+                music_vertical_layout(top, bottom, split);
+            let block_top = art_y;
+            let block_bottom = ctrl_cy + 13.0;
+            assert!(block_top >= top - 0.5, "art_y {block_top} above content_top {top}");
+            assert!(block_bottom <= bottom + 0.5, "ctrl bottom {block_bottom} below content_bottom {bottom}");
+            assert!(title_top >= art_y && title_top + 38.0 <= art_y + art_size + 2.5);
+            assert!(seek_cy > art_y + art_size);
+            assert!(ctrl_cy > seek_cy);
+            let top_margin = block_top - top;
+            let bottom_margin = bottom - block_bottom;
+            assert!(
+                (top_margin - bottom_margin).abs() < 0.5,
+                "unbalanced margins: top={top_margin}, bottom={bottom_margin}"
+            );
+        }
     }
 }
