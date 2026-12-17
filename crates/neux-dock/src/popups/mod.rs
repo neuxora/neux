@@ -417,6 +417,7 @@ pub enum PopupKey {
     Left,
     Right,
     Enter,
+    CtrlEnter,
     Escape,
     Backspace,
     Tab,
@@ -503,6 +504,7 @@ pub enum PopupAction {
     PinApp(String),
     UnpinApp(String),
     ToggleMinimizeWindow(isize),
+    FocusWindow(isize),
     CloseAppWindow(isize),
     ToggleAutoHide,
     ReloadDock,
@@ -1041,6 +1043,7 @@ impl PopupHost {
             | PopupAction::PinApp(_)
             | PopupAction::UnpinApp(_)
             | PopupAction::ToggleMinimizeWindow(_)
+            | PopupAction::FocusWindow(_)
             | PopupAction::CloseAppWindow(_)
             | PopupAction::ToggleAutoHide
             | PopupAction::ReloadDock

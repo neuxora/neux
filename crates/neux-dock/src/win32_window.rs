@@ -88,8 +88,8 @@ mod imp {
     use windows::Win32::Graphics::Gdi::HBRUSH;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT,
-        VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+        GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
+        VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
@@ -276,6 +276,22 @@ mod imp {
                 );
             }
         }
+
+        /// Resize and reposition this window in physical screen pixels in-place without destroying
+        /// the HWND or disturbing keyboard focus (prevents Spotlight focus-loss while typing).
+        pub fn set_bounds(&self, x_px: i32, y_px: i32, width_px: u32, height_px: u32) {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    width_px.max(1) as i32,
+                    height_px.max(1) as i32,
+                    SWP_NOACTIVATE,
+                );
+            }
+        }
     }
 
     impl Drop for NativeWindow {
@@ -437,7 +453,12 @@ mod imp {
                 let mapped = if vk == VK_ESCAPE.0 {
                     Some(PopupKey::Escape)
                 } else if vk == VK_RETURN.0 {
-                    Some(PopupKey::Enter)
+                    let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                    if ctrl_down {
+                        Some(PopupKey::CtrlEnter)
+                    } else {
+                        Some(PopupKey::Enter)
+                    }
                 } else if vk == VK_BACK.0 {
                     Some(PopupKey::Backspace)
                 } else if vk == VK_TAB.0 {
@@ -507,6 +528,7 @@ mod imp {
         pub fn focus(&self) {}
         pub fn show_no_activate(&self) {}
         pub fn set_position(&self, _x_px: i32, _y_px: i32) {}
+        pub fn set_bounds(&self, _x_px: i32, _y_px: i32, _width_px: u32, _height_px: u32) {}
     }
 
     pub fn pump_events() -> Vec<NativeEvent> {

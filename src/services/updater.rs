@@ -225,6 +225,16 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
+/// Detect whether `exe_path` is running from a local Cargo build directory (`target\debug` or
+/// `target\release`) so silent startup auto-install never overwrites a developer's local build.
+pub fn is_dev_build_path(exe_path: &Path) -> bool {
+    let normalized = exe_path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    normalized.contains("\\target\\debug\\") || normalized.contains("\\target\\release\\")
+}
+
 /// Detect whether `exe_path` is running from an Inno Setup installation rather than portable mode.
 pub fn is_installed_mode(exe_path: &Path) -> bool {
     if let Some(dir) = exe_path.parent() {

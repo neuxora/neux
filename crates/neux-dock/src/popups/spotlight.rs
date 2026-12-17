@@ -6,6 +6,9 @@
 //!   system commands (`Settings`, `Lock`, `Sleep`, `Restart`, `Shutdown`), and web fallback
 //! - Keyboard `Up` / `Down` / `Enter` / `Esc` navigation
 
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -21,33 +24,98 @@ pub const SPOTLIGHT_MAX_VISIBLE_ROWS: usize = 8;
 
 const PANEL_PAD: f32 = 8.0;
 
-/// Indexed app or file record searchable by Spotlight.
+/// Indexed app, file, or folder record searchable by Spotlight.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpotlightItem {
     pub title: String,
     pub subtitle: String,
     pub path: String,
     pub is_file: bool,
+    #[serde(default)]
+    pub is_dir: bool,
+    #[serde(skip)]
+    pub title_lower: String,
+    #[serde(skip)]
+    pub path_lower: String,
 }
 
 impl SpotlightItem {
     pub fn app(title: impl Into<String>, path: impl Into<String>) -> Self {
+        let t = title.into();
         let p = path.into();
+        let title_lower = t.to_lowercase();
+        let path_lower = p.to_lowercase();
         Self {
-            title: title.into(),
+            title: t,
             subtitle: "Application".to_string(),
             path: p,
             is_file: false,
+            is_dir: false,
+            title_lower,
+            path_lower,
         }
     }
 
     pub fn file(title: impl Into<String>, path: impl Into<String>) -> Self {
+        let t = title.into();
         let p = path.into();
+        let title_lower = t.to_lowercase();
+        let path_lower = p.to_lowercase();
         Self {
-            title: title.into(),
+            title: t,
             subtitle: p.clone(),
             path: p,
             is_file: true,
+            is_dir: false,
+            title_lower,
+            path_lower,
+        }
+    }
+
+    pub fn folder(title: impl Into<String>, path: impl Into<String>) -> Self {
+        let t = title.into();
+        let p = path.into();
+        let title_lower = t.to_lowercase();
+        let path_lower = p.to_lowercase();
+        Self {
+            title: t,
+            subtitle: p.clone(),
+            path: p,
+            is_file: true,
+            is_dir: true,
+            title_lower,
+            path_lower,
+        }
+    }
+
+    fn title_lc(&self) -> String {
+        if !self.title_lower.is_empty() {
+            self.title_lower.clone()
+        } else {
+            self.title.to_lowercase()
+        }
+    }
+}
+
+/// Live running top-level window searchable by Spotlight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotlightRunningWindow {
+    pub hwnd: isize,
+    pub title: String,
+    pub app_name: String,
+    pub search_lower: String,
+}
+
+impl SpotlightRunningWindow {
+    pub fn new(hwnd: isize, title: impl Into<String>, app_name: impl Into<String>) -> Self {
+        let t = title.into();
+        let a = app_name.into();
+        let search_lower = format!("{} {}", t.to_lowercase(), a.to_lowercase());
+        Self {
+            hwnd,
+            title: t,
+            app_name: a,
+            search_lower,
         }
     }
 }
@@ -58,8 +126,10 @@ pub enum SpotlightResultKind {
     Math { expression: String, formatted: String },
     SystemCommand(SpotlightSystemCommand),
     Url(String),
+    Window { hwnd: isize },
     App(String),
     File(String),
+    Folder(String),
     WebSearch { query: String, url: String },
 }
 
@@ -92,12 +162,25 @@ impl SpotlightResult {
                 PopupAction::PowerCommand(*p)
             }
             SpotlightResultKind::Url(url) => PopupAction::OpenUrl(url.clone()),
+            SpotlightResultKind::Window { hwnd } => PopupAction::FocusWindow(*hwnd),
             SpotlightResultKind::App(path) => PopupAction::LaunchApp {
                 path: path.clone(),
                 args: None,
             },
-            SpotlightResultKind::File(path) => PopupAction::OpenPath(path.clone()),
+            SpotlightResultKind::File(path) | SpotlightResultKind::Folder(path) => {
+                PopupAction::OpenPath(path.clone())
+            }
             SpotlightResultKind::WebSearch { url, .. } => PopupAction::OpenUrl(url.clone()),
+        }
+    }
+
+    /// Return the filesystem path if this result supports Open File Location (right-click / Ctrl+Enter).
+    pub fn file_location_path(&self) -> Option<&str> {
+        match &self.kind {
+            SpotlightResultKind::App(p)
+            | SpotlightResultKind::File(p)
+            | SpotlightResultKind::Folder(p) => Some(p.as_str()),
+            _ => None,
         }
     }
 }
@@ -127,6 +210,9 @@ pub struct SpotlightState {
     pub query: String,
     pub indexed_apps: Vec<SpotlightItem>,
     pub indexed_files: Vec<SpotlightItem>,
+    pub fallback_query: String,
+    pub fallback_files: Vec<SpotlightItem>,
+    pub running_windows: Vec<SpotlightRunningWindow>,
     pub results: Vec<SpotlightResult>,
     pub selected_index: usize,
     pub hovered_index: Option<usize>,
@@ -145,6 +231,8 @@ impl SpotlightState {
 
     pub fn reset_transient(&mut self) {
         self.query.clear();
+        self.fallback_query.clear();
+        self.fallback_files.clear();
         self.results.clear();
         self.selected_index = 0;
         self.hovered_index = None;
@@ -153,6 +241,33 @@ impl SpotlightState {
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
         self.recompute_results();
+    }
+
+    pub fn set_fallback_results(&mut self, query: String, items: Vec<SpotlightItem>) {
+        if self.query.trim().eq_ignore_ascii_case(query.trim()) {
+            self.fallback_query = query;
+            self.fallback_files = items;
+            self.recompute_results();
+        }
+    }
+
+    /// True when the current query is >=3 chars and the fast in-memory index found <3 file/folder hits.
+    pub fn needs_fallback_search(&self) -> bool {
+        let q = self.query.trim();
+        if q.len() < 3 || self.fallback_query.eq_ignore_ascii_case(q) {
+            return false;
+        }
+        let local_file_hits = self
+            .results
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.kind,
+                    SpotlightResultKind::File(_) | SpotlightResultKind::Folder(_)
+                )
+            })
+            .count();
+        local_file_hits < 3
     }
 
     /// Re-run live filtering across math, URLs, system commands, apps, files, and web fallback.
@@ -241,23 +356,45 @@ impl SpotlightState {
             }
         }
 
-        // 4. Indexed apps (prefix matches prioritized)
-        let mut app_matches: Vec<(u8, &SpotlightItem)> = self
+        // 4. Running windows (fuzzy matched — selecting focuses existing window without relaunching)
+        let mut win_matches: Vec<(i32, &SpotlightRunningWindow)> = self
+            .running_windows
+            .iter()
+            .filter_map(|w| {
+                let score = fuzzy_match_score(&q_lower, &w.search_lower)?;
+                Some((score, w))
+            })
+            .collect();
+        win_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        for (_, w) in win_matches.into_iter().take(2) {
+            self.results.push(SpotlightResult {
+                title: w.title.clone(),
+                subtitle: format!("Switch to {}", w.app_name),
+                badge: "Win",
+                kind: SpotlightResultKind::Window { hwnd: w.hwnd },
+            });
+        }
+
+        // 5. Indexed apps (fuzzy + prefix/acronym ranked)
+        let mut app_matches: Vec<(i32, &SpotlightItem)> = self
             .indexed_apps
             .iter()
             .filter_map(|item| {
-                let lower = item.title.to_lowercase();
-                if lower.starts_with(&q_lower) {
-                    Some((0, item))
-                } else if lower.contains(&q_lower) {
-                    Some((1, item))
+                let lower = if !item.title_lower.is_empty() {
+                    item.title_lower.as_str()
                 } else {
-                    None
-                }
+                    ""
+                };
+                let score = if !lower.is_empty() {
+                    fuzzy_match_score(&q_lower, lower)?
+                } else {
+                    fuzzy_match_score(&q_lower, &item.title_lc())?
+                };
+                Some((score, item))
             })
             .collect();
-        app_matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.title.cmp(&b.1.title)));
-        for (_, item) in app_matches.into_iter().take(4) {
+        app_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        for (_, item) in app_matches.into_iter().take(3) {
             self.results.push(SpotlightResult {
                 title: item.title.clone(),
                 subtitle: item.subtitle.clone(),
@@ -266,25 +403,68 @@ impl SpotlightState {
             });
         }
 
-        // 5. Indexed files
-        for item in self
-            .indexed_files
-            .iter()
-            .filter(|f| {
-                f.title.to_lowercase().contains(&q_lower)
-                    || f.path.to_lowercase().contains(&q_lower)
-            })
-            .take(3)
-        {
+        // 6. Indexed files & folders (fast in-memory index + hybrid fallback results, fuzzy ranked)
+        let mut file_matches: Vec<(i32, &SpotlightItem)> = Vec::new();
+        let iter_files = self.indexed_files.iter().chain(
+            if self.fallback_query.eq_ignore_ascii_case(trimmed) {
+                self.fallback_files.as_slice()
+            } else {
+                &[]
+            }
+            .iter(),
+        );
+        for item in iter_files {
+            let score = if !item.title_lower.is_empty() {
+                fuzzy_match_score(&q_lower, &item.title_lower)
+                    .or_else(|| {
+                        if item.path_lower.contains(&q_lower) {
+                            Some(15)
+                        } else {
+                            None
+                        }
+                    })
+            } else {
+                let tl = item.title.to_lowercase();
+                fuzzy_match_score(&q_lower, &tl).or_else(|| {
+                    if item.path.to_lowercase().contains(&q_lower) {
+                        Some(15)
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(s) = score {
+                file_matches.push((s, item));
+            }
+        }
+        file_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        let mut seen_paths: Vec<&str> = Vec::new();
+        let file_slots = (SPOTLIGHT_MAX_VISIBLE_ROWS.saturating_sub(self.results.len() + 1)).max(3);
+        for (_, item) in file_matches {
+            if seen_paths.len() >= file_slots {
+                break;
+            }
+            if seen_paths
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&item.path))
+            {
+                continue;
+            }
+            seen_paths.push(item.path.as_str());
+            let (badge, kind) = if item.is_dir {
+                ("Dir", SpotlightResultKind::Folder(item.path.clone()))
+            } else {
+                ("File", SpotlightResultKind::File(item.path.clone()))
+            };
             self.results.push(SpotlightResult {
                 title: item.title.clone(),
                 subtitle: item.subtitle.clone(),
-                badge: "File",
-                kind: SpotlightResultKind::File(item.path.clone()),
+                badge,
+                kind,
             });
         }
 
-        // 6. Web search fallback (always available for non-empty query)
+        // 7. Web search fallback (always available for non-empty query)
         let encoded = url_encode_query(trimmed);
         self.results.push(SpotlightResult {
             title: format!("Search the web for \"{trimmed}\""),
@@ -338,6 +518,22 @@ impl SpotlightState {
         PopupAction::None
     }
 
+    /// Right-clicking a file, folder, or app result opens its location in Explorer.
+    pub fn handle_right_click(&mut self, x: f32, y: f32) -> PopupAction {
+        let layout = self.build_layout();
+        if let Some(idx) = layout.hit_test(x, y) {
+            self.selected_index = idx;
+            if let Some(path) = self
+                .results
+                .get(idx)
+                .and_then(SpotlightResult::file_location_path)
+            {
+                return PopupAction::OpenFileLocation(path.to_string());
+            }
+        }
+        PopupAction::None
+    }
+
     pub fn handle_key(&mut self, key: PopupKey) -> PopupAction {
         let visible_len = self.results.len().min(SPOTLIGHT_MAX_VISIBLE_ROWS);
         match key {
@@ -362,6 +558,12 @@ impl SpotlightState {
                 .results
                 .get(self.selected_index)
                 .map(SpotlightResult::to_action)
+                .unwrap_or(PopupAction::None),
+            PopupKey::CtrlEnter => self
+                .results
+                .get(self.selected_index)
+                .and_then(SpotlightResult::file_location_path)
+                .map(|p| PopupAction::OpenFileLocation(p.to_string()))
                 .unwrap_or(PopupAction::None),
             PopupKey::Backspace => {
                 self.query.pop();
@@ -453,8 +655,14 @@ impl SpotlightState {
                     SpotlightResultKind::App(exe_path) => {
                         dl.push_app_icon(icon_rect, res.title.clone(), exe_path.clone(), 5.0);
                     }
+                    SpotlightResultKind::Window { .. } => {
+                        dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Monitor, glyph_color);
+                    }
                     SpotlightResultKind::File(_) => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::FileShelf, glyph_color);
+                    }
+                    SpotlightResultKind::Folder(_) => {
+                        dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Workspaces, glyph_color);
                     }
                     SpotlightResultKind::SystemCommand(_) => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Settings, glyph_color);
@@ -467,8 +675,10 @@ impl SpotlightState {
                 }
 
                 let category = match &res.kind {
+                    SpotlightResultKind::Window { .. } => "Window",
                     SpotlightResultKind::App(_) => "Application",
-                    SpotlightResultKind::File(_) => "Document",
+                    SpotlightResultKind::File(_) => "File",
+                    SpotlightResultKind::Folder(_) => "Folder",
                     SpotlightResultKind::Math { .. } => "Calculator",
                     SpotlightResultKind::SystemCommand(_) => "System",
                     SpotlightResultKind::Url(_) => "Website",
@@ -780,6 +990,235 @@ impl<'a> MathParser<'a> {
     }
 }
 
+/// Fast allocation-free fuzzy/subsequence matcher operating on pre-lowercased strings.
+/// Rewards exact > prefix > word-boundary/acronym ("vsc" -> "Visual Studio Code") > substring > subsequence.
+pub fn fuzzy_match_score(query_lower: &str, candidate_lower: &str) -> Option<i32> {
+    if query_lower.is_empty() || candidate_lower.is_empty() {
+        return None;
+    }
+    if candidate_lower == query_lower {
+        return Some(1000);
+    }
+    if candidate_lower.starts_with(query_lower) {
+        return Some(850 - (candidate_lower.len() as i32).min(200));
+    }
+    if let Some(pos) = candidate_lower.find(query_lower) {
+        let boundary_bonus = if pos == 0
+            || matches!(
+                candidate_lower.as_bytes().get(pos.saturating_sub(1)),
+                Some(b' ' | b'_' | b'-' | b'.' | b'\\')
+            ) {
+            140
+        } else {
+            0
+        };
+        return Some(500 + boundary_bonus - (pos as i32).min(120));
+    }
+
+    // Subsequence fuzzy match (e.g. "vsc" -> "visual studio code", "lap26" -> "laporan_2026.pdf")
+    let mut q_iter = query_lower.chars().peekable();
+    let mut score: i32 = 120;
+    let mut prev_matched = false;
+    let mut prev_boundary = true;
+    let mut first_match_idx: Option<usize> = None;
+
+    for (idx, ch) in candidate_lower.chars().enumerate() {
+        if let Some(&qch) = q_iter.peek() {
+            if ch == qch {
+                if first_match_idx.is_none() {
+                    first_match_idx = Some(idx);
+                }
+                if prev_boundary {
+                    score += 45;
+                }
+                if prev_matched {
+                    score += 30;
+                }
+                prev_matched = true;
+                q_iter.next();
+            } else {
+                prev_matched = false;
+            }
+        }
+        prev_boundary = matches!(ch, ' ' | '_' | '-' | '.' | '\\' | '/');
+    }
+
+    if q_iter.peek().is_none() {
+        let start_penalty = first_match_idx.unwrap_or(0) as i32;
+        Some((score - start_penalty.min(60)).max(1))
+    } else {
+        None
+    }
+}
+
+fn is_noise_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "node_modules"
+            | ".git"
+            | ".hg"
+            | ".svn"
+            | "target"
+            | "appdata"
+            | "$recycle.bin"
+            | "system volume information"
+            | "windows"
+            | "programdata"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | ".cache"
+            | "cache"
+            | "dist"
+            | "build"
+            | ".next"
+    ) || lower.starts_with('.')
+}
+
+/// Fast background user-folder indexer (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive).
+/// Indexes both files and folders up to depth 4 (capped at 12,000 entries) so keystroke filtering is <1ms.
+pub fn index_user_files_and_folders() -> Vec<SpotlightItem> {
+    let mut roots = Vec::new();
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let base = PathBuf::from(&profile);
+        for sub in ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "OneDrive"] {
+            let p = base.join(sub);
+            if p.is_dir() {
+                roots.push(p);
+            }
+        }
+    }
+    if let Ok(od) = std::env::var("OneDrive") {
+        let p = PathBuf::from(od);
+        if p.is_dir() && !roots.iter().any(|r| r.eq_ignore_ascii_case(&p)) {
+            roots.push(p);
+        }
+    }
+    index_files_in_dirs(&roots, 4, 12_000)
+}
+
+/// Pure testable recursive file & folder indexer with depth and entry caps.
+pub fn index_files_in_dirs(roots: &[PathBuf], max_depth: usize, max_items: usize) -> Vec<SpotlightItem> {
+    let mut out = Vec::with_capacity(512);
+    let mut stack: Vec<(PathBuf, usize)> = roots.iter().cloned().map(|p| (p, 0)).collect();
+
+    while let Some((dir, depth)) = stack.pop() {
+        if out.len() >= max_items {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= max_items {
+                break;
+            }
+            let path = entry.path();
+            let Some(name_os) = path.file_name() else {
+                continue;
+            };
+            let name = name_os.to_string_lossy().to_string();
+            if name.is_empty() || name.eq_ignore_ascii_case("desktop.ini") {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                if is_noise_dir_name(&name) {
+                    continue;
+                }
+                let path_str = path.to_string_lossy().to_string();
+                out.push(SpotlightItem::folder(name, path_str));
+                if depth < max_depth {
+                    stack.push((path, depth + 1));
+                }
+            } else if ft.is_file() {
+                let path_str = path.to_string_lossy().to_string();
+                out.push(SpotlightItem::file(name, path_str));
+            }
+        }
+    }
+    out
+}
+
+/// Time-budgeted hybrid fallback search across secondary drives (`D:`..`Z:`) and shallow user root
+/// when the fast in-memory user-folder index has fewer than 3 file/folder matches.
+pub fn search_fallback_drives(query: &str, max_results: usize, budget_ms: u64) -> Vec<SpotlightItem> {
+    let q_lower = query.trim().to_lowercase();
+    if q_lower.len() < 3 {
+        return Vec::new();
+    }
+    let deadline = Instant::now() + Duration::from_millis(budget_ms.max(20));
+    let mut roots = Vec::new();
+    for letter in b'D'..=b'Z' {
+        let drive = PathBuf::from(format!("{}:\\", letter as char));
+        if drive.is_dir() {
+            roots.push(drive);
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let p = PathBuf::from(profile);
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = roots.into_iter().map(|p| (p, 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        if out.len() >= max_results || Instant::now() >= deadline {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= max_results || Instant::now() >= deadline {
+                break;
+            }
+            let path = entry.path();
+            let Some(name_os) = path.file_name() else {
+                continue;
+            };
+            let name = name_os.to_string_lossy().to_string();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                if is_noise_dir_name(&name) {
+                    continue;
+                }
+                let lower = name.to_lowercase();
+                if fuzzy_match_score(&q_lower, &lower).is_some() {
+                    out.push(SpotlightItem::folder(name, path.to_string_lossy().to_string()));
+                }
+                if depth < 3 {
+                    stack.push((path, depth + 1));
+                }
+            } else if ft.is_file() {
+                let lower = name.to_lowercase();
+                if fuzzy_match_score(&q_lower, &lower).is_some() {
+                    out.push(SpotlightItem::file(name, path.to_string_lossy().to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+trait PathEqAscii {
+    fn eq_ignore_ascii_case(&self, other: &Path) -> bool;
+}
+
+impl PathEqAscii for PathBuf {
+    fn eq_ignore_ascii_case(&self, other: &Path) -> bool {
+        self.to_string_lossy()
+            .eq_ignore_ascii_case(&other.to_string_lossy())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,6 +1294,56 @@ mod tests {
         assert_eq!(
             sp.handle_click(first_row.center_x(), first_row.center_y()),
             PopupAction::OpenSettings
+        );
+    }
+
+    #[test]
+    fn fuzzy_matching_folders_running_windows_and_open_location_work() {
+        assert!(fuzzy_match_score("vsc", "visual studio code").is_some());
+        assert!(fuzzy_match_score("lap26", "laporan_2026.pdf").is_some());
+        assert!(
+            fuzzy_match_score("code", "code").unwrap()
+                > fuzzy_match_score("code", "visual studio code").unwrap()
+        );
+
+        let mut sp = SpotlightState::default();
+        sp.indexed_apps
+            .push(SpotlightItem::app("Visual Studio Code", "C:\\Apps\\Code.exe"));
+        sp.indexed_files
+            .push(SpotlightItem::file("Laporan_2026.pdf", "D:\\Docs\\Laporan_2026.pdf"));
+        sp.indexed_files
+            .push(SpotlightItem::folder("Projects", "D:\\Projects"));
+        sp.running_windows.push(SpotlightRunningWindow::new(
+            0x1234,
+            "Neux - Visual Studio Code",
+            "Code",
+        ));
+
+        sp.set_query("vsc");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::Window { hwnd: 0x1234 }
+        ));
+        assert_eq!(
+            sp.handle_key(PopupKey::Enter),
+            PopupAction::FocusWindow(0x1234)
+        );
+
+        sp.set_query("lap26");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::File(ref p) if p.ends_with("Laporan_2026.pdf")
+        ));
+        assert_eq!(
+            sp.handle_key(PopupKey::CtrlEnter),
+            PopupAction::OpenFileLocation("D:\\Docs\\Laporan_2026.pdf".to_string())
+        );
+
+        let layout = sp.build_layout();
+        let r0 = layout.rows[0].1;
+        assert_eq!(
+            sp.handle_right_click(r0.center_x(), r0.center_y()),
+            PopupAction::OpenFileLocation("D:\\Docs\\Laporan_2026.pdf".to_string())
         );
     }
 }

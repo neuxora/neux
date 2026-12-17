@@ -2393,24 +2393,6 @@ mod win_app {
                 });
             }
 
-            // F1: privacy dots on the trailing edge of every compact layout (never while expanded).
-            {
-                let on = self.settings.general.context_aware;
-                let mic = self.motion.spring(
-                    "priv.mic",
-                    (on && self.privacy_mic.is_some()) as u8 as f32,
-                    MotionPreset::Content,
-                );
-                let cam = self.motion.spring(
-                    "priv.cam",
-                    (on && self.privacy_cam.is_some()) as u8 as f32,
-                    MotionPreset::Content,
-                );
-                if compact_opacity > 0.02 && (mic > 0.02 || cam > 0.02) {
-                    crate::render::ui_compact::draw_privacy_dots(&self.compositor, &pill, mic, cam, compact_opacity);
-                }
-            }
-
             if expanded_opacity > 0.05 {
                 let pages = self.visible_pages();
                 if self.active_page_idx >= pages.len() {
@@ -2925,6 +2907,11 @@ mod win_app {
                             }));
                             self.settings = self.settings_store.get();
                             self.reposition_and_resize();
+                        }
+                    }
+                    AppEvent::ToggleDockSpotlight => {
+                        if let Some(dock) = &self.dock {
+                            dock.toggle_spotlight();
                         }
                     }
                     AppEvent::RequestExit => unsafe {
@@ -3790,9 +3777,19 @@ mod win_app {
             let _ = OleInitialize(None);
 
             // Single-instance guard (`Local\Neux.SingleInstance`).
+            // If Neux is already running, wake its Settings window instead of silently exiting.
             let mutex_name = w!("Local\\Neux.SingleInstance");
             let _mutex = CreateMutexW(None, false, mutex_name);
             if GetLastError() == ERROR_ALREADY_EXISTS {
+                use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+                if let Ok(existing) = FindWindowW(w!("NeuxOverlayWindow"), None) {
+                    let _ = PostMessageW(
+                        existing,
+                        crate::settings_window::WM_APP_OPEN_SETTINGS,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
                 CoUninitialize();
                 return Ok(());
             }
@@ -4003,6 +4000,9 @@ mod win_app {
                 dock: None,
                 dock_art_cache: None,
             };
+            if !settings.dock.enabled || !settings.dock.hide_windows_taskbar {
+                neux_dock::shell::recover_interrupted_shell_if_needed();
+            }
             app_state.sync_dock_runtime();
             app_state.agenda.refresh_if_due(
                 &app_state.tokio_rt,
@@ -4067,15 +4067,36 @@ mod win_app {
 
             if settings.updates.auto_check {
                 let update_bus = bus.clone();
+                let auto_install = settings.updates.auto_install;
                 let channel =
                     crate::services::updater::UpdateChannel::from_setting(&settings.updates.channel);
                 rt_handle.spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
                     if let Ok(crate::services::updater::UpdateStatus::Available(info)) =
                         crate::services::updater::check_latest_release_for_channel_async(channel)
                             .await
                     {
                         let badge = if info.prerelease { " (Beta)" } else { "" };
+                        let can_auto_install = auto_install
+                            && std::env::current_exe()
+                                .map(|p| !crate::services::updater::is_dev_build_path(&p))
+                                .unwrap_or(false);
+                        if can_auto_install {
+                            update_bus.emit(AppEvent::Popup(PopupEventPayload {
+                                kind: "update".to_string(),
+                                title: format!("Updating to Neux v{}{badge}", info.version),
+                                subtitle: "Downloading update automatically...".to_string(),
+                                level: None,
+                                state: info.tag_name.clone(),
+                            }));
+                            if crate::services::updater::download_and_apply_update_async(&info)
+                                .await
+                                .is_ok()
+                            {
+                                update_bus.emit(AppEvent::TrayAction(TrayCommand::Exit));
+                                return;
+                            }
+                        }
                         update_bus.emit(AppEvent::Popup(PopupEventPayload {
                             kind: "update".to_string(),
                             title: format!("Neux v{}{badge} available", info.version),

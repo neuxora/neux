@@ -55,6 +55,7 @@ fn run_win32_input_hook(
 
     const HOTKEY_ASK_XARR: i32 = 0x4E41; // Ctrl+Alt+Space
     const HOTKEY_SMART_OCR: i32 = 0x4E42; // Ctrl+Alt+T
+    const HOTKEY_SPOTLIGHT: i32 = 0x4E43; // Ctrl+Space
 
     struct HookCtx {
         bus: EventBus,
@@ -179,6 +180,12 @@ fn run_win32_input_hook(
         let mods = MOD_NOREPEAT | MOD_CONTROL | MOD_ALT;
         let _ = RegisterHotKey(None, HOTKEY_ASK_XARR, mods, VK_SPACE.0 as u32);
         let _ = RegisterHotKey(None, HOTKEY_SMART_OCR, mods, 0x54); // 'T'
+        let _ = RegisterHotKey(
+            None,
+            HOTKEY_SPOTLIGHT,
+            MOD_NOREPEAT | MOD_CONTROL,
+            VK_SPACE.0 as u32,
+        );
 
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), None, 0).ok();
 
@@ -194,6 +201,9 @@ fn run_win32_input_hook(
                     HOTKEY_SMART_OCR => {
                         bus.emit(AppEvent::HotkeySmartOcr);
                     }
+                    HOTKEY_SPOTLIGHT => {
+                        bus.emit(AppEvent::ToggleDockSpotlight);
+                    }
                     _ => {}
                 }
             }
@@ -206,5 +216,6 @@ fn run_win32_input_hook(
         }
         let _ = UnregisterHotKey(None, HOTKEY_ASK_XARR);
         let _ = UnregisterHotKey(None, HOTKEY_SMART_OCR);
+        let _ = UnregisterHotKey(None, HOTKEY_SPOTLIGHT);
     }
 }

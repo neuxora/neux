@@ -530,6 +530,7 @@ impl Default for AskXarrSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct UpdatesSettings {
     pub auto_check: bool,
+    pub auto_install: bool,
     pub channel: String,
 }
 
@@ -537,6 +538,7 @@ impl Default for UpdatesSettings {
     fn default() -> Self {
         Self {
             auto_check: true,
+            auto_install: true,
             channel: "stable".to_string(),
         }
     }

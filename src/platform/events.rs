@@ -143,6 +143,8 @@ pub enum AppEvent {
     Preview(PreviewKind),
     /// Emergency restore of the native Windows taskbar & work area (Ctrl+Alt+Shift+R or tray).
     DockEmergencyRestore,
+    /// Global `Ctrl+Space` shortcut to toggle Spotlight Search.
+    ToggleDockSpotlight,
     RequestExit,
 }
 

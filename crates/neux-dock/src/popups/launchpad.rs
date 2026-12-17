@@ -1086,7 +1086,7 @@ impl LaunchpadState {
                 }
                 PopupAction::None
             }
-            PopupKey::Char(_) => PopupAction::None,
+            PopupKey::Char(_) | PopupKey::CtrlEnter => PopupAction::None,
         }
     }
 

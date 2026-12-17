@@ -100,6 +100,7 @@ pub struct DockRuntime {
     running: Arc<AtomicBool>,
     config: Arc<RwLock<DockConfig>>,
     config_dirty: Arc<AtomicBool>,
+    spotlight_toggle: Arc<AtomicBool>,
     live_data: Arc<Mutex<Vec<DockLiveData>>>,
     thread_id: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
@@ -113,12 +114,14 @@ impl DockRuntime {
         let running = Arc::new(AtomicBool::new(true));
         let shared_config = Arc::new(RwLock::new(config));
         let config_dirty = Arc::new(AtomicBool::new(true));
+        let spotlight_toggle = Arc::new(AtomicBool::new(false));
         let live_data = Arc::new(Mutex::new(Vec::new()));
         let thread_id = Arc::new(AtomicU32::new(0));
 
         let thread_running = Arc::clone(&running);
         let thread_config = Arc::clone(&shared_config);
         let thread_config_dirty = Arc::clone(&config_dirty);
+        let thread_spotlight_toggle = Arc::clone(&spotlight_toggle);
         let thread_live_data = Arc::clone(&live_data);
         let thread_tid = Arc::clone(&thread_id);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, String>>(1);
@@ -130,6 +133,7 @@ impl DockRuntime {
                     thread_running,
                     thread_config,
                     thread_config_dirty,
+                    thread_spotlight_toggle,
                     thread_live_data,
                     thread_tid,
                     callbacks,
@@ -156,10 +160,17 @@ impl DockRuntime {
             running,
             config: shared_config,
             config_dirty,
+            spotlight_toggle,
             live_data,
             thread_id,
             thread: Some(thread),
         })
+    }
+
+    /// Toggle Spotlight Search popup from a global shortcut (e.g. `Ctrl+Space`).
+    pub fn toggle_spotlight(&self) {
+        self.spotlight_toggle.store(true, Ordering::SeqCst);
+        post_thread_wake(self.thread_id.load(Ordering::SeqCst));
     }
 
     /// Push updated Dock settings into the running Dock runtime.
@@ -216,6 +227,7 @@ fn run_dock_thread(
     running: Arc<AtomicBool>,
     shared_config: Arc<RwLock<DockConfig>>,
     config_dirty: Arc<AtomicBool>,
+    spotlight_toggle: Arc<AtomicBool>,
     live_data: Arc<Mutex<Vec<DockLiveData>>>,
     thread_id: Arc<AtomicU32>,
     callbacks: DockCallbacks,
@@ -234,6 +246,7 @@ fn run_dock_thread(
         Arc::clone(&running),
         shared_config,
         config_dirty,
+        spotlight_toggle,
         live_data,
         initial_cfg,
         callbacks,
@@ -443,6 +456,7 @@ struct DockApp {
     _running: Arc<AtomicBool>,
     shared_config: Arc<RwLock<DockConfig>>,
     config_dirty_flag: Arc<AtomicBool>,
+    spotlight_toggle_flag: Arc<AtomicBool>,
     live_data_queue: Arc<Mutex<Vec<DockLiveData>>>,
     config: DockConfig,
     callbacks: DockCallbacks,
@@ -479,6 +493,13 @@ struct DockApp {
     genie: GenieAnimator,
     bounces: BounceTracker,
     start_menu_indexed: bool,
+    file_index_started: bool,
+    file_index_in_flight: bool,
+    last_file_index_at: Instant,
+    file_index_rx: Option<mpsc::Receiver<Vec<SpotlightItem>>>,
+    fallback_search_rx: Option<mpsc::Receiver<(String, Vec<SpotlightItem>)>>,
+    fallback_last_query: String,
+    fallback_last_spawn: Instant,
     start_time: Instant,
     last_frame: Instant,
     last_periodic: Instant,
@@ -496,6 +517,7 @@ impl DockApp {
         running: Arc<AtomicBool>,
         shared_config: Arc<RwLock<DockConfig>>,
         config_dirty_flag: Arc<AtomicBool>,
+        spotlight_toggle_flag: Arc<AtomicBool>,
         live_data_queue: Arc<Mutex<Vec<DockLiveData>>>,
         initial_cfg: DockConfig,
         callbacks: DockCallbacks,
@@ -521,6 +543,7 @@ impl DockApp {
             _running: running,
             shared_config,
             config_dirty_flag,
+            spotlight_toggle_flag,
             live_data_queue,
             config: initial_cfg,
             callbacks,
@@ -557,6 +580,13 @@ impl DockApp {
             genie: GenieAnimator::new(genie_enabled),
             bounces: BounceTracker::default(),
             start_menu_indexed: false,
+            file_index_started: false,
+            file_index_in_flight: false,
+            last_file_index_at: Instant::now(),
+            file_index_rx: None,
+            fallback_search_rx: None,
+            fallback_last_query: String::new(),
+            fallback_last_spawn: Instant::now() - Duration::from_secs(1),
             start_time: Instant::now(),
             last_frame: Instant::now(),
             last_periodic: Instant::now() - Duration::from_secs(2),
@@ -646,6 +676,140 @@ impl DockApp {
         self.start_menu_indexed = true;
         let apps = crate::popups::launchpad::index_start_menu_apps();
         self.apply_indexed_start_menu_apps(apps);
+    }
+
+    fn trigger_file_index_refresh(&mut self) {
+        if self.file_index_in_flight {
+            return;
+        }
+        self.file_index_started = true;
+        self.file_index_in_flight = true;
+        let (tx, rx) = mpsc::channel();
+        self.file_index_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("neux-file-index".to_string())
+            .spawn(move || {
+                let items = crate::popups::spotlight::index_user_files_and_folders();
+                let _ = tx.send(items);
+            });
+    }
+
+    fn ensure_file_index_started(&mut self) {
+        if self.file_index_started {
+            return;
+        }
+        self.trigger_file_index_refresh();
+    }
+
+    fn handle_global_spotlight_toggle(&mut self) {
+        if !self.spotlight_toggle_flag.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        if !self.config.enabled {
+            return;
+        }
+        let cursor = get_cursor_pos_px().unwrap_or((0, 0));
+        let target_mon = self
+            .surfaces
+            .values()
+            .find(|s| s.monitor.bounds.contains_point(cursor.0, cursor.1))
+            .or_else(|| self.surfaces.values().find(|s| s.monitor.is_primary))
+            .or_else(|| self.surfaces.values().next())
+            .map(|s| s.monitor.clone());
+        let Some(mon) = target_mon else {
+            return;
+        };
+        let scale = mon.scale_factor.max(1.0);
+        let mon_rect = PopupRect::new(
+            0.0,
+            0.0,
+            mon.bounds.width().max(320) as f32 / scale,
+            mon.bounds.height().max(240) as f32 / scale,
+        );
+        let anchor = PopupRect::new(mon_rect.width * 0.5 - 24.0, 0.0, 48.0, 48.0);
+        self.ensure_start_menu_indexed();
+        self.ensure_file_index_started();
+        self.sync_spotlight_running_windows();
+        self.fallback_last_query.clear();
+        self.popup_anchor_monitor = Some(mon);
+        let _ = self.popups.toggle(
+            PopupKind::Spotlight,
+            self.config.edge,
+            anchor,
+            mon_rect,
+            Instant::now(),
+        );
+    }
+
+    fn sync_spotlight_running_windows(&mut self) {
+        let mut wins = Vec::new();
+        for grp in self.app_tracker.groups() {
+            for w in &grp.windows {
+                let title = if w.title.trim().is_empty() {
+                    grp.display_name.clone()
+                } else {
+                    w.title.clone()
+                };
+                wins.push(crate::popups::spotlight::SpotlightRunningWindow::new(
+                    w.hwnd,
+                    title,
+                    grp.display_name.clone(),
+                ));
+            }
+        }
+        self.popups.state_mut().spotlight.running_windows = wins;
+    }
+
+    fn poll_spotlight_indexers(&mut self) {
+        self.handle_global_spotlight_toggle();
+        if self.config.widgets.spotlight {
+            if !self.file_index_started {
+                self.ensure_file_index_started();
+            } else if !self.file_index_in_flight
+                && self.last_file_index_at.elapsed() >= Duration::from_secs(600)
+            {
+                self.trigger_file_index_refresh();
+            }
+        }
+        if let Some(rx) = &self.file_index_rx {
+            if let Ok(items) = rx.try_recv() {
+                let count = items.len();
+                let sp = &mut self.popups.state_mut().spotlight;
+                sp.indexed_files = items;
+                if !sp.query.trim().is_empty() {
+                    sp.recompute_results();
+                }
+                self.file_index_rx = None;
+                self.file_index_in_flight = false;
+                self.last_file_index_at = Instant::now();
+                diag_log(&format!("SPOTLIGHT indexed {count} user files/folders"));
+            }
+        }
+        if let Some(rx) = &self.fallback_search_rx {
+            if let Ok((q, items)) = rx.try_recv() {
+                self.popups.state_mut().spotlight.set_fallback_results(q, items);
+                self.fallback_search_rx = None;
+            }
+        }
+        if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
+            let needs_fb = self.popups.state().spotlight.needs_fallback_search();
+            let q = self.popups.state().spotlight.query.trim().to_string();
+            if needs_fb
+                && !q.eq_ignore_ascii_case(&self.fallback_last_query)
+                && self.fallback_last_spawn.elapsed() >= Duration::from_millis(180)
+            {
+                self.fallback_last_query = q.clone();
+                self.fallback_last_spawn = Instant::now();
+                let (tx, rx) = mpsc::channel();
+                self.fallback_search_rx = Some(rx);
+                let _ = std::thread::Builder::new()
+                    .name("neux-spotlight-fb".to_string())
+                    .spawn(move || {
+                        let found = crate::popups::spotlight::search_fallback_drives(&q, 6, 120);
+                        let _ = tx.send((q, found));
+                    });
+            }
+        }
     }
 
     fn drain_live_data(&mut self) {
@@ -1160,14 +1324,30 @@ impl DockApp {
                 .clone()
                 .or_else(|| self.surfaces.values().next().map(|s| s.monitor.clone()));
             let same_kind = self.popup_window.as_ref().is_some_and(|pw| pw.kind == kind);
-            let needs_create = match &self.popup_window {
-                Some(pw) => {
-                    pw.kind != kind
-                        || (pw.logical_size[0] - placement.rect.width).abs() > 1.0
-                        || (pw.logical_size[1] - placement.rect.height).abs() > 1.0
+            let needs_resize = self.popup_window.as_ref().is_some_and(|pw| {
+                (pw.logical_size[0] - placement.rect.width).abs() > 1.0
+                    || (pw.logical_size[1] - placement.rect.height).abs() > 1.0
+            });
+            if same_kind && needs_resize {
+                if let (Some(pw), Some(mon)) = (self.popup_window.as_mut(), mon.as_ref()) {
+                    let scale = mon.scale_factor.max(1.0);
+                    let pad = POPUP_SHADOW_PAD_LOGICAL;
+                    let win_w = ((placement.rect.width + pad * 2.0) * scale).round().max(64.0) as u32;
+                    let win_h = ((placement.rect.height + pad * 2.0) * scale).round().max(64.0) as u32;
+                    let win_x = mon.bounds.left + ((placement.rect.x - pad) * scale).round() as i32;
+                    let win_y = mon.bounds.top + ((placement.rect.y - pad) * scale).round() as i32;
+                    pw._window.set_bounds(win_x, win_y, win_w, win_h);
+                    if let Ok(surface_cfg) = pw.surface_host.configure(&gpu, win_w, win_h) {
+                        pw.surface_cfg = surface_cfg;
+                        pw.x_px = win_x;
+                        pw.y_px = win_y;
+                        pw.width_px = win_w;
+                        pw.height_px = win_h;
+                        pw.logical_size = [placement.rect.width, placement.rect.height];
+                    }
                 }
-                None => true,
-            };
+            }
+            let needs_create = !same_kind;
             if needs_create {
                 if let Some(prev_pw) = self.popup_window.take() {
                     if prev_pw.kind != kind {
@@ -1592,6 +1772,7 @@ impl DockApp {
         self.last_frame = now;
 
         self.drain_live_data();
+        self.poll_spotlight_indexers();
         self.poll_snapshot_trigger();
 
         // Periodic 1Hz maintenance: re-hide Windows taskbar if Explorer popped it up, check fullscreen.
@@ -3467,6 +3648,19 @@ impl DockApp {
                     })
                 });
                 if button == NativeMouseButton::Right {
+                    if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
+                        if let Some([cx, cy]) = local_cursor {
+                            let lx = cx - POPUP_SHADOW_PAD_LOGICAL;
+                            let ly = cy - POPUP_SHADOW_PAD_LOGICAL;
+                            let action = self
+                                .popups
+                                .state_mut()
+                                .spotlight
+                                .handle_right_click(lx, ly);
+                            self.execute_popup_action(action);
+                        }
+                        return;
+                    }
                     if self.popups.active_kind() == Some(&PopupKind::Launchpad) {
                         if let Some([cx, cy]) = local_cursor {
                             let lx = cx - POPUP_SHADOW_PAD_LOGICAL;
@@ -3758,6 +3952,9 @@ impl DockApp {
                     DockItemKind::Spotlight => {
                         self.bounces.trigger_hop(&hit.id);
                         self.ensure_start_menu_indexed();
+                        self.ensure_file_index_started();
+                        self.sync_spotlight_running_windows();
+                        self.fallback_last_query.clear();
                         self.popup_anchor_monitor = Some(mon);
                         let _ = self.popups.toggle(
                             PopupKind::Spotlight,
@@ -4244,6 +4441,9 @@ impl DockApp {
                     }
                 }
             }
+            PopupAction::FocusWindow(hwnd) => {
+                let _ = crate::apps::focus_window(hwnd);
+            }
             PopupAction::CloseAppWindow(hwnd) => {
                 #[cfg(windows)]
                 unsafe {
@@ -4325,7 +4525,8 @@ impl DockApp {
             PopupAction::RefreshLaunchpadIndex => {
                 let apps = crate::popups::launchpad::index_start_menu_apps();
                 self.apply_indexed_start_menu_apps(apps);
-                diag_log("LAUNCHPAD refreshed Start Menu index");
+                self.trigger_file_index_refresh();
+                diag_log("LAUNCHPAD refreshed Start Menu + Spotlight file index");
             }
             PopupAction::ToggleCaffeine(on) => {
                 os_actions::set_caffeine(on);

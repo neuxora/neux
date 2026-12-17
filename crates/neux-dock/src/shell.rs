@@ -3,6 +3,7 @@
 //! fullscreen detection, and Dynamic Island top-edge clearance offset.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
@@ -78,6 +79,7 @@ pub struct WorkAreaBackup {
 #[derive(Default)]
 struct GlobalShellBackup {
     taskbar_hidden: bool,
+    original_autohide: Option<bool>,
     original_work_areas: BTreeMap<String, WorkAreaBackup>,
 }
 
@@ -87,6 +89,40 @@ static PANIC_HOOK_ONCE: Once = Once::new();
 
 fn global_backup() -> &'static Mutex<GlobalShellBackup> {
     GLOBAL_BACKUP.get_or_init(|| Mutex::new(GlobalShellBackup::default()))
+}
+
+fn shell_restore_backup_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("Neux").join("shell_restore.json"))
+}
+
+fn load_autohide_backup_from(path: &Path) -> Option<bool> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    val.get("original_autohide")?.as_bool()
+}
+
+fn save_autohide_backup_to(path: &Path, original_autohide: bool) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({ "original_autohide": original_autohide }).to_string();
+    let _ = std::fs::write(path, body);
+}
+
+fn load_saved_autohide_backup() -> Option<bool> {
+    shell_restore_backup_path().and_then(|p| load_autohide_backup_from(&p))
+}
+
+fn save_autohide_backup(original_autohide: bool) {
+    if let Some(path) = shell_restore_backup_path() {
+        save_autohide_backup_to(&path, original_autohide);
+    }
+}
+
+fn clear_autohide_backup() {
+    if let Some(path) = shell_restore_backup_path() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Compute a single-cut reserved work area for a monitor without ever double-cutting.
@@ -209,6 +245,7 @@ pub fn filter_monitors_for_mode(
 /// and single-cut `SPI_SETWORKAREA` reservations.
 pub struct TaskbarShellGuard {
     hide_enabled: bool,
+    original_autohide: Option<bool>,
     last_enforce: Instant,
     saved_work_areas: BTreeMap<String, WorkAreaBackup>,
 }
@@ -224,6 +261,7 @@ impl TaskbarShellGuard {
         install_panic_restore_hook();
         Self {
             hide_enabled: false,
+            original_autohide: None,
             last_enforce: Instant::now() - Duration::from_secs(2),
             saved_work_areas: BTreeMap::new(),
         }
@@ -234,26 +272,61 @@ impl TaskbarShellGuard {
         self.hide_enabled
     }
 
-    /// Hide `Shell_TrayWnd` and all `Shell_SecondaryTrayWnd` windows.
+    /// Enable Windows taskbar auto-hide (backing up the user's original state) and hide
+    /// `Shell_TrayWnd` and all `Shell_SecondaryTrayWnd` windows.
     pub fn hide_windows_taskbar(&mut self) {
+        let orig_autohide = self
+            .original_autohide
+            .or_else(|| {
+                global_backup()
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.original_autohide)
+            })
+            .or_else(load_saved_autohide_backup)
+            .unwrap_or_else(platform::get_windows_taskbar_autohide);
+
+        self.original_autohide = Some(orig_autohide);
         self.hide_enabled = true;
         TASKBAR_HIDDEN_FLAG.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = global_backup().lock() {
             guard.taskbar_hidden = true;
+            guard.original_autohide = Some(orig_autohide);
+        }
+        save_autohide_backup(orig_autohide);
+
+        if !orig_autohide {
+            platform::set_windows_taskbar_autohide(true);
         }
         platform::set_windows_taskbars_visible(false);
         self.last_enforce = Instant::now();
     }
 
     /// Unconditionally restore `Shell_TrayWnd`, all `Shell_SecondaryTrayWnd` windows,
-    /// and all saved monitor work areas.
+    /// the original Windows taskbar auto-hide setting, and all saved monitor work areas.
     pub fn restore_windows_taskbar(&mut self) {
         self.hide_enabled = false;
         TASKBAR_HIDDEN_FLAG.store(false, Ordering::SeqCst);
+        let orig_autohide = self
+            .original_autohide
+            .take()
+            .or_else(|| {
+                global_backup()
+                    .lock()
+                    .ok()
+                    .and_then(|mut guard| guard.original_autohide.take())
+            })
+            .or_else(load_saved_autohide_backup);
+
         platform::set_windows_taskbars_visible(true);
+        if orig_autohide == Some(false) {
+            platform::set_windows_taskbar_autohide(false);
+        }
+        clear_autohide_backup();
         self.restore_work_areas();
         if let Ok(mut guard) = global_backup().lock() {
             guard.taskbar_hidden = false;
+            guard.original_autohide = None;
         }
     }
 
@@ -351,12 +424,12 @@ pub fn install_panic_restore_hook() {
     });
 }
 
-/// Unconditionally restore `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, and all saved
-/// work areas. Safe to call from panic hooks, `WM_ENDSESSION`, `Ctrl+Alt+Shift+R`,
-/// tray menu actions, or shutdown.
+/// Unconditionally restore `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`, original taskbar
+/// auto-hide state, and all saved work areas. Safe to call from panic hooks, `WM_ENDSESSION`,
+/// `Ctrl+Alt+Shift+R`, tray menu actions, or shutdown.
 pub fn emergency_restore_windows_shell() {
     let was_hidden = TASKBAR_HIDDEN_FLAG.swap(false, Ordering::SeqCst);
-    let work_areas_to_restore = if let Ok(mut guard) = global_backup().lock() {
+    let (work_areas_to_restore, mem_autohide) = if let Ok(mut guard) = global_backup().lock() {
         let areas: Vec<ScreenRect> = guard
             .original_work_areas
             .values()
@@ -364,19 +437,33 @@ pub fn emergency_restore_windows_shell() {
             .collect();
         guard.original_work_areas.clear();
         guard.taskbar_hidden = false;
-        areas
+        (areas, guard.original_autohide.take())
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
+    let orig_autohide = mem_autohide.or_else(load_saved_autohide_backup);
 
+    platform::set_windows_taskbars_visible(true);
+    if orig_autohide == Some(false) {
+        platform::set_windows_taskbar_autohide(false);
+    }
+    clear_autohide_backup();
     if was_hidden || !work_areas_to_restore.is_empty() {
-        platform::set_windows_taskbars_visible(true);
         for rect in work_areas_to_restore {
             platform::set_work_area(rect);
         }
-    } else {
-        // Even if flags were cleared, ensure the primary shell taskbar is never left hidden.
+    }
+}
+
+/// If a previous Neux session was force-killed while Dock was hiding the Windows taskbar,
+/// restore the backed-up Windows taskbar visibility and original auto-hide setting.
+pub fn recover_interrupted_shell_if_needed() {
+    if let Some(orig_autohide) = load_saved_autohide_backup() {
         platform::set_windows_taskbars_visible(true);
+        if !orig_autohide {
+            platform::set_windows_taskbar_autohide(false);
+        }
+        clear_autohide_backup();
     }
 }
 
@@ -430,6 +517,9 @@ mod platform {
         RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
         MOD_SHIFT,
     };
+    use windows::Win32::UI::Shell::{
+        SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
         GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, ShowWindow,
@@ -474,6 +564,28 @@ mod platform {
             let _ = EnumWindows(Some(callback), LPARAM(&mut st as *mut Search as isize));
         }
         st.hwnds
+    }
+
+    pub fn get_windows_taskbar_autohide() -> bool {
+        let mut abd = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
+        let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut abd) };
+        (state & (ABS_AUTOHIDE as usize)) != 0
+    }
+
+    pub fn set_windows_taskbar_autohide(autohide: bool) {
+        let primary = collect_taskbar_hwnds().into_iter().next().unwrap_or_default();
+        let mut abd = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: primary,
+            lParam: LPARAM(if autohide { ABS_AUTOHIDE as isize } else { 0 }),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+        }
     }
 
     pub fn set_windows_taskbars_visible(visible: bool) {
@@ -633,12 +745,13 @@ mod platform {
                 return false;
             }
 
-            // Exclude standard maximized desktop windows (including custom-titlebar Electron/IDE
-            // apps that keep WS_CAPTION or WS_THICKFRAME while zoomed). True fullscreen games and
-            // F11 video players strip caption/thickframe and use borderless popup styles.
+            // Exclude any maximized desktop work window (including custom-titlebar Electron/IDE
+            // apps that cover the full screen when Windows taskbar auto-hide is enabled).
+            // True fullscreen games and F11 video players are not WS_MAXIMIZE and strip caption/frame.
             let style = GetWindowLongW(fg, GWL_STYLE) as u32;
             if IsZoomed(fg).as_bool()
-                && ((style & WS_CAPTION.0) == WS_CAPTION.0 || (style & WS_THICKFRAME.0) != 0)
+                || (style & WS_CAPTION.0) == WS_CAPTION.0
+                || (style & WS_THICKFRAME.0) != 0
             {
                 return false;
             }
@@ -677,6 +790,10 @@ mod platform {
     pub fn register_emergency_hotkey(_hwnd: isize) -> bool {
         false
     }
+    pub fn get_windows_taskbar_autohide() -> bool {
+        false
+    }
+    pub fn set_windows_taskbar_autohide(_autohide: bool) {}
     pub fn unregister_emergency_hotkey(_hwnd: isize) {}
     pub fn current_cursor_pos() -> (i32, i32) {
         (0, 0)
@@ -810,5 +927,24 @@ mod tests {
         assert!(!is_external_taskbar_window("Shell_TrayWnd", my_pid, my_pid));
         assert!(!is_external_taskbar_window("Shell_TrayWnd", 0, my_pid));
         assert!(!is_external_taskbar_window("Progman", explorer_pid, my_pid));
+    }
+
+    #[test]
+    fn autohide_recovery_backup_roundtrips_and_clears() {
+        let path = std::env::temp_dir().join(format!(
+            "neux_shell_restore_test_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(load_autohide_backup_from(&path), None);
+
+        save_autohide_backup_to(&path, false);
+        assert_eq!(load_autohide_backup_from(&path), Some(false));
+
+        save_autohide_backup_to(&path, true);
+        assert_eq!(load_autohide_backup_from(&path), Some(true));
+
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(load_autohide_backup_from(&path), None);
     }
 }

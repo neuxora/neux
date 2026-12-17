@@ -584,6 +584,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             group_row("NEUX", "", Ctl::Version),
             row("Pure native Rust Dynamic Island & Liquid Glass Dock for Windows.", Ctl::Info),
             group_toggle("UPDATES", "Check for updates automatically", "/updates/autoCheck"),
+            toggle("Auto-install updates on startup", "/updates/autoInstall"),
             row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
             row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
             row("Install update", Ctl::Button("Install update", Action::InstallUpdate)),

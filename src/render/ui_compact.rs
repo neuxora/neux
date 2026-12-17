@@ -341,7 +341,7 @@ pub struct ActivityView<'a> {
 }
 
 #[cfg(windows)]
-pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, draw_privacy_dots, Face};
+pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, Face};
 
 #[cfg(windows)]
 mod win {
@@ -421,23 +421,6 @@ mod win {
         }
         if fx.w_idle > 0.02 {
             comp.with_layer(layer(fx.w_idle), |c| draw_idle(c, pill, vm, alpha));
-        }
-    }
-
-    /// F1 privacy dots at the trailing edge: mic = orange, camera = green. `mic` / `cam` are 0..=1
-    /// spring weights (fade + pop); the island's overall `alpha` is applied on top.
-    pub fn draw_privacy_dots(comp: &NativeCompositor, pill: &PillRect, mic: f32, cam: f32, alpha: f32) {
-        const R: f32 = 3.0;
-        let cy = cy_of(pill);
-        let mut x = pill.right() - 9.0;
-        for (w, col) in [(cam, colors::GREEN), (mic, colors::ORANGE)] {
-            let w = w.clamp(0.0, 1.0);
-            if w <= 0.02 {
-                continue;
-            }
-            let r = R * (0.5 + 0.5 * w);
-            comp.fill_squircle((x - r, cy - r, x + r, cy + r), r, col.fade(w * alpha));
-            x -= 2.0 * R + 3.0;
         }
     }
 
@@ -940,6 +923,7 @@ mod win {
             "wifi" => Icon::Wifi,
             "bluetooth" => Icon::Bluetooth,
             "privacy" if p.state == "cam" => Icon::Camera,
+            "privacy" if p.state == "mic" => Icon::Mic,
             "caffeine" => Icon::Sun,
             _ => Icon::Bell,
         };

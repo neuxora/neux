@@ -83,6 +83,8 @@ pub enum Icon {
     Globe,
     /// OCR / scan.
     Camera,
+    /// Microphone privacy indicator.
+    Mic,
     Scan,
     Copy,
     /// Open in new window.
@@ -107,7 +109,7 @@ impl Icon {
     }
 
     /// One of every variant (batteries at a few levels) - used by tests and icon galleries.
-    pub const SAMPLES: [Icon; 59] = [
+    pub const SAMPLES: [Icon; 60] = [
         Icon::Play, Icon::Pause, Icon::Previous, Icon::Next, Icon::Volume, Icon::VolumeMute,
         Icon::Brightness, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth, Icon::Battery(0),
         Icon::Battery(5), Icon::Battery(10), Icon::BatteryCharging(0), Icon::BatteryCharging(4),
@@ -117,7 +119,7 @@ impl Icon {
         Icon::Calendar, Icon::Clock, Icon::WaterDrop, Icon::Moon, Icon::Sun, Icon::Cloud,
         Icon::Rain, Icon::Snow, Icon::Storm, Icon::Fog, Icon::Night, Icon::Bell, Icon::Sparkle,
         Icon::Search, Icon::Settings, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown,
-        Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Scan, Icon::Copy, Icon::External,
+        Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Mic, Icon::Scan, Icon::Copy, Icon::External,
         Icon::Battery(7), Icon::Grid, Icon::Lyrics, Icon::Notes,
     ];
 
@@ -176,6 +178,7 @@ impl Icon {
             Icon::ChevronUp => (0xE70E, 0xE70E),
             Icon::Globe => (0xE774, 0xE774),
             Icon::Camera => (0xE722, 0xE722),
+            Icon::Mic => (0xE720, 0xE720),
             Icon::Scan => (0xE8FE, 0xE8FE),
             Icon::Copy => (0xE8C8, 0xE8C8),
             Icon::External => (0xE8A7, 0xE8A7),
@@ -1259,6 +1262,29 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
             });
         }
 
+        Icon::Mic => {
+            // Apple SF-style microphone capsule + U-cradle arc + vertical stem + base.
+            ops.push(VectorOp::RoundRect {
+                rect: (-0.26, -0.82, 0.26, 0.14),
+                radius: 0.26,
+                fill: false,
+                stroke: true,
+                width_mul: 0.95,
+                alpha_mul: 1.0,
+            });
+            ops.push(VectorOp::Arc {
+                cx: 0.0,
+                cy: -0.04,
+                r: 0.50,
+                start_deg: 0.0,
+                end_deg: 180.0,
+                width_mul: 0.95,
+                alpha_mul: 1.0,
+            });
+            ops.push(line_op((0.0, 0.46), (0.0, 0.82), 0.95, 1.0));
+            ops.push(line_op((-0.30, 0.82), (0.30, 0.82), 0.95, 1.0));
+        }
+
         Icon::Scan => {
             // 4 corner viewfinder brackets + center scan line.
             ops.push(poly_stroke(&[(-0.76, -0.34), (-0.76, -0.76), (-0.34, -0.76)], false, 1.0, 1.0));
@@ -2019,7 +2045,7 @@ mod tests {
     #[test]
     fn every_sample_icon_builds_valid_vector_ops() {
         let id = EffectFrame::identity();
-        assert_eq!(Icon::SAMPLES.len(), 59);
+        assert_eq!(Icon::SAMPLES.len(), 60);
         for ic in Icon::SAMPLES {
             let ops = build_icon_ops(ic, &id);
             assert!(!ops.is_empty(), "{ic:?} produced no vector ops");
