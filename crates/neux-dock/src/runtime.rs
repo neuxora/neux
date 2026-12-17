@@ -1026,16 +1026,9 @@ impl DockApp {
             magnifiable: true,
         });
 
-        // Unified free item ordering: apps, widgets, and system icons can sit anywhere on the Dock
-        if !self.config.item_order.is_empty() {
-            let order = &self.config.item_order;
-            items.sort_by_key(|it| {
-                order
-                    .iter()
-                    .position(|id| id == &it.id)
-                    .unwrap_or(usize::MAX)
-            });
-        }
+        // Locked 3-zone ordering: Left (Launchpad/Spotlight) | Center (Apps) | Right (Widgets/Control Center/Clock).
+        // Within each zone, user drag order is preserved and newly opened apps always append inside the Center zone.
+        sort_dock_items_by_zone(&mut items, &self.config.item_order);
 
         items
     }
@@ -4453,7 +4446,10 @@ impl DockApp {
                                     layout.items.iter().find(|it| it.base_rect.contains(mon_x, mon_y))
                                 {
                                     let tw = target_item.id.as_str();
-                                    if tw != drag_wid.as_str() {
+                                    if tw != drag_wid.as_str()
+                                        && dock_zone_for_id(drag_wid.as_str())
+                                            == dock_zone_for_id(tw)
+                                    {
                                         if self.config.item_order.is_empty() {
                                             self.config.item_order = layout
                                                 .items
@@ -4880,3 +4876,128 @@ fn execute_power_action(action: PowerAction) {
 
 #[cfg(not(windows))]
 fn execute_power_action(_action: PowerAction) {}
+
+/// Locked 3-zone Dock partition:
+/// - `0`: Left system icons (`sys:launchpad`, `sys:spotlight`)
+/// - `1`: Center applications (`app:*`)
+/// - `2`: Right widgets, Control Center, and Clock (`widget:*`, `sys:control_center`, `sys:clock`)
+fn dock_zone_for_id(id: &str) -> u8 {
+    if matches!(id, "sys:launchpad" | "sys:spotlight") {
+        0
+    } else if id.starts_with("app:") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Apply saved `item_order` strictly within each of the 3 locked Dock zones so newly opened
+/// apps always land at the end of the center Apps zone instead of jumping past widgets/clock.
+fn sort_dock_items_by_zone(items: &mut [DockItemInput], item_order: &[String]) {
+    if item_order.is_empty() {
+        items.sort_by_key(|it| dock_zone_for_id(&it.id));
+        return;
+    }
+    items.sort_by_key(|it| {
+        let zone = dock_zone_for_id(&it.id);
+        let pos = item_order
+            .iter()
+            .position(|id| id == &it.id)
+            .unwrap_or(usize::MAX);
+        (zone, pos)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_item(id: &str, kind: DockItemKind) -> DockItemInput {
+        DockItemInput {
+            id: id.to_string(),
+            label: id.to_string(),
+            kind,
+            base_main_span: 44.0,
+            magnifiable: true,
+        }
+    }
+
+    fn mk_app(id: &str) -> DockItemInput {
+        mk_item(
+            id,
+            DockItemKind::App {
+                app_id: id.trim_start_matches("app:").to_string(),
+                pinned: false,
+                running: true,
+                focused: false,
+                window_count: 1,
+            },
+        )
+    }
+
+    #[test]
+    fn new_apps_stay_in_center_zone_when_item_order_is_customized() {
+        let mut items = vec![
+            mk_item("sys:launchpad", DockItemKind::Launchpad),
+            mk_item("sys:spotlight", DockItemKind::Spotlight),
+            mk_app("app:chrome"),
+            mk_app("app:vscode"),
+            mk_app("app:notepad"), // newly opened, not in item_order
+            mk_item("widget:media", DockItemKind::MediaPill),
+            mk_item("sys:control_center", DockItemKind::ControlCenter),
+            mk_item("sys:clock", DockItemKind::Clock),
+        ];
+
+        // Custom order: swapped Spotlight/Launchpad, swapped vscode/chrome, swapped clock/media
+        let saved_order: Vec<String> = vec![
+            "sys:spotlight",
+            "sys:launchpad",
+            "app:vscode",
+            "app:chrome",
+            "sys:clock",
+            "widget:media",
+            "sys:control_center",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        sort_dock_items_by_zone(&mut items, &saved_order);
+        let ids: Vec<&str> = items.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "sys:spotlight",
+                "sys:launchpad",
+                "app:vscode",
+                "app:chrome",
+                "app:notepad",
+                "sys:clock",
+                "widget:media",
+                "sys:control_center",
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_mixed_item_order_is_normalized_into_three_zones() {
+        let mut items = vec![
+            mk_item("sys:launchpad", DockItemKind::Launchpad),
+            mk_app("app:chrome"),
+            mk_item("widget:media", DockItemKind::MediaPill),
+            mk_item("sys:clock", DockItemKind::Clock),
+        ];
+        // Legacy order had widget before app and clock before launchpad
+        let legacy: Vec<String> = vec!["sys:clock", "widget:media", "app:chrome", "sys:launchpad"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+
+        sort_dock_items_by_zone(&mut items, &legacy);
+        let ids: Vec<&str> = items.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["sys:launchpad", "app:chrome", "sys:clock", "widget:media"]
+        );
+    }
+}

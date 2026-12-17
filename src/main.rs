@@ -65,9 +65,10 @@ mod win_app {
         GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, LoadCursorW, PeekMessageW,
         PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
         ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, IDC_ARROW, MSG,
-        PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN,
-        WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+        PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
         WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
@@ -4156,7 +4157,9 @@ mod win_app {
             drop(drop_target);
             remove_tray_icon(hwnd);
             APP.with(|cell| {
-                *cell.borrow_mut() = None;
+                if let Some(app) = cell.borrow_mut().take() {
+                    app.tokio_rt.shutdown_background();
+                }
             });
             neux_dock::shell::emergency_restore_windows_shell();
             OleUninitialize();
@@ -4171,6 +4174,9 @@ mod win_app {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if msg == WM_QUERYENDSESSION {
+            return LRESULT(1);
+        }
         let mut handled = false;
         let mut release_capture = false;
         let mut deferred: Option<Deferred> = None;
@@ -4632,7 +4638,13 @@ mod win_app {
                     handled = true;
                 }
                 WM_ENDSESSION => {
-                    app.shutdown_dock_and_restore_shell();
+                    if wparam.0 != 0 {
+                        app.shutdown_dock_and_restore_shell();
+                        let _ = KillTimer(hwnd, TIMER_ANIM);
+                        let _ = KillTimer(hwnd, TIMER_CLOCK);
+                        remove_tray_icon(hwnd);
+                        PostQuitMessage(0);
+                    }
                     handled = true;
                 }
                 WM_DESTROY => {

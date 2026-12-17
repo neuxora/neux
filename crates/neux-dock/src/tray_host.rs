@@ -246,10 +246,10 @@ mod platform {
     use windows::Win32::UI::WindowsAndMessaging::{
         ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
         EnumWindows, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-        RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW,
-        SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG,
-        SWP_NOACTIVATE, WM_COPYDATA, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_POPUP,
+        PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW,
+        SendNotifyMessageW, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
+        SMTO_ABORTIFHUNG, SWP_NOACTIVATE, WM_COPYDATA, WM_ENDSESSION, WM_QUERYENDSESSION,
+        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     use super::{
@@ -413,6 +413,15 @@ mod platform {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if msg == WM_QUERYENDSESSION {
+            return LRESULT(1);
+        }
+        if msg == WM_ENDSESSION {
+            if wparam.0 != 0 {
+                PostQuitMessage(0);
+            }
+            return LRESULT(0);
+        }
         if msg == WM_COPYDATA {
             let answer = forward_to_explorer(msg, wparam, lparam);
             let cds = lparam.0 as *const COPYDATASTRUCT;
@@ -460,7 +469,15 @@ mod platform {
     }
 
     pub fn run_host_thread() {
-        let Some(real) = find_explorer_taskbar() else {
+        let mut real = None;
+        for _ in 0..60 {
+            if let Some(found) = find_explorer_taskbar() {
+                real = Some(found);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let Some(real) = real else {
             return;
         };
         REAL_TASKBAR_HWND.store(real.0 as isize, Ordering::SeqCst);

@@ -406,12 +406,20 @@ pub fn is_monitor_fullscreen(monitor: &MonitorDescriptor, excluded_hwnds: &[isiz
     platform::is_monitor_fullscreen(monitor, excluded_hwnds)
 }
 
+/// Pure filter determining whether a top-level window belongs to an external Windows taskbar
+/// (excluding Neux's own `Shell_TrayWnd` tray proxy).
+pub fn is_external_taskbar_window(class_name: &str, window_pid: u32, current_pid: u32) -> bool {
+    if window_pid == 0 || window_pid == current_pid {
+        return false;
+    }
+    class_name == "Shell_TrayWnd" || class_name == "Shell_SecondaryTrayWnd"
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
     use std::ffi::c_void;
     use std::mem::size_of;
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFOEXW,
@@ -423,10 +431,10 @@ mod platform {
         MOD_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
-        GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        IsZoomed, ShowWindow, SystemParametersInfoW, GWL_STYLE, SPIF_SENDCHANGE, SPI_SETWORKAREA,
-        SW_HIDE, SW_SHOW, WS_CAPTION, WS_THICKFRAME,
+        EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, ShowWindow,
+        SystemParametersInfoW, GWL_STYLE, SPIF_SENDCHANGE, SPI_SETWORKAREA, SW_HIDE, SW_SHOW,
+        WS_CAPTION, WS_THICKFRAME,
     };
 
     const MONITORINFOF_PRIMARY: u32 = 1;
@@ -437,38 +445,35 @@ mod platform {
         "Shell_SecondaryTrayWnd",
     ];
 
-    fn wide_null(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
     fn collect_taskbar_hwnds() -> Vec<HWND> {
-        let mut hwnds = Vec::new();
-        let primary_cls = wide_null("Shell_TrayWnd");
-        let secondary_cls = wide_null("Shell_SecondaryTrayWnd");
-
-        unsafe {
-            if let Ok(primary) = FindWindowW(PCWSTR(primary_cls.as_ptr()), PCWSTR::null()) {
-                if !primary.0.is_null() {
-                    hwnds.push(primary);
-                }
-            }
-            let mut prev = HWND::default();
-            loop {
-                match FindWindowExW(
-                    HWND::default(),
-                    prev,
-                    PCWSTR(secondary_cls.as_ptr()),
-                    PCWSTR::null(),
-                ) {
-                    Ok(h) if !h.0.is_null() => {
-                        hwnds.push(h);
-                        prev = h;
-                    }
-                    _ => break,
-                }
-            }
+        struct Search {
+            my_pid: u32,
+            hwnds: Vec<HWND>,
         }
-        hwnds
+
+        unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let st = &mut *(lparam.0 as *mut Search);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut cls = [0u16; 64];
+            let len = GetClassNameW(hwnd, &mut cls);
+            if len > 0 {
+                let name = String::from_utf16_lossy(&cls[..len as usize]);
+                if is_external_taskbar_window(&name, pid, st.my_pid) {
+                    st.hwnds.push(hwnd);
+                }
+            }
+            BOOL(1)
+        }
+
+        let mut st = Search {
+            my_pid: std::process::id(),
+            hwnds: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(Some(callback), LPARAM(&mut st as *mut Search as isize));
+        }
+        st.hwnds
     }
 
     pub fn set_windows_taskbars_visible(visible: bool) {
@@ -785,5 +790,25 @@ mod tests {
             filter_monitors_for_mode(&mons, DockMonitorMode::Cursor, (2500, 500)),
             vec![m2]
         );
+    }
+
+    #[test]
+    fn external_taskbar_filter_excludes_own_proxy_and_non_taskbar_classes() {
+        let my_pid = 4242;
+        let explorer_pid = 1000;
+        assert!(is_external_taskbar_window(
+            "Shell_TrayWnd",
+            explorer_pid,
+            my_pid
+        ));
+        assert!(is_external_taskbar_window(
+            "Shell_SecondaryTrayWnd",
+            explorer_pid,
+            my_pid
+        ));
+        // Must ignore Neux's own Shell_TrayWnd tray proxy!
+        assert!(!is_external_taskbar_window("Shell_TrayWnd", my_pid, my_pid));
+        assert!(!is_external_taskbar_window("Shell_TrayWnd", 0, my_pid));
+        assert!(!is_external_taskbar_window("Progman", explorer_pid, my_pid));
     }
 }
