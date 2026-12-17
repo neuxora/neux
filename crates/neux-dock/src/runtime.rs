@@ -18,7 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use neux_glass_wgpu::{
-    exclude_window_from_capture, glass_mode, render_frame_to_png, CaptureOutcome, CaptureRect,
+    glass_mode, render_frame_to_png, set_window_exclude_from_capture, CaptureOutcome, CaptureRect,
     DCompSurfaceHost, DesktopCapture, GenieFrame, GenieRenderer, GlassExtendedParams,
     GlassRenderer, GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
@@ -87,9 +87,11 @@ fn diag_log(msg: &str) {
     }
 }
 
-fn maybe_exclude_from_capture(hwnd: isize) {
-    if std::env::var("NEUX_DOCK_ALLOW_CAPTURE").as_deref() != Ok("1") {
-        let _ = exclude_window_from_capture(hwnd);
+fn apply_capture_affinity(hwnd: isize, hide_from_capture: bool) {
+    let exclude = hide_from_capture
+        && std::env::var("NEUX_DOCK_ALLOW_CAPTURE").as_deref() != Ok("1");
+    if let Err(e) = set_window_exclude_from_capture(hwnd, exclude) {
+        diag_log(&format!("WDA affinity(exclude={exclude}) failed for hwnd={hwnd}: {e}"));
     }
 }
 
@@ -804,7 +806,6 @@ impl DockApp {
             };
 
             let hwnd = window.hwnd();
-            maybe_exclude_from_capture(hwnd);
 
             let surface_host = match unsafe { gpu.create_dcomp_surface_for_hwnd(hwnd) } {
                 Ok(h) => h,
@@ -813,6 +814,7 @@ impl DockApp {
                     continue;
                 }
             };
+            apply_capture_affinity(hwnd, self.config.hide_from_capture);
             let surface_cfg = match surface_host.configure(&gpu, strip.width_px, strip.height_px) {
                 Ok(c) => c,
                 Err(e) => {
@@ -896,6 +898,7 @@ impl DockApp {
 
         let shell_changed = next.hide_windows_taskbar != self.config.hide_windows_taskbar
             || next.auto_hide != self.config.auto_hide;
+        let capture_changed = next.hide_from_capture != self.config.hide_from_capture;
 
         self.app_tracker.set_pinned_apps(next.pinned_apps.clone());
         self.app_tracker.set_absorbed_app_id(if next.widgets.file_shelf {
@@ -912,14 +915,34 @@ impl DockApp {
 
         if topology_changed || self.needs_rebuild_windows {
             self.rebuild_monitor_windows();
-        } else if shell_changed {
-            let mons: Vec<MonitorDescriptor> =
-                self.surfaces.values().map(|s| s.monitor.clone()).collect();
-            self.apply_shell_policy(&mons);
-            for ms in self.surfaces.values_mut() {
-                if !self.config.auto_hide {
-                    ms.auto_hide_revealed = true;
-                    ms.auto_hide_leave_since = None;
+        } else {
+            if shell_changed {
+                let mons: Vec<MonitorDescriptor> =
+                    self.surfaces.values().map(|s| s.monitor.clone()).collect();
+                self.apply_shell_policy(&mons);
+                for ms in self.surfaces.values_mut() {
+                    if !self.config.auto_hide {
+                        ms.auto_hide_revealed = true;
+                        ms.auto_hide_leave_since = None;
+                    }
+                }
+            }
+            if capture_changed {
+                let hide = self.config.hide_from_capture;
+                for ms in self.surfaces.values() {
+                    apply_capture_affinity(ms.hwnd, hide);
+                }
+                if let Some(pw) = &self.popup_window {
+                    apply_capture_affinity(pw.hwnd, hide);
+                }
+                if let Some(dm) = &self.detached_media {
+                    apply_capture_affinity(dm.hwnd, hide);
+                }
+                if let Some(sw) = &self.switcher_window {
+                    apply_capture_affinity(sw.hwnd, hide);
+                }
+                if let Some(gw) = &self.genie_window {
+                    apply_capture_affinity(gw._hwnd, hide);
                 }
             }
         }
@@ -1144,10 +1167,10 @@ impl DockApp {
                         false,
                     ) {
                         let hwnd = window.hwnd();
-                        maybe_exclude_from_capture(hwnd);
                         if let Ok(surface_host) =
                             unsafe { gpu.create_dcomp_surface_for_hwnd(hwnd) }
                         {
+                            apply_capture_affinity(hwnd, self.config.hide_from_capture);
                             if let Ok(surface_cfg) = surface_host.configure(&gpu, win_w, win_h) {
                                 diag_log(&format!(
                                     "POPUP open kind={:?} size={:.0}x{:.0} alpha_mode={:?}",
@@ -1247,10 +1270,10 @@ impl DockApp {
                             false,
                         ) {
                             let hwnd = window.hwnd();
-                            maybe_exclude_from_capture(hwnd);
                             if let Ok(surface_host) =
                                 unsafe { gpu.create_dcomp_surface_for_hwnd(hwnd) }
                             {
+                                apply_capture_affinity(hwnd, self.config.hide_from_capture);
                                 if let Ok(surface_cfg) = surface_host.configure(&gpu, win_w, win_h)
                                 {
                                     diag_log(&format!(
@@ -1447,10 +1470,10 @@ impl DockApp {
                             false,
                         ) {
                             let hwnd = window.hwnd();
-                            maybe_exclude_from_capture(hwnd);
                             if let Ok(surface_host) =
                                 unsafe { gpu.create_dcomp_surface_for_hwnd(hwnd) }
                             {
+                                apply_capture_affinity(hwnd, self.config.hide_from_capture);
                                 if let Ok(surface_cfg) = surface_host.configure(&gpu, ww, wh) {
                                     let glass = GlassRenderer::new(&gpu, surface_cfg.format);
                                     let ui = UiRenderer::new(&gpu, surface_cfg.format);
@@ -1494,10 +1517,10 @@ impl DockApp {
                         true,
                     ) {
                         let hwnd = window.hwnd();
-                        maybe_exclude_from_capture(hwnd);
                         if let Ok(surface_host) =
                             unsafe { gpu.create_dcomp_surface_for_hwnd(hwnd) }
                         {
+                            apply_capture_affinity(hwnd, self.config.hide_from_capture);
                             if let Ok(surface_cfg) = surface_host.configure(&gpu, ww, wh) {
                                 let mut genie_renderer =
                                     GenieRenderer::new(&gpu, surface_cfg.format);

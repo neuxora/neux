@@ -2749,6 +2749,10 @@ mod win_app {
                             .recompute(&self.settings.prayer, Local::now().naive_local());
                         self.service_registry
                             .sync_with_settings(&self.bus, &self.settings);
+                        let _ = neux_dock::set_window_exclude_from_capture(
+                            self.hwnd.0 as isize,
+                            self.settings.general.hide_from_capture,
+                        );
                         self.sync_dock_runtime();
                         self.push_dock_prayer();
                         self.sync_island_visibility();
@@ -3082,6 +3086,7 @@ mod win_app {
         fn sync_dock_runtime(&mut self) {
             if self.settings.dock.enabled {
                 let mut cfg = self.settings.dock.clone();
+                cfg.hide_from_capture = self.settings.general.hide_from_capture;
                 cfg.widgets.photo_gif = self.settings.general.photo_gif_enabled;
                 if let Some(dock) = &self.dock {
                     dock.update_config(cfg);
@@ -3870,6 +3875,10 @@ mod win_app {
                 geom.height.max(1) as u32,
                 geom.effective_scale as f32,
             )?;
+            let _ = neux_dock::set_window_exclude_from_capture(
+                hwnd.0 as isize,
+                settings.general.hide_from_capture,
+            );
 
             let taskbar_created_msg = register_taskbar_created_message();
             let _ = add_tray_icon(hwnd);

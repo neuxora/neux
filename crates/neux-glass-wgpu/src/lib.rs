@@ -15,8 +15,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use bytemuck::{Pod, Zeroable};
 
 pub use capture::{
-    exclude_window_from_capture, CaptureOutcome, CaptureRect, DesktopCapture,
-    FIRST_FRAME_TIMEOUT_MS, SUBSEQUENT_FRAME_TIMEOUT_MS,
+    exclude_window_from_capture, set_window_exclude_from_capture, CaptureOutcome, CaptureRect,
+    DesktopCapture, FIRST_FRAME_TIMEOUT_MS, SUBSEQUENT_FRAME_TIMEOUT_MS,
 };
 pub use genie_pass::{GenieRenderer, GENIE_MESH_VERTEX_COUNT, GENIE_WARP_WGSL};
 pub use glass_pass::{

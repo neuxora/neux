@@ -108,6 +108,8 @@ pub struct GeneralSettings {
     pub status_ring: String,
     pub sound: bool,
     pub hide_fullscreen: bool,
+    /// Exclude Dynamic Island Notch and Dock overlays from screenshots and screen sharing.
+    pub hide_from_capture: bool,
     pub fullscreen_allowlist: Vec<String>,
     /// Compact-island gestures: swipe = track skip, middle click, hold = Ask, horizontal wheel.
     pub gestures: bool,
@@ -146,6 +148,7 @@ impl Default for GeneralSettings {
             status_ring: "battery".to_string(),
             sound: true,
             hide_fullscreen: true,
+            hide_from_capture: true,
             fullscreen_allowlist: Vec::new(),
             gestures: true,
             context_aware: true,

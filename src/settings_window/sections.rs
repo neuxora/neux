@@ -412,6 +412,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Island gestures", "/general/gestures"),
             toggle("Context awareness", "/general/contextAware"),
             toggle("Hide in full screen", "/general/hideFullscreen"),
+            toggle("Hide from screenshots", "/general/hideFromCapture"),
         ],
         Section::Dock => vec![
             group_toggle("DOCK & ISLAND", "Enable Neux Dock", "/dock/enabled"),

@@ -26,7 +26,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub use neux_glass_wgpu::{GenieFrame, GlassError, GlassParams, GpuContext, UiQuad};
+pub use neux_glass_wgpu::{
+    set_window_exclude_from_capture, GenieFrame, GlassError, GlassParams, GpuContext, UiQuad,
+};
 pub use runtime::DockRuntime;
 
 /// Screen edge where Neux Dock is anchored.
@@ -171,6 +173,7 @@ impl Default for DockWidgetsConfig {
 pub struct DockConfig {
     pub enabled: bool,
     pub hide_windows_taskbar: bool,
+    pub hide_from_capture: bool,
     pub edge: DockEdge,
     pub monitors: DockMonitorMode,
     pub auto_hide: bool,
@@ -195,6 +198,7 @@ impl Default for DockConfig {
         Self {
             enabled: false,
             hide_windows_taskbar: true,
+            hide_from_capture: true,
             edge: DockEdge::Bottom,
             monitors: DockMonitorMode::Primary,
             auto_hide: false,

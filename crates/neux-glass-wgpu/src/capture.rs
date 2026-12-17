@@ -45,27 +45,38 @@ pub enum CaptureOutcome {
     Suspended,
 }
 
-/// Marks a Win32 HWND with `WDA_EXCLUDEFROMCAPTURE` so the window never reflects itself
-/// into the DXGI Desktop Duplication backdrop texture.
+/// Sets or clears `WDA_EXCLUDEFROMCAPTURE` on a Win32 HWND so the window is hidden from
+/// Windows screenshots, screen sharing, and DXGI Desktop Duplication when `exclude` is `true`.
 #[cfg(windows)]
-pub fn exclude_window_from_capture(hwnd: isize) -> Result<(), GlassError> {
+pub fn set_window_exclude_from_capture(hwnd: isize, exclude: bool) -> Result<(), GlassError> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     };
 
     if hwnd == 0 {
-        return Err(GlassError::Capture("cannot exclude null HWND".into()));
+        return Err(GlassError::Capture("cannot set display affinity on null HWND".into()));
     }
     let handle = HWND(hwnd as *mut core::ffi::c_void);
+    let affinity = if exclude {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
     // SAFETY: `handle` is a caller-supplied Win32 HWND; Win32 validates the handle and returns Err on invalid HWND.
-    unsafe { SetWindowDisplayAffinity(handle, WDA_EXCLUDEFROMCAPTURE) }
+    unsafe { SetWindowDisplayAffinity(handle, affinity) }
         .map_err(|e| GlassError::Capture(format!("SetWindowDisplayAffinity failed: {e}")))
 }
 
 #[cfg(not(windows))]
-pub fn exclude_window_from_capture(_hwnd: isize) -> Result<(), GlassError> {
+pub fn set_window_exclude_from_capture(_hwnd: isize, _exclude: bool) -> Result<(), GlassError> {
     Ok(())
+}
+
+/// Marks a Win32 HWND with `WDA_EXCLUDEFROMCAPTURE` so the window never reflects itself
+/// into the DXGI Desktop Duplication backdrop texture.
+pub fn exclude_window_from_capture(hwnd: isize) -> Result<(), GlassError> {
+    set_window_exclude_from_capture(hwnd, true)
 }
 
 /// Multi-adapter DXGI Desktop Duplication controller for one monitor region.
