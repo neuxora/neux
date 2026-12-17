@@ -196,6 +196,10 @@ pub struct PopupDrawList {
     pub texts: Vec<TextDrawItem>,
     pub icons: Vec<PopupIconItem>,
     pub app_icons: Vec<PopupAppIconItem>,
+    /// Floating overlay quads drawn strictly on top of app icons, SF icons, and text (e.g. context menus, tooltips).
+    pub overlay_quads: Vec<UiQuad>,
+    /// Floating overlay text drawn strictly on top of `overlay_quads`.
+    pub overlay_texts: Vec<TextDrawItem>,
 }
 
 impl PopupDrawList {
@@ -206,6 +210,8 @@ impl PopupDrawList {
             texts: Vec::new(),
             icons: Vec::new(),
             app_icons: Vec::new(),
+            overlay_quads: Vec::new(),
+            overlay_texts: Vec::new(),
         }
     }
 
@@ -220,6 +226,39 @@ impl PopupDrawList {
             color,
             corner_radius,
         ));
+    }
+
+    pub fn push_overlay_solid(&mut self, rect: Rect, color: [f32; 4], corner_radius: f32) {
+        self.overlay_quads.push(UiQuad::solid(
+            [rect.x, rect.y],
+            [rect.width, rect.height],
+            color,
+            corner_radius,
+        ));
+    }
+
+    pub fn push_overlay_bordered(
+        &mut self,
+        rect: Rect,
+        color: [f32; 4],
+        border_color: [f32; 4],
+        border_width: f32,
+        corner_radius: f32,
+    ) {
+        self.overlay_quads.push(UiQuad {
+            pos: [rect.x, rect.y],
+            size: [rect.width, rect.height],
+            color,
+            corner_radius,
+            border_width,
+            border_color,
+            flags: quad_flags::SOLID,
+            ..UiQuad::default()
+        });
+    }
+
+    pub fn push_overlay_text(&mut self, item: TextDrawItem) {
+        self.overlay_texts.push(item);
     }
 
     pub fn push_bordered(
@@ -483,6 +522,10 @@ pub enum PopupAction {
     },
     OpenFileLocation(String),
     RunAsAdmin(String),
+    ShowFileProperties(String),
+    SaveLaunchpadPins(Vec<String>),
+    TogglePinToDockByPath(String),
+    RefreshLaunchpadIndex,
     SetPhotoGifAspect(String),
     ChoosePhotoGif,
     ClearPhotoGif,
@@ -1007,6 +1050,7 @@ impl PopupHost {
             | PopupAction::EndTask { .. }
             | PopupAction::OpenFileLocation(_)
             | PopupAction::RunAsAdmin(_)
+            | PopupAction::ShowFileProperties(_)
             | PopupAction::SetPhotoGifAspect(_)
             | PopupAction::ChoosePhotoGif
             | PopupAction::ClearPhotoGif => {

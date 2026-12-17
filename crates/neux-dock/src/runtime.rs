@@ -607,14 +607,28 @@ impl DockApp {
         self.gpu.clone()
     }
 
-    fn ensure_start_menu_indexed(&mut self) {
-        if self.start_menu_indexed {
-            return;
-        }
-        self.start_menu_indexed = true;
-        let apps = crate::popups::launchpad::index_start_menu_apps();
+    fn apply_indexed_start_menu_apps(&mut self, apps: Vec<crate::popups::launchpad::LaunchpadApp>) {
         let state = self.popups.state_mut();
-        if state.launchpad.pinned_apps.is_empty() {
+        state.launchpad.dock_pinned_paths = self.config.pinned_apps.clone();
+        if let Some(saved_paths) = &self.config.launchpad_pinned {
+            let mut resolved = Vec::with_capacity(saved_paths.len());
+            for path in saved_paths {
+                if let Some(found) = apps.iter().find(|a| a.path.eq_ignore_ascii_case(path)) {
+                    resolved.push(found.clone());
+                } else {
+                    let name = std::path::Path::new(path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("App")
+                        .to_string();
+                    resolved.push(crate::popups::launchpad::LaunchpadApp::new(
+                        name,
+                        path.clone(),
+                    ));
+                }
+            }
+            state.launchpad.pinned_apps = resolved;
+        } else if state.launchpad.pinned_apps.is_empty() {
             state.launchpad.pinned_apps = apps.iter().take(18).cloned().collect();
         }
         state.spotlight.indexed_apps = apps
@@ -622,6 +636,16 @@ impl DockApp {
             .map(|a| SpotlightItem::app(a.name.clone(), a.path.clone()))
             .collect();
         state.launchpad.all_apps = apps;
+    }
+
+    fn ensure_start_menu_indexed(&mut self) {
+        if self.start_menu_indexed {
+            self.popups.state_mut().launchpad.dock_pinned_paths = self.config.pinned_apps.clone();
+            return;
+        }
+        self.start_menu_indexed = true;
+        let apps = crate::popups::launchpad::index_start_menu_apps();
+        self.apply_indexed_start_menu_apps(apps);
     }
 
     fn drain_live_data(&mut self) {
@@ -901,6 +925,7 @@ impl DockApp {
         let capture_changed = next.hide_from_capture != self.config.hide_from_capture;
 
         self.app_tracker.set_pinned_apps(next.pinned_apps.clone());
+        self.popups.state_mut().launchpad.dock_pinned_paths = next.pinned_apps.clone();
         self.app_tracker.set_absorbed_app_id(if next.widgets.file_shelf {
             Some(self.default_file_manager.process_stem.clone())
         } else {
@@ -2879,6 +2904,55 @@ impl DockApp {
                 &mut batches,
             );
         }
+        // Render floating overlay layer (Launchpad context menu, quick-folder tooltips) strictly on top
+        if !dl.overlay_quads.is_empty() {
+            let mut ov_quads = Vec::with_capacity(dl.overlay_quads.len());
+            for q in &dl.overlay_quads {
+                let mut sq = *q;
+                sq.pos[0] = q.pos[0] * scale + pad_px;
+                sq.pos[1] = q.pos[1] * scale + pad_px;
+                sq.size[0] = q.size[0] * scale;
+                sq.size[1] = q.size[1] * scale;
+                sq.corner_radius = q.corner_radius * scale;
+                sq.border_width = q.border_width * scale;
+                ov_quads.push(sq);
+            }
+            batches.push(UiDrawBatch::solid(ov_quads));
+        }
+        for item in &dl.overlay_texts {
+            let align = match item.align {
+                PopupTextAlign::Left => TextAlign::Left,
+                PopupTextAlign::Center => TextAlign::Center,
+                PopupTextAlign::Right => TextAlign::Right,
+            };
+            let weight = match item.weight {
+                PopupTextWeight::Regular => FontWeight::Regular,
+                PopupTextWeight::Medium => FontWeight::Medium,
+                PopupTextWeight::SemiBold => FontWeight::SemiBold,
+                PopupTextWeight::Bold => FontWeight::Bold,
+            };
+            let rx = item.rect.x * scale + pad_px;
+            let ry = item.rect.y * scale + pad_px;
+            let rw = (item.rect.width * scale).max(16.0);
+            let rh = (item.rect.height * scale).max(14.0);
+            let style = TextStyle::new(item.font_size * scale)
+                .weight(weight)
+                .align(align)
+                .color(item.color)
+                .max_size(rw, rh)
+                .ellipsis(item.ellipsis);
+            push_rasterized_text(
+                gpu,
+                &mut pw.ui,
+                self.text_rasterizer.as_mut(),
+                &item.text,
+                &style,
+                [rx, ry, rw, rh],
+                align,
+                &mut batches,
+            );
+        }
+
         // Modulate icon & text quad alpha on GPU instead of mutating rasterizer cache key
         if open_alpha < 0.999 {
             for batch in &mut batches[icon_text_start..] {
@@ -3393,6 +3467,21 @@ impl DockApp {
                     })
                 });
                 if button == NativeMouseButton::Right {
+                    if self.popups.active_kind() == Some(&PopupKind::Launchpad) {
+                        if let Some([cx, cy]) = local_cursor {
+                            let lx = cx - POPUP_SHADOW_PAD_LOGICAL;
+                            let ly = cy - POPUP_SHADOW_PAD_LOGICAL;
+                            self.popups.state_mut().launchpad.dock_pinned_paths =
+                                self.config.pinned_apps.clone();
+                            let action = self
+                                .popups
+                                .state_mut()
+                                .launchpad
+                                .handle_right_click(lx, ly);
+                            self.execute_popup_action(action);
+                        }
+                        return;
+                    }
                     if self.popups.active_kind() == Some(&PopupKind::ControlCenter) {
                         if let Some([cx, cy]) = local_cursor {
                             let lx = cx - POPUP_SHADOW_PAD_LOGICAL;
@@ -4193,6 +4282,51 @@ impl DockApp {
                 Ok(()) => diag_log(&format!("POPUP_ACTION CopyToClipboard len={}", text.len())),
                 Err(e) => diag_log(&format!("POPUP_ACTION CopyToClipboard failed: {e}")),
             },
+            PopupAction::ShowFileProperties(path) => {
+                show_file_properties(&path);
+            }
+            PopupAction::SaveLaunchpadPins(paths) => {
+                self.config.launchpad_pinned = Some(paths);
+                if let Ok(mut guard) = self.shared_config.write() {
+                    guard.launchpad_pinned = self.config.launchpad_pinned.clone();
+                }
+                if let Some(cb) = &self.callbacks.on_config_changed {
+                    cb(self.config.clone());
+                }
+            }
+            PopupAction::TogglePinToDockByPath(path) => {
+                if !path.is_empty() {
+                    let target_id = crate::apps::normalize_app_id(&path);
+                    let existed = self.config.pinned_apps.iter().any(|p| {
+                        p.eq_ignore_ascii_case(&path)
+                            || crate::apps::normalize_app_id(p).eq_ignore_ascii_case(&target_id)
+                    });
+                    if existed {
+                        self.config.pinned_apps.retain(|p| {
+                            !p.eq_ignore_ascii_case(&path)
+                                && !crate::apps::normalize_app_id(p)
+                                    .eq_ignore_ascii_case(&target_id)
+                        });
+                    } else {
+                        self.config.pinned_apps.push(path);
+                    }
+                    self.app_tracker
+                        .set_pinned_apps(self.config.pinned_apps.clone());
+                    self.popups.state_mut().launchpad.dock_pinned_paths =
+                        self.config.pinned_apps.clone();
+                    if let Ok(mut guard) = self.shared_config.write() {
+                        guard.pinned_apps = self.config.pinned_apps.clone();
+                    }
+                    if let Some(cb) = &self.callbacks.on_config_changed {
+                        cb(self.config.clone());
+                    }
+                }
+            }
+            PopupAction::RefreshLaunchpadIndex => {
+                let apps = crate::popups::launchpad::index_start_menu_apps();
+                self.apply_indexed_start_menu_apps(apps);
+                diag_log("LAUNCHPAD refreshed Start Menu index");
+            }
             PopupAction::ToggleCaffeine(on) => {
                 os_actions::set_caffeine(on);
                 diag_log(&format!("POPUP_ACTION ToggleCaffeine on={on}"));
@@ -4603,19 +4737,19 @@ impl DockApp {
                     if let Some(pw) = &self.popup_window {
                         if pw.hwnd == hwnd {
                             self.popup_dragging_left = true;
-                            if self.popups.active_kind() == Some(&PopupKind::ControlCenter) {
-                                let scale = pw.monitor.scale_factor.max(1.0);
-                                let local_cursor = pw.cursor_local_logical.or_else(|| {
-                                    get_cursor_pos_px().map(|(gx, gy)| {
-                                        [
-                                            (gx - pw.x_px) as f32 / scale,
-                                            (gy - pw.y_px) as f32 / scale,
-                                        ]
-                                    })
-                                });
-                                if let Some([cx, cy]) = local_cursor {
-                                    let lx = cx - POPUP_SHADOW_PAD_LOGICAL;
-                                    let ly = cy - POPUP_SHADOW_PAD_LOGICAL;
+                            let scale = pw.monitor.scale_factor.max(1.0);
+                            let local_cursor = pw.cursor_local_logical.or_else(|| {
+                                get_cursor_pos_px().map(|(gx, gy)| {
+                                    [
+                                        (gx - pw.x_px) as f32 / scale,
+                                        (gy - pw.y_px) as f32 / scale,
+                                    ]
+                                })
+                            });
+                            if let Some([cx, cy]) = local_cursor {
+                                let lx = cx - POPUP_SHADOW_PAD_LOGICAL;
+                                let ly = cy - POPUP_SHADOW_PAD_LOGICAL;
+                                if self.popups.active_kind() == Some(&PopupKind::ControlCenter) {
                                     if let Some(action) = self
                                         .popups
                                         .state_mut()
@@ -4624,6 +4758,8 @@ impl DockApp {
                                     {
                                         self.execute_popup_action(action);
                                     }
+                                } else if self.popups.active_kind() == Some(&PopupKind::Launchpad) {
+                                    self.popups.state_mut().launchpad.begin_drag(lx, ly);
                                 }
                             }
                         }
@@ -4654,10 +4790,16 @@ impl DockApp {
                         }
                     }
                     self.popup_dragging_left = false;
-                    if self.popup_window.as_ref().is_some_and(|pw| pw.hwnd == hwnd)
-                        && self.popups.state_mut().control_center.end_slider_drag()
-                    {
-                        return;
+                    if self.popup_window.as_ref().is_some_and(|pw| pw.hwnd == hwnd) {
+                        if self.popups.state_mut().control_center.end_slider_drag() {
+                            return;
+                        }
+                        if self.popups.active_kind() == Some(&PopupKind::Launchpad) {
+                            if let Some(action) = self.popups.state_mut().launchpad.end_drag() {
+                                self.execute_popup_action(action);
+                                return;
+                            }
+                        }
                     }
                 }
                 self.handle_click(hwnd, button);
@@ -4864,6 +5006,35 @@ fn launch_shell_target(target: &str, args: Option<&str>) {
 
 #[cfg(not(windows))]
 fn launch_shell_target(_target: &str, _args: Option<&str>) {}
+
+#[cfg(windows)]
+fn show_file_properties(target: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+
+    if target.trim().is_empty() {
+        return;
+    }
+    let verb: Vec<u16> = "properties\0".encode_utf16().collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST,
+        hwnd: HWND::default(),
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOW.0,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = ShellExecuteExW(&mut info);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_file_properties(_target: &str) {}
 
 #[cfg(windows)]
 fn execute_power_action(action: PowerAction) {
