@@ -575,7 +575,7 @@ fn build_apply_script(
              elseif (Test-Path -LiteralPath $fallbackExe) {{ $relaunch = $fallbackExe }}\r\n\
              if ($relaunch) {{\r\n\
                Write-Log \"Relaunching Neux: $relaunch\"\r\n\
-               Start-Process -FilePath $relaunch -ErrorAction SilentlyContinue\r\n\
+               Start-Process -FilePath $relaunch -WindowStyle Normal -ErrorAction SilentlyContinue\r\n\
              }} else {{\r\n\
                Write-Log \"ERROR: Could not find neux.exe to relaunch\"\r\n\
              }}\r\n\
@@ -602,13 +602,16 @@ fn build_apply_script(
              if (-not $moved) {{ Write-Log \"WARNING: Failed to replace portable binary; relaunching existing target\" }}\r\n\
              if (Test-Path -LiteralPath $target) {{\r\n\
                Write-Log \"Relaunching portable Neux: $target\"\r\n\
-               Start-Process -FilePath $target -ErrorAction SilentlyContinue\r\n\
+               Start-Process -FilePath $target -WindowStyle Normal -ErrorAction SilentlyContinue\r\n\
              }}\r\n\
              Remove-Item -LiteralPath $dl -Force -ErrorAction SilentlyContinue\r\n\
              Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
         )
     }
 }
+
+#[cfg(windows)]
+const APPLY_HELPER_CREATION_FLAGS: u32 = 0x0800_0000 | 0x0000_0200; // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 
 #[cfg(windows)]
 fn spawn_apply_helper(
@@ -618,10 +621,6 @@ fn spawn_apply_helper(
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
     let temp_dir = std::env::temp_dir();
     let script_path = temp_dir.join("neux-apply-update.ps1");
@@ -636,6 +635,8 @@ fn spawn_apply_helper(
     std::fs::write(&script_path, script)
         .map_err(|e| format!("Failed to write update helper script: {e}"))?;
 
+    // Note: NEVER combine DETACHED_PROCESS (0x8) with CREATE_NO_WINDOW (0x08000000) —
+    // Windows CreateProcessInternalW rejects that combination with ERROR_INVALID_PARAMETER (87).
     Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -650,7 +651,7 @@ fn spawn_apply_helper(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .creation_flags(APPLY_HELPER_CREATION_FLAGS)
         .spawn()
         .map_err(|e| format!("Failed to launch update helper: {e}"))?;
 
@@ -906,7 +907,33 @@ mod tests {
         assert!(script.contains("Start-Sleep -Milliseconds 400"));
         assert!(script.contains("/DIR=$installDir"));
         assert!(script.contains("neux-updater.log"));
-        assert!(script.contains("Start-Process -FilePath $relaunch"));
+        assert!(script.contains("Start-Process -FilePath $relaunch -WindowStyle Normal"));
         assert!(script.contains("$fallbackExe"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn apply_helper_creation_flags_spawn_powershell_successfully() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        // Regression test: DETACHED_PROCESS | CREATE_NO_WINDOW fails with ERROR_INVALID_PARAMETER (87).
+        assert_eq!(APPLY_HELPER_CREATION_FLAGS & 0x0000_0008, 0);
+        let status = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "exit 0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(APPLY_HELPER_CREATION_FLAGS)
+            .status()
+            .expect("powershell.exe must spawn with APPLY_HELPER_CREATION_FLAGS");
+        assert!(status.success());
     }
 }

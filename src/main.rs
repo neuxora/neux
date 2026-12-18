@@ -3030,7 +3030,11 @@ mod win_app {
                     }
                     AppEvent::RequestExit => unsafe {
                         self.shutdown_dock_and_restore_shell();
+                        let _ = KillTimer(self.hwnd, TIMER_ANIM);
+                        let _ = KillTimer(self.hwnd, TIMER_CLOCK);
+                        remove_tray_icon(self.hwnd);
                         let _ = DestroyWindow(self.hwnd);
+                        PostQuitMessage(0);
                         return;
                     },
                 }
@@ -3127,7 +3131,11 @@ mod win_app {
                 }
                 TrayCommand::Exit => unsafe {
                     self.shutdown_dock_and_restore_shell();
+                    let _ = KillTimer(self.hwnd, TIMER_ANIM);
+                    let _ = KillTimer(self.hwnd, TIMER_CLOCK);
+                    remove_tray_icon(self.hwnd);
                     let _ = DestroyWindow(self.hwnd);
+                    PostQuitMessage(0);
                 },
             }
         }
@@ -5116,6 +5124,12 @@ mod win_app {
                 );
             }
             None => {}
+        }
+        if msg == WM_DESTROY {
+            // DestroyWindow called re-entrantly from within `with_app` skips the `with_app` block
+            // above; always post WM_QUIT so the message loop exits cleanly instead of hanging.
+            PostQuitMessage(0);
+            return LRESULT(0);
         }
         if handled {
             LRESULT(0)
