@@ -387,6 +387,9 @@ pub struct LaunchpadState {
     pub scroll_target: f32,
     pub selected_zone: LaunchpadFocusZone,
     pub selected_index: usize,
+    /// True only after active keyboard navigation (arrow keys / Tab / non-empty search).
+    /// Reset to `false` on open and on pointer movement so cell 0 has no stuck background box.
+    pub keyboard_nav_active: bool,
     pub hovered: Option<LaunchpadHitTarget>,
     pub pending_power_confirm: Option<PowerAction>,
     pub pending_quit_confirm: bool,
@@ -421,6 +424,7 @@ impl Default for LaunchpadState {
             scroll_target: 0.0,
             selected_zone: LaunchpadFocusZone::PinnedGrid,
             selected_index: 0,
+            keyboard_nav_active: false,
             hovered: None,
             pending_power_confirm: None,
             pending_quit_confirm: false,
@@ -456,6 +460,7 @@ impl LaunchpadState {
             self.selected_zone = LaunchpadFocusZone::PinnedGrid;
         }
         self.selected_index = 0;
+        self.keyboard_nav_active = false;
         self.hovered = None;
         self.pending_power_confirm = None;
         self.pending_quit_confirm = false;
@@ -1073,6 +1078,7 @@ impl LaunchpadState {
     }
 
     pub fn handle_pointer_move(&mut self, x: f32, y: f32) {
+        self.keyboard_nav_active = false;
         if let Some(menu) = self.context_menu.as_mut() {
             menu.hovered_idx = menu.hit_test(x, y);
             return;
@@ -1420,6 +1426,7 @@ impl LaunchpadState {
                 self.view_mode = LaunchpadViewMode::Pinned;
                 self.selected_zone = LaunchpadFocusZone::PinnedGrid;
                 self.selected_index = 0;
+                self.keyboard_nav_active = false;
                 self.scroll_offset = 0.0;
                 self.scroll_target = 0.0;
                 PopupAction::None
@@ -1434,6 +1441,7 @@ impl LaunchpadState {
                 self.view_mode = LaunchpadViewMode::AllApps;
                 self.selected_zone = LaunchpadFocusZone::AllAppsList;
                 self.selected_index = 0;
+                self.keyboard_nav_active = false;
                 self.scroll_offset = 0.0;
                 self.scroll_target = 0.0;
                 PopupAction::None
@@ -1577,6 +1585,7 @@ impl LaunchpadState {
                     self.scroll_offset = 0.0;
                     self.scroll_target = 0.0;
                     self.selected_index = 0;
+                    self.keyboard_nav_active = false;
                     self.clamp_selection();
                     PopupAction::None
                 } else {
@@ -1587,6 +1596,7 @@ impl LaunchpadState {
                 self.query.pop();
                 self.scroll_offset = 0.0;
                 self.scroll_target = 0.0;
+                self.keyboard_nav_active = !self.query.trim().is_empty();
                 self.clamp_selection();
                 PopupAction::None
             }
@@ -1595,22 +1605,26 @@ impl LaunchpadState {
                 self.scroll_offset = 0.0;
                 self.scroll_target = 0.0;
                 self.pending_power_confirm = None;
+                self.keyboard_nav_active = !self.query.trim().is_empty();
                 self.clamp_selection();
                 PopupAction::None
             }
             PopupKey::Left => {
+                self.keyboard_nav_active = true;
                 if self.selected_zone == LaunchpadFocusZone::PinnedGrid && pinned_len > 0 {
                     self.selected_index = self.selected_index.saturating_sub(1);
                 }
                 PopupAction::None
             }
             PopupKey::Right => {
+                self.keyboard_nav_active = true;
                 if self.selected_zone == LaunchpadFocusZone::PinnedGrid && pinned_len > 0 {
                     self.selected_index = (self.selected_index + 1).min(pinned_len - 1);
                 }
                 PopupAction::None
             }
             PopupKey::Down => {
+                self.keyboard_nav_active = true;
                 match self.selected_zone {
                     LaunchpadFocusZone::PinnedGrid => {
                         if pinned_len > 0 && self.selected_index + PINNED_COLS < pinned_len {
@@ -1631,6 +1645,7 @@ impl LaunchpadState {
                 PopupAction::None
             }
             PopupKey::Up => {
+                self.keyboard_nav_active = true;
                 match self.selected_zone {
                     LaunchpadFocusZone::PinnedGrid => {
                         if self.selected_index >= PINNED_COLS {
@@ -2075,7 +2090,8 @@ impl LaunchpadState {
                         for &(slot_idx, raw_cell, raw_icon) in &layout.pinned_cells {
                             let cell = shift_x(raw_cell);
                             let icon = shift_x(raw_icon);
-                            let is_selected = self.selected_zone == LaunchpadFocusZone::PinnedGrid
+                            let is_selected = self.keyboard_nav_active
+                                && self.selected_zone == LaunchpadFocusZone::PinnedGrid
                                 && self.selected_index == slot_idx;
                             match layout.pinned_slots.get(slot_idx) {
                                 Some(PinnedGridSlot::Folder(fi)) => {
@@ -2274,7 +2290,8 @@ impl LaunchpadState {
                         for &(idx, raw_row, raw_pin_rect) in &layout.all_apps_rows {
                             let row = shift_x(raw_row);
                             let pin_rect = shift_x(raw_pin_rect);
-                            let is_selected = self.selected_zone == LaunchpadFocusZone::AllAppsList
+                            let is_selected = self.keyboard_nav_active
+                                && self.selected_zone == LaunchpadFocusZone::AllAppsList
                                 && self.selected_index == idx;
                             let is_row_hovered =
                                 self.hovered == Some(LaunchpadHitTarget::AllAppRow(idx));
@@ -3192,5 +3209,45 @@ mod tests {
         }
         assert!(!lp.step_anim(0.016));
         assert!((lp.folder_anim - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn launchpad_has_no_stuck_background_on_first_app_until_hover_or_keyboard_nav() {
+        let mut lp = sample_launchpad();
+        lp.reset_transient();
+        let theme = PopupTheme::default();
+        let layout = lp.build_layout();
+        let (_, cell0, _) = layout.pinned_cells[0];
+
+        // On initial open (no hover, no keyboard nav): cell 0 has NO background quad
+        let dl_idle = lp.build_draw_list(&theme);
+        let cell0_has_bg = dl_idle.quads.iter().any(|q| {
+            (q.pos[0] - cell0.x).abs() < 0.5
+                && (q.pos[1] - cell0.y).abs() < 0.5
+                && (q.size[0] - cell0.width).abs() < 0.5
+                && (q.size[1] - cell0.height).abs() < 0.5
+        });
+        assert!(
+            !cell0_has_bg,
+            "first pinned app must not have a stuck background box on open"
+        );
+
+        // Keyboard arrow navigation enables selection highlight
+        lp.handle_key(PopupKey::Right);
+        assert!(lp.keyboard_nav_active);
+        let (_, cell1, _) = layout.pinned_cells[1];
+        let dl_kb = lp.build_draw_list(&theme);
+        let cell1_has_bg = dl_kb.quads.iter().any(|q| {
+            (q.pos[0] - cell1.x).abs() < 0.5
+                && (q.pos[1] - cell1.y).abs() < 0.5
+                && (q.size[0] - cell1.width).abs() < 0.5
+                && (q.size[1] - cell1.height).abs() < 0.5
+                && q.color == theme.accent_soft
+        });
+        assert!(cell1_has_bg, "keyboard navigation should highlight selected cell");
+
+        // Moving mouse clears keyboard_nav_active
+        lp.handle_pointer_move(0.0, 0.0);
+        assert!(!lp.keyboard_nav_active);
     }
 }
