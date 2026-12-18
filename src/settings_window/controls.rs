@@ -243,6 +243,101 @@ pub fn preview_shell(t: f32, cx: f32, top: f32, w: f32, h: f32, drop: f32) -> ((
 }
 
 // ---------------------------------------------------------------------------------------------
+// Automatic Light & Dark Mode Palette (macOS Sequoia / iOS 26)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SettingsPalette {
+    pub is_light: bool,
+    pub canvas_bg: Rgba,
+    pub canvas_glass_bg: Rgba,
+    pub sidebar_bg: Rgba,
+    pub sidebar_glass_bg: Rgba,
+    pub sidebar_sel_fill: Rgba,
+    pub sidebar_sel_rim: Rgba,
+    pub sidebar_hover: Rgba,
+    pub sidebar_fade_glass: Rgba,
+    pub card_bg: Rgba,
+    pub card_glass_bg: Rgba,
+    pub card_divider: Rgba,
+    pub card_border: Rgba,
+    pub text_primary: Rgba,
+    pub text_secondary: Rgba,
+    pub text_dim: Rgba,
+    pub text_faint: Rgba,
+    pub toggle_off: Rgba,
+    pub ctl_bg: Rgba,
+    pub ctl_hover: Rgba,
+    pub ctl_border: Rgba,
+    pub seg_thumb: Rgba,
+    pub seg_thumb_rim: Rgba,
+    pub popup_bg: Rgba,
+    pub popup_border: Rgba,
+}
+
+impl SettingsPalette {
+    pub const fn dark() -> Self {
+        Self {
+            is_light: false,
+            canvas_bg: Rgba::hex(0x0D0D0F, 1.0),
+            canvas_glass_bg: Rgba::hex(0x0A0B10, 0.54),
+            sidebar_bg: Rgba::hex(0x18181E, 0.96),
+            sidebar_glass_bg: D4::SIDEBAR_GLASS_FILL,
+            sidebar_sel_fill: Rgba::hex(0xFFFFFF, 0.15),
+            sidebar_sel_rim: Rgba::hex(0xFFFFFF, 0.14),
+            sidebar_hover: Rgba::hex(0xFFFFFF, 0.07),
+            sidebar_fade_glass: Rgba::hex(0x13141A, 0.84),
+            card_bg: D4::CARD_FILL,
+            card_glass_bg: Rgba::hex(0x1C1E26, 0.62),
+            card_divider: Rgba::hex(0xFFFFFF, 0.06),
+            card_border: Rgba::hex(0xFFFFFF, 0.08),
+            text_primary: Rgba::hex(0xFFFFFF, 0.96),
+            text_secondary: Rgba::hex(0xD1D1D6, 1.0),
+            text_dim: Rgba::hex(0x98989F, 1.0),
+            text_faint: Rgba::hex(0x8E8E93, 0.78),
+            toggle_off: Rgba::hex(0x39393D, 1.0),
+            ctl_bg: Rgba::hex(0xFFFFFF, 0.08),
+            ctl_hover: Rgba::hex(0xFFFFFF, 0.14),
+            ctl_border: Rgba::hex(0xFFFFFF, 0.11),
+            seg_thumb: Rgba::hex(0xFFFFFF, 0.21),
+            seg_thumb_rim: Rgba::hex(0xFFFFFF, 0.16),
+            popup_bg: L::POPUP_BG,
+            popup_border: Rgba::hex(0xFFFFFF, 0.20),
+        }
+    }
+
+    pub const fn light() -> Self {
+        Self {
+            is_light: true,
+            canvas_bg: Rgba::hex(0xF2F2F7, 1.0),
+            canvas_glass_bg: Rgba::hex(0xF2F2F7, 0.86),
+            sidebar_bg: Rgba::hex(0xE5E5EA, 0.96),
+            sidebar_glass_bg: Rgba::hex(0xE5E5EA, 0.80),
+            sidebar_sel_fill: Rgba::hex(0xFFFFFF, 0.88),
+            sidebar_sel_rim: Rgba::hex(0x000000, 0.08),
+            sidebar_hover: Rgba::hex(0x000000, 0.05),
+            sidebar_fade_glass: Rgba::hex(0xE5E5EA, 0.90),
+            card_bg: Rgba::hex(0xFFFFFF, 1.0),
+            card_glass_bg: Rgba::hex(0xFFFFFF, 0.90),
+            card_divider: Rgba::hex(0x000000, 0.08),
+            card_border: Rgba::hex(0x000000, 0.08),
+            text_primary: Rgba::hex(0x1C1C1E, 1.0),
+            text_secondary: Rgba::hex(0x3A3A3C, 1.0),
+            text_dim: Rgba::hex(0x636366, 1.0),
+            text_faint: Rgba::hex(0x8E8E93, 0.92),
+            toggle_off: Rgba::hex(0xD1D1D6, 1.0),
+            ctl_bg: Rgba::hex(0x000000, 0.055),
+            ctl_hover: Rgba::hex(0x000000, 0.10),
+            ctl_border: Rgba::hex(0x000000, 0.10),
+            seg_thumb: Rgba::hex(0xFFFFFF, 1.0),
+            seg_thumb_rim: Rgba::hex(0x000000, 0.08),
+            popup_bg: Rgba::hex(0xFFFFFF, 0.98),
+            popup_border: Rgba::hex(0x000000, 0.12),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Direct2D painters
 // ---------------------------------------------------------------------------------------------
 
@@ -264,6 +359,7 @@ pub struct Painter<'a> {
     pub factory: &'a ID2D1Factory1,
     pub brush: &'a ID2D1SolidColorBrush,
     pub f: &'a Fmts,
+    pub pal: SettingsPalette,
 }
 
 impl Painter<'_> {
@@ -442,11 +538,15 @@ impl Painter<'_> {
             L::TOGGLE_H,
         );
         let pill_r = L::TOGGLE_H * 0.5;
-        let off_fill = Rgba::hex(0x39393D, 1.0);
-        let track_col = mix(off_fill, D4::TOGGLE_ON, t);
+        let track_col = mix(self.pal.toggle_off, D4::TOGGLE_ON, t);
         self.fill_rr(pill, pill_r, track_col);
         if hover {
-            self.fill_rr(pill, pill_r, Rgba::hex(0xFFFFFF, 0.07));
+            let hov_tint = if self.pal.is_light {
+                Rgba::hex(0x000000, 0.05)
+            } else {
+                Rgba::hex(0xFFFFFF, 0.07)
+            };
+            self.fill_rr(pill, pill_r, hov_tint);
         }
 
         // White thumb (24x24) that elongates horizontally into a glossy glass pill during motion.
@@ -480,27 +580,28 @@ impl Painter<'_> {
     pub fn slider(&self, area: Rect, t: f32, label: &str, hover: bool) {
         let cy = area.y + area.h * 0.5;
         let track = Rect::new(area.x, cy - L::SLIDER_TRACK_H * 0.5, area.w, L::SLIDER_TRACK_H);
-        self.fill_rr(track, L::SLIDER_TRACK_H * 0.5, L::TOGGLE_OFF);
+        self.fill_rr(track, L::SLIDER_TRACK_H * 0.5, self.pal.toggle_off);
         let kx = area.x + t.clamp(0.0, 1.0) * area.w;
         let filled = Rect::new(area.x, track.y, (kx - area.x).max(0.0), track.h);
         self.fill_rr(filled, L::SLIDER_TRACK_H * 0.5, L::ACCENT);
 
         let kr = if hover { L::SLIDER_KNOB_R + 0.6 } else { L::SLIDER_KNOB_R };
         // Layered soft shadow under the 20 px white circular thumb.
-        self.fill_circle(kx, cy + 1.8, kr + 1.0, Rgba::hex(0x000000, 0.34));
-        self.fill_circle(kx, cy + 0.6, kr + 0.4, Rgba::hex(0x000000, 0.18));
+        let sh_a = if self.pal.is_light { 0.22 } else { 0.34 };
+        self.fill_circle(kx, cy + 1.8, kr + 1.0, Rgba::hex(0x000000, sh_a));
+        self.fill_circle(kx, cy + 0.6, kr + 0.4, Rgba::hex(0x000000, sh_a * 0.55));
         self.fill_circle(kx, cy, kr, L::KNOB);
 
         let lr = Rect::new(area.right() + 10.0, area.y, L::SLIDER_LABEL_W - 10.0, area.h);
-        self.text(label, lr, &self.f.small_right, Rgba::hex(0x8E8E93, 1.0));
+        self.text(label, lr, &self.f.small_right, self.pal.text_dim);
     }
 
     /// iOS 26 Segmented Control: translucent frosted capsule track with elevated
     /// glass-tinted spring-sliding thumb pill + specular rim.
     pub fn segmented(&self, area: Rect, labels: &[String], sel: Option<usize>, pos: f32, hover: Option<usize>) {
         let track_r = L::CTL_RADIUS;
-        self.fill_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.07));
-        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.10), 1.0);
+        self.fill_rr(area, track_r, self.pal.ctl_bg);
+        self.stroke_rr(area, track_r, self.pal.ctl_border, 1.0);
         let segs = seg_rects(area, labels.len());
         let pill_r = (track_r - 2.0).max(4.0);
         for (i, r) in segs.iter().enumerate() {
@@ -508,7 +609,7 @@ impl Painter<'_> {
                 self.fill_rr(
                     Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0),
                     pill_r,
-                    Rgba::hex(0xFFFFFF, 0.07),
+                    self.pal.ctl_hover,
                 );
             }
         }
@@ -517,14 +618,14 @@ impl Painter<'_> {
             self.fill_rr(
                 Rect::new(cap.x, cap.y + 1.25, cap.w, cap.h),
                 pill_r,
-                Rgba::hex(0x000000, 0.28),
+                Rgba::hex(0x000000, if self.pal.is_light { 0.12 } else { 0.28 }),
             );
-            self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.21));
-            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.16), 1.0);
+            self.fill_rr(cap, pill_r, self.pal.seg_thumb);
+            self.stroke_rr(cap, pill_r, self.pal.seg_thumb_rim, 1.0);
         }
         for (i, r) in segs.iter().enumerate() {
             let inset = Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0);
-            let col = if sel == Some(i) { Rgba::hex(0xFFFFFF, 1.0) } else { L::TEXT_DIM };
+            let col = if sel == Some(i) { self.pal.text_primary } else { self.pal.text_dim };
             self.text(&labels[i], inset, &self.f.label_center, col);
         }
     }
@@ -579,24 +680,24 @@ impl Painter<'_> {
     pub fn dropdown(&self, r: Rect, text: &str, open: bool, hover: bool, dim: bool) {
         let rad = r.h * 0.5;
         let bg = if open {
-            Rgba::hex(0x0A84FF, 0.22)
+            Rgba::hex(0x0A84FF, if self.pal.is_light { 0.14 } else { 0.22 })
         } else if hover {
-            Rgba::hex(0xFFFFFF, 0.13)
+            self.pal.ctl_hover
         } else {
-            Rgba::hex(0xFFFFFF, 0.08)
+            self.pal.ctl_bg
         };
         self.fill_rr(r, rad, bg);
         if open {
             self.stroke_rr(r, rad, L::ACCENT.with_alpha(0.60), 1.0);
         } else {
-            self.stroke_rr(r, rad, Rgba::hex(0xFFFFFF, 0.10), 1.0);
+            self.stroke_rr(r, rad, self.pal.ctl_border, 1.0);
         }
         let col = if dim {
-            L::TEXT_FAINT
+            self.pal.text_faint
         } else if open {
-            Rgba::hex(0xFFFFFF, 1.0)
+            if self.pal.is_light { L::ACCENT } else { Rgba::hex(0xFFFFFF, 1.0) }
         } else {
-            Rgba::hex(0xE5E5EA, 1.0)
+            self.pal.text_secondary
         };
         self.text(
             text,
@@ -604,7 +705,7 @@ impl Painter<'_> {
             &self.f.label_right,
             col,
         );
-        let chevron_col = if open { L::ACCENT } else { L::TEXT_DIM };
+        let chevron_col = if open { L::ACCENT } else { self.pal.text_dim };
         crate::render::icons::draw_icon_on_ctx(
             self.ctx,
             self.factory,
@@ -631,11 +732,13 @@ impl Painter<'_> {
         self.fill_rr(
             Rect::new(popup.x - 2.0, popup.y + 4.0, popup.w + 4.0, popup.h + 4.0),
             rad + 2.0,
-            Rgba::hex(0x000000, 0.52),
+            Rgba::hex(0x000000, if self.pal.is_light { 0.18 } else { 0.52 }),
         );
-        self.fill_rr(popup, rad, L::POPUP_BG);
-        self.fill_rr(popup, rad, Rgba::hex(0xFFFFFF, 0.04));
-        self.stroke_rr(popup, rad, Rgba::hex(0xFFFFFF, 0.20), 1.0);
+        self.fill_rr(popup, rad, self.pal.popup_bg);
+        if !self.pal.is_light {
+            self.fill_rr(popup, rad, Rgba::hex(0xFFFFFF, 0.04));
+        }
+        self.stroke_rr(popup, rad, self.pal.popup_border, 1.0);
         for (i, label) in labels.iter().enumerate() {
             let r = Rect::new(
                 popup.x + 4.0,
@@ -644,9 +747,9 @@ impl Painter<'_> {
                 L::DROP_OPT_H,
             );
             if hover == Some(i) {
-                self.fill_rr(r, 9.0, Rgba::hex(0xFFFFFF, 0.14));
+                self.fill_rr(r, 9.0, self.pal.ctl_hover);
             }
-            let col = if sel == Some(i) { Rgba::hex(0xFFFFFF, 1.0) } else { L::TEXT };
+            let col = if sel == Some(i) { self.pal.text_primary } else { self.pal.text_secondary };
             self.text(label, Rect::new(r.x + 26.0, r.y, r.w - 30.0, r.h), &self.f.label, col);
             if sel == Some(i) {
                 let (effect, t) = if check_progress < 1.0 {
@@ -674,28 +777,24 @@ impl Painter<'_> {
 
     pub fn text_field(&self, r: Rect, text: &str, placeholder: &str, focused: bool) {
         let rad = r.h * 0.5;
-        let bg = if focused {
-            Rgba::hex(0xFFFFFF, 0.12)
-        } else {
-            Rgba::hex(0xFFFFFF, 0.07)
-        };
+        let bg = if focused { self.pal.ctl_hover } else { self.pal.ctl_bg };
         self.fill_rr(r, rad, bg);
         let border = if focused {
             L::ACCENT.with_alpha(0.78)
         } else {
-            Rgba::hex(0xFFFFFF, 0.11)
+            self.pal.ctl_border
         };
         self.stroke_rr(r, rad, border, 1.0);
         let inner = Rect::new(r.x + 12.0, r.y, (r.w - 24.0).max(0.0), r.h);
         if text.is_empty() && !focused {
-            self.text(placeholder, inner, &self.f.label, L::TEXT_FAINT);
+            self.text(placeholder, inner, &self.f.label, self.pal.text_faint);
         } else if focused {
             let shown = format!("{text}|");
             // Trailing alignment keeps the caret visible for long entries.
             let fmt = if text.chars().count() > 26 { &self.f.label_right } else { &self.f.label };
-            self.text(&shown, inner, fmt, L::TEXT);
+            self.text(&shown, inner, fmt, self.pal.text_primary);
         } else {
-            self.text(text, inner, &self.f.label, L::TEXT);
+            self.text(text, inner, &self.f.label, self.pal.text_primary);
         }
     }
 
@@ -709,8 +808,8 @@ impl Painter<'_> {
             let bg = if hover { Rgba::hex(0xFF453A, 0.24) } else { Rgba::hex(0xFF453A, 0.15) };
             (bg, Rgba::hex(0xFF453A, 0.24), L::DANGER)
         } else {
-            let bg = if hover { Rgba::hex(0xFFFFFF, 0.17) } else { Rgba::hex(0xFFFFFF, 0.10) };
-            (bg, Rgba::hex(0xFFFFFF, 0.12), L::TEXT)
+            let bg = if hover { self.pal.ctl_hover } else { self.pal.ctl_bg };
+            (bg, self.pal.ctl_border, self.pal.text_primary)
         };
         self.fill_rr(r, rad, bg);
         self.stroke_rr(r, rad, border, 1.0);
@@ -719,9 +818,9 @@ impl Painter<'_> {
 
     pub fn page_row(&self, r: Rect, name: &str, visible: bool, on_t: f32, hover: bool, dragging: bool, toggle: Rect) {
         let bg = if dragging {
-            Rgba::hex(0xFFFFFF, 0.11)
+            self.pal.ctl_hover
         } else if hover {
-            Rgba::hex(0xFFFFFF, 0.06)
+            self.pal.sidebar_hover
         } else {
             Rgba::hex(0, 0.0)
         };
@@ -729,7 +828,7 @@ impl Painter<'_> {
             let pill = Rect::new(r.x + 4.0, r.y + 1.0, r.w - 8.0, r.h - 2.0);
             self.fill_rr(pill, 10.0, bg);
             if dragging {
-                self.stroke_rr(pill, 10.0, Rgba::hex(0xFFFFFF, 0.07), 1.0);
+                self.stroke_rr(pill, 10.0, self.pal.ctl_border, 1.0);
             }
         }
         // Grip (six dots)
@@ -739,11 +838,11 @@ impl Painter<'_> {
                     r.x + 18.0 + col as f32 * 5.0,
                     r.y + r.h * 0.5 - 5.0 + row as f32 * 5.0,
                     1.3,
-                    Rgba::hex(0x8E8E93, 0.75),
+                    self.pal.text_faint,
                 );
             }
         }
-        let col = if visible { L::TEXT } else { L::TEXT_FAINT };
+        let col = if visible { self.pal.text_primary } else { self.pal.text_faint };
         self.text(name, Rect::new(r.x + 38.0, r.y, r.w - 116.0, r.h), &self.f.label, col);
         self.toggle(toggle, on_t, false);
     }
@@ -910,5 +1009,16 @@ mod tests {
         assert_eq!(theme_swatch_at(area, 13, rects[7].x + 5.0, rects[7].y + 5.0), Some(7));
         assert_eq!(theme_swatch_at(area, 13, rects[12].x + 5.0, rects[12].y + 5.0), Some(12));
         assert_eq!(theme_swatch_at(area, 13, area.right() - 2.0, area.bottom() - 2.0), None);
+    }
+
+    #[test]
+    fn settings_palette_dark_and_light_have_distinct_contrast() {
+        let dark = SettingsPalette::dark();
+        let light = SettingsPalette::light();
+        assert!(!dark.is_light && light.is_light);
+        // Dark mode: dark canvas + light text; Light mode: light canvas + dark text.
+        assert!(dark.canvas_bg.r < 0.2 && dark.text_primary.r > 0.9);
+        assert!(light.canvas_bg.r > 0.9 && light.text_primary.r < 0.2);
+        assert!(light.card_bg.r > 0.98 && dark.card_bg.r < 0.2);
     }
 }

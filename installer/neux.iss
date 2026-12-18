@@ -3,7 +3,7 @@
 
 #define MyAppName "Neux"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.4"
+  #define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "neuxie"
 #define MyAppURL "https://github.com/neuxora/neux"

@@ -306,10 +306,12 @@ pub fn list_running_tray_apps() -> Vec<TrayAppEntry> {
             by_id
                 .entry(live.exe_lower.clone())
                 .and_modify(|existing| {
-                    existing.tray_hwnd = live.hwnd;
-                    existing.uid = live.uid;
-                    existing.callback_msg = live.callback_msg;
-                    existing.version = live.version;
+                    if live.callback_msg != 0 || existing.callback_msg == 0 {
+                        existing.tray_hwnd = live.hwnd;
+                        existing.uid = live.uid;
+                        existing.callback_msg = live.callback_msg;
+                        existing.version = live.version;
+                    }
                     if live.pid != 0 {
                         existing.pid = live.pid;
                     }
@@ -347,6 +349,16 @@ pub fn list_running_tray_apps() -> Vec<TrayAppEntry> {
     {
         Vec::new()
     }
+}
+
+/// Check whether `(tray_hwnd, callback_msg)` can receive native Win32 tray clicks.
+pub fn can_send_tray_icon_click(tray_hwnd: isize, callback_msg: u32) -> bool {
+    crate::tray_host::can_send_click(tray_hwnd, callback_msg)
+}
+
+/// Grant foreground permission to the tray icon's owning process before dismissing our popup.
+pub fn prepare_tray_icon_foreground(tray_hwnd: isize, pid: u32) {
+    crate::tray_host::allow_foreground_for_hwnd(tray_hwnd, pid);
 }
 
 /// Forward a real Win32 Notification Area mouse click (left or right) to a tray icon's owner HWND

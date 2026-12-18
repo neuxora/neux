@@ -52,6 +52,8 @@ pub struct ExpandedHitTargets {
     pub tab_shelf: HitRect,
     pub tab_clipboard: HitRect,
     pub clear_btn: HitRect,
+    /// Quick "QR Share" chip on the Shelf toolbar (shares latest file immediately).
+    pub shelf_qr_btn: HitRect,
     /// (index into shelf items, card rect)
     pub shelf_cards: Vec<(usize, HitRect)>,
     pub shelf_remove: Vec<(usize, HitRect)>,
@@ -338,53 +340,59 @@ pub fn draw_expanded_notch(
     if vm.opacity <= 0.05 {
         return hits;
     }
-    if let Some(mirror) = vm.mirror_overlay.as_ref() {
-        draw_mirror_overlay(comp, pill, vm, mirror, &mut hits);
-        return hits;
-    }
-    if let Some(session) = vm.qr_overlay {
-        draw_qr_share_overlay(comp, pill, vm, session, &mut hits);
-        return hits;
-    }
-    let content_top = pill.top + CONTENT_TOP_INSET;
-    let content_bottom = pill.bottom() - CONTENT_BOTTOM_INSET;
-    let pivot = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
-    let cur_views: PageViews<'_> = (&vm.today_view, &vm.widgets_view, &vm.prayer_view);
-    let cur_id = page_id(vm, vm.active_page_idx);
-
-    match vm.outgoing.as_ref() {
-        Some(o) => {
-            let (odx, oa, idx, ia) = page_offsets(o.t, o.dir);
-            let clip = D2D_RECT_F {
-                left: pill.left + 8.0,
-                top: pill.top,
-                right: pill.right() - 8.0,
-                bottom: pill.bottom(),
-            };
-            let out_views: PageViews<'_> = (&o.today_view, &o.widgets_view, &o.prayer_view);
-            // Keep sliding content inside the shell.
-            unsafe { comp.d2d_ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-            comp.with_layer(LayerFx::new(oa, 1.0, (odx, 0.0), 0.0, pivot), |c| {
-                let mut discard = ExpandedHitTargets::default();
-                draw_page_body(
-                    c, pill, vm, album_art, page_id(vm, o.idx), out_views,
-                    content_top, content_bottom, &mut discard,
-                );
-            });
-            comp.with_layer(LayerFx::new(ia, 1.0, (idx, 0.0), 0.0, pivot), |c| {
-                draw_page_body(
-                    c, pill, vm, album_art, cur_id, cur_views, content_top, content_bottom, &mut hits,
-                );
-            });
-            unsafe { comp.d2d_ctx.PopAxisAlignedClip() };
+    let theme = crate::render::tokens::NotchTheme::resolve(
+        &vm.settings.appearance.theme_id,
+        &vm.settings.appearance.accent_color,
+    );
+    comp.with_light_ink_remap(theme.is_light, || {
+        if let Some(mirror) = vm.mirror_overlay.as_ref() {
+            draw_mirror_overlay(comp, pill, vm, mirror, &mut hits);
+            return;
         }
-        None => draw_page_body(
-            comp, pill, vm, album_art, cur_id, cur_views, content_top, content_bottom, &mut hits,
-        ),
-    }
-    draw_top_status_bar(comp, pill, vm, cur_id);
-    draw_edge_chevrons(comp, pill, vm, &mut hits);
-    draw_page_indicator(comp, pill, vm, &mut hits);
+        if let Some(session) = vm.qr_overlay {
+            draw_qr_share_overlay(comp, pill, vm, session, &mut hits);
+            return;
+        }
+        let content_top = pill.top + CONTENT_TOP_INSET;
+        let content_bottom = pill.bottom() - CONTENT_BOTTOM_INSET;
+        let pivot = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
+        let cur_views: PageViews<'_> = (&vm.today_view, &vm.widgets_view, &vm.prayer_view);
+        let cur_id = page_id(vm, vm.active_page_idx);
+
+        match vm.outgoing.as_ref() {
+            Some(o) => {
+                let (odx, oa, idx, ia) = page_offsets(o.t, o.dir);
+                let clip = D2D_RECT_F {
+                    left: pill.left + 8.0,
+                    top: pill.top,
+                    right: pill.right() - 8.0,
+                    bottom: pill.bottom(),
+                };
+                let out_views: PageViews<'_> = (&o.today_view, &o.widgets_view, &o.prayer_view);
+                // Keep sliding content inside the shell.
+                unsafe { comp.d2d_ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+                comp.with_layer(LayerFx::new(oa, 1.0, (odx, 0.0), 0.0, pivot), |c| {
+                    let mut discard = ExpandedHitTargets::default();
+                    draw_page_body(
+                        c, pill, vm, album_art, page_id(vm, o.idx), out_views,
+                        content_top, content_bottom, &mut discard,
+                    );
+                });
+                comp.with_layer(LayerFx::new(ia, 1.0, (idx, 0.0), 0.0, pivot), |c| {
+                    draw_page_body(
+                        c, pill, vm, album_art, cur_id, cur_views, content_top, content_bottom, &mut hits,
+                    );
+                });
+                unsafe { comp.d2d_ctx.PopAxisAlignedClip() };
+            }
+            None => draw_page_body(
+                comp, pill, vm, album_art, cur_id, cur_views, content_top, content_bottom, &mut hits,
+            ),
+        }
+        draw_top_status_bar(comp, pill, vm, &theme, cur_id);
+        draw_edge_chevrons(comp, pill, vm, &mut hits);
+        draw_page_indicator(comp, pill, vm, &theme, &mut hits);
+    });
     hits
 }
 
@@ -396,12 +404,13 @@ fn draw_top_status_bar(
     comp: &crate::render::compositor::NativeCompositor,
     pill: &PillRect,
     vm: &ExpandedViewModel<'_>,
+    theme: &crate::render::tokens::NotchTheme,
     cur_id: &str,
 ) {
     use crate::render::compositor::{rect, Align};
     use crate::render::icons::{self, Icon};
     use crate::render::pages::common::draw_arc_ring;
-    use crate::render::tokens::{colors, header_layout as hl, TextStyle};
+    use crate::render::tokens::{colors, header_layout as hl, NotchThemeId, TextStyle};
 
     let top = pill.top + hl::TOP_PAD;
     let cy = top + hl::HEIGHT * 0.5;
@@ -479,7 +488,12 @@ fn draw_top_status_bar(
             let env = 1.0 - ((f - 2.0).abs() * 0.22);
             (env * (0.30 + 0.70 * (0.5 + 0.5 * (t * (5.2 + 1.6 * f) + f * 1.4).sin()))).clamp(0.15, 1.0)
         });
-        icons::waveform(comp, (right - 10.0, cy), 12.0, levels, colors::TEXT_PRIMARY, 0.92);
+        let wave_col = if theme.id == NotchThemeId::Custom {
+            theme.accent
+        } else {
+            theme.text_primary
+        };
+        icons::waveform(comp, (right - 10.0, cy), 12.0, levels, wave_col, 0.92);
     }
 }
 
@@ -522,11 +536,14 @@ fn draw_page_indicator(
     comp: &crate::render::compositor::NativeCompositor,
     pill: &PillRect,
     vm: &ExpandedViewModel<'_>,
+    theme: &crate::render::tokens::NotchTheme,
     hits: &mut ExpandedHitTargets,
 ) {
     use crate::render::compositor::{rect, Align};
     use crate::render::icons::{self, Icon, SymbolEffect};
-    use crate::render::tokens::{colors, icon_size, indicator_layout as il, TextStyle};
+    use crate::render::tokens::{
+        colors, icon_size, indicator_layout as il, mix_rgba, NotchThemeId, TextStyle,
+    };
 
     let n = vm.visible_pages.len();
     if n < 2 {
@@ -550,7 +567,8 @@ fn draw_page_indicator(
         let mut x = pill_cx - total * 0.5;
         for (i, w) in widths.iter().enumerate() {
             let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            let col = colors::TEXT_PRIMARY.fade(alpha * (0.55 + 0.45 * stretch));
+            let base_col = mix_rgba(theme.text_primary.fade(0.55), theme.accent, stretch);
+            let col = base_col.fade(alpha);
             comp.fill_squircle((x, cy - il::DOT * 0.5, x + w, cy + il::DOT * 0.5), il::DOT * 0.5, col);
             hits.page_dots.push((
                 i,
@@ -586,7 +604,8 @@ fn draw_page_indicator(
         let mut x = pill_cx - rest_total * 0.5;
         for (i, w) in rest_widths.iter().enumerate() {
             let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            let col = colors::TEXT_PRIMARY.fade(base * (0.38 + 0.62 * stretch));
+            let base_col = mix_rgba(theme.text_primary.fade(0.38), theme.accent, stretch);
+            let col = base_col.fade(base);
             comp.fill_squircle((x, cy - dot_d * 0.5, x + w, cy + dot_d * 0.5), dot_d * 0.5, col);
             if dock_t <= 0.35 {
                 hits.page_dots.push((
@@ -619,18 +638,18 @@ fn draw_page_indicator(
         comp.fill_squircle(
             (dl, dt, dr, db),
             rad,
-            crate::render::tokens::Rgba::hex(0x12151E, 0.76 * dock_t),
+            theme.overlay_bg.with_alpha(0.84 * dock_t),
         );
         comp.fill_squircle(
             (dl, dt, dr, db),
             rad,
-            colors::GLASS_SPECULAR.with_alpha(0.065 * dock_t),
+            theme.fill.with_alpha(0.08 * dock_t),
         );
         comp.stroke_squircle(
             (dl, dt, dr, db),
             rad,
             1.0,
-            colors::GLASS_SPECULAR.with_alpha(0.22 * dock_t),
+            theme.neutral_rim.with_alpha(0.30 * dock_t),
         );
 
         let slots_left = pill_cx - (n as f32 * slot_w) * 0.5;
@@ -650,7 +669,11 @@ fn draw_page_indicator(
                 )
                 .clamp(dl + il::DOCK_PAD, dr - il::DOCK_PAD)
         };
-        let active_accent = page_accent(vm.visible_pages[active_idx].as_str());
+        let active_accent = if theme.id == NotchThemeId::Custom {
+            theme.accent
+        } else {
+            page_accent(vm.visible_pages[active_idx].as_str())
+        };
         let lens_w = (slot_w - 2.0).max(22.0);
         let lens_h = (cur_h - 6.0).max(4.0);
         let lens_r = (
@@ -1067,10 +1090,14 @@ unsafe fn draw_music_page(
     } else {
         0.0
     };
-    comp.fill_squircle((bar_l, bar_t, bar_r, bar_t + bar_h), bar_h * 0.5, colors::TRACK_BG.fade(alpha));
+    let theme = crate::render::tokens::NotchTheme::resolve(
+        &vm.settings.appearance.theme_id,
+        &vm.settings.appearance.accent_color,
+    );
+    comp.fill_squircle((bar_l, bar_t, bar_r, bar_t + bar_h), bar_h * 0.5, theme.track_bg.fade(alpha));
     if frac > 0.002 {
         let fw = ((bar_r - bar_l) * frac).max(bar_h);
-        comp.fill_squircle((bar_l, bar_t, bar_l + fw, bar_t + bar_h), bar_h * 0.5, colors::TEXT_PRIMARY.fade(alpha));
+        comp.fill_squircle((bar_l, bar_t, bar_l + fw, bar_t + bar_h), bar_h * 0.5, theme.track_fill.fade(alpha));
     }
     hits.seek_bar = HitRect::new(
         bar_l,
@@ -1096,17 +1123,27 @@ unsafe fn draw_music_page(
     let reduced = comp.reduced_motion.get();
     comp.with_layer(LayerFx::new(1.0, lyr_s, (0.0, 0.0), 0.0, (lyr_cx, ctrl_cy)), |c| {
         if split {
+            let pill_bg = if theme.id == crate::render::tokens::NotchThemeId::Custom {
+                theme.accent
+            } else {
+                theme.text_primary
+            };
+            let pill_fg = if theme.id == crate::render::tokens::NotchThemeId::Custom {
+                theme.on_accent
+            } else {
+                theme.solid_bg
+            };
             c.fill_squircle(
                 (lyr_cx - 13.0, ctrl_cy - 11.0, lyr_cx + 13.0, ctrl_cy + 11.0),
                 7.0,
-                colors::TEXT_PRIMARY.fade(alpha),
+                pill_bg.fade(alpha),
             );
             icons::draw_animated(
                 c,
                 Icon::Lyrics,
                 (lyr_cx, ctrl_cy),
                 15.0,
-                colors::ISLAND_BG,
+                pill_fg,
                 alpha,
                 if lyr_h > 0.02 { crate::render::icon_anim::SymbolEffect::Bounce } else { crate::render::icon_anim::SymbolEffect::None },
                 lyr_h * 0.14,
@@ -1238,13 +1275,13 @@ unsafe fn draw_music_page(
     if vm.audio_picker_open && vm.settings.music.audio_switcher {
         let ov = HitRect::new(left + 6.0, content_top + 2.0, right - 6.0, content_bottom - 4.0);
         hits.audio_picker_bounds = ov;
-        comp.fill_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, colors::ISLAND_BG.fade(0.96 * alpha));
-        comp.stroke_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, 1.0, colors::TEXT_PRIMARY.fade(0.14 * alpha));
-        // Subtle 1 px top specular hairline on inner dark card (no glass-on-glass).
+        comp.fill_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, theme.overlay_bg.fade(alpha));
+        comp.stroke_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, 1.0, theme.neutral_rim.fade(alpha));
+        // Subtle 1 px top specular hairline on inner card (no glass-on-glass).
         comp.fill_squircle(
             (ov.left + 12.0, ov.top + 0.5, ov.right - 12.0, ov.top + 1.5),
             0.5,
-            colors::GLASS_SPECULAR.with_alpha(0.12 * alpha),
+            theme.specular.with_alpha(0.14 * alpha),
         );
 
         let hdr_y = ov.top + 6.0;
@@ -1384,6 +1421,32 @@ unsafe fn draw_shelf_page(
     if show_toolbar {
         hits.clear_btn = HitRect::new(right - el::SMALL_BTN, tab_y, right, tab_y + el::SMALL_BTN);
         icon_button(comp, &ui, "shelf.clear", hits.clear_btn, Icon::Delete, el::LIST_ICON, alpha);
+        let has_file = !on_clip && vm.shelf_items.iter().any(|it| it.kind == "file" && !it.path.is_empty());
+        let mut count_right = right - el::SMALL_BTN - 8.0;
+        if has_file {
+            let qr_w = 66.0;
+            let qr_r = HitRect::new(count_right - qr_w, tab_y + 1.0, count_right, tab_y + el::SEG_H - 1.0);
+            hits.shelf_qr_btn = qr_r;
+            let qh = ui.hover_t("shelf.qr_chip", qr_r);
+            let qbg = mix(colors::BLUE.with_alpha(0.26), colors::BLUE.with_alpha(0.46), qh).fade(alpha);
+            comp.fill_squircle((qr_r.left, qr_r.top, qr_r.right, qr_r.bottom), 9.0, qbg);
+            comp.stroke_squircle(
+                (qr_r.left, qr_r.top, qr_r.right, qr_r.bottom),
+                9.0,
+                1.0,
+                colors::BLUE.with_alpha((0.45 + 0.30 * qh) * alpha),
+            );
+            put_text(
+                comp,
+                "QR Share",
+                TextStyle::Caption,
+                qr_r,
+                colors::TEXT_PRIMARY,
+                Align::Center,
+                alpha,
+            );
+            count_right = qr_r.left - 8.0;
+        }
         let count = if on_clip { vm.clip_items.len() } else { vm.shelf_items.len() };
         if count > 0 {
             let label = if count == 1 { "1 item".to_string() } else { format!("{count} items") };
@@ -1391,7 +1454,7 @@ unsafe fn draw_shelf_page(
                 comp,
                 &label,
                 TextStyle::Caption,
-                HitRect::new(right - el::SMALL_BTN - 90.0, tab_y, right - el::SMALL_BTN - 8.0, tab_y + el::SEG_H),
+                HitRect::new(count_right - 72.0, tab_y, count_right, tab_y + el::SEG_H),
                 colors::TEXT_TERTIARY,
                 Align::Trailing,
                 alpha,

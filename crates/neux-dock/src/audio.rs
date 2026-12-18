@@ -231,16 +231,38 @@ pub fn set_default_audio_output(device_id: &str) -> Result<(), String> {
     platform::set_default_audio_output(device_id)
 }
 
+/// Enumerate all active audio capture (microphone) input devices.
+pub fn list_audio_input_devices() -> Result<Vec<AudioOutputDevice>, String> {
+    platform::list_audio_input_devices()
+}
+
+/// Set the default Windows audio input (microphone) device across Console, Multimedia, and Communications roles.
+pub fn set_default_audio_input(device_id: &str) -> Result<(), String> {
+    platform::set_default_audio_output(device_id)
+}
+
+/// Query the default audio capture (microphone) endpoint's `(muted, peak_level)` state.
+/// `peak_level` is normalized in `0.0..=1.0` (0.0 when muted or when peak meter is unavailable).
+pub fn get_mic_state() -> Result<(bool, f32), String> {
+    platform::get_mic_state()
+}
+
+/// Toggle the default audio capture (microphone) endpoint's mute state.
+/// Returns the new `muted` state.
+pub fn toggle_mic_mute() -> Result<bool, String> {
+    platform::toggle_mic_mute()
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
     use std::ffi::c_void;
     use windows::core::Interface;
-    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
     use windows::Win32::Media::Audio::{
-        eConsole, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
-        IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
-        DEVICE_STATE_ACTIVE,
+        eCapture, eConsole, eRender, AudioSessionStateActive, EDataFlow, IAudioSessionControl2,
+        IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume,
+        MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -314,6 +336,16 @@ mod platform {
             .map_err(|e| format!("GetDefaultAudioEndpoint error: {e}"))
     }
 
+    unsafe fn default_capture_device() -> Result<IMMDevice, String> {
+        ensure_com();
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("MMDeviceEnumerator error: {e}"))?;
+        enumerator
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .map_err(|e| format!("GetDefaultAudioEndpoint(eCapture) error: {e}"))
+    }
+
     unsafe fn pwstr_to_string_and_free(pwstr: windows::core::PWSTR) -> String {
         if pwstr.0.is_null() {
             return String::new();
@@ -374,6 +406,47 @@ mod platform {
                 volume: vol.clamp(0.0, 1.0),
                 muted: next_mute,
             })
+        }
+    }
+
+    pub fn get_mic_state() -> Result<(bool, f32), String> {
+        unsafe {
+            let device = default_capture_device()?;
+            let endpoint: IAudioEndpointVolume = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| format!("Activate capture IAudioEndpointVolume error: {e}"))?;
+            let muted = endpoint
+                .GetMute()
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+            if muted {
+                return Ok((true, 0.0));
+            }
+            let level = device
+                .Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                .ok()
+                .and_then(|meter| meter.GetPeakValue().ok())
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            Ok((false, level))
+        }
+    }
+
+    pub fn toggle_mic_mute() -> Result<bool, String> {
+        unsafe {
+            let device = default_capture_device()?;
+            let endpoint: IAudioEndpointVolume = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| format!("Activate capture IAudioEndpointVolume error: {e}"))?;
+            let current_mute = endpoint
+                .GetMute()
+                .map_err(|e| format!("GetMute(mic) error: {e}"))?
+                .as_bool();
+            let next_mute = !current_mute;
+            endpoint
+                .SetMute(next_mute, std::ptr::null())
+                .map_err(|e| format!("SetMute(mic) error: {e}"))?;
+            Ok(next_mute)
         }
     }
 
@@ -638,7 +711,10 @@ mod platform {
         )
     }
 
-    pub fn list_audio_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
+    fn list_audio_devices_by_flow(
+        flow: EDataFlow,
+        fallback_prefix: &str,
+    ) -> Result<Vec<AudioOutputDevice>, String> {
         unsafe {
             ensure_com();
             let enumerator: IMMDeviceEnumerator =
@@ -646,14 +722,14 @@ mod platform {
                     .map_err(|e| format!("MMDeviceEnumerator error: {e}"))?;
 
             let default_id = enumerator
-                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .GetDefaultAudioEndpoint(flow, eConsole)
                 .ok()
                 .and_then(|d| d.GetId().ok())
                 .map(|p| pwstr_to_string_and_free(p))
                 .unwrap_or_default();
 
             let collection = enumerator
-                .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
+                .EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)
                 .map_err(|e| format!("EnumAudioEndpoints error: {e}"))?;
             let count = collection
                 .GetCount()
@@ -671,9 +747,9 @@ mod platform {
                 let is_default = !default_id.is_empty() && id == default_id;
                 let (friendly, desc, iface) = read_device_properties(&dev);
                 let fallback = if is_default {
-                    format!("Default Output #{}", i + 1)
+                    format!("Default {fallback_prefix} #{}", i + 1)
                 } else {
-                    format!("Audio Output #{}", i + 1)
+                    format!("{fallback_prefix} #{}", i + 1)
                 };
                 let raw_name = friendly
                     .as_deref()
@@ -696,6 +772,14 @@ mod platform {
             });
             Ok(devices)
         }
+    }
+
+    pub fn list_audio_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
+        list_audio_devices_by_flow(eRender, "Audio Output")
+    }
+
+    pub fn list_audio_input_devices() -> Result<Vec<AudioOutputDevice>, String> {
+        list_audio_devices_by_flow(eCapture, "Microphone")
     }
 
     struct ComPtrGuard(*mut c_void);
@@ -822,8 +906,20 @@ mod platform {
         Ok(Vec::new())
     }
 
+    pub fn list_audio_input_devices() -> Result<Vec<AudioOutputDevice>, String> {
+        Ok(Vec::new())
+    }
+
     pub fn set_default_audio_output(_device_id: &str) -> Result<(), String> {
         Err("Audio output switching is only supported on Windows".to_string())
+    }
+
+    pub fn get_mic_state() -> Result<(bool, f32), String> {
+        Ok((false, 0.0))
+    }
+
+    pub fn toggle_mic_mute() -> Result<bool, String> {
+        Ok(true)
     }
 }
 

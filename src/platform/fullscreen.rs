@@ -12,11 +12,21 @@ pub struct FullscreenChangedPayload {
     pub reason: String,
 }
 
-const SHELL_CLASSES: [&str; 4] = [
+const SHELL_CLASSES: [&str; 13] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
+    // Windows 10/11 Alt+Tab, Task View, Snap Assist, Start, Search, Quick Settings & Tray overlays
+    "XamlExplorerHostIslandWindow",
+    "MultitaskingViewFrame",
+    "TaskSwitcherWnd",
+    "TaskSwitcherOverlayWnd",
+    "ForegroundStaging",
+    "Windows.UI.Core.CoreWindow",
+    "Shell_InputSwitchTopLevelWindow",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
 ];
 
 /// Cached sample from the previous fullscreen poll to skip redundant Win32/string work when unchanged.

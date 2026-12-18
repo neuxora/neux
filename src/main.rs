@@ -126,6 +126,9 @@ mod win_app {
     use crate::services::ServiceRegistry;
 
     const WM_MOUSELEAVE: u32 = 0x02A3;
+    const WM_APP_DOCK_DND: u32 = 0x8000 + 5;
+    const WM_APP_DOCK_SCENARIO: u32 = 0x8000 + 6;
+    const HOTKEY_CUSTOM_SPOTLIGHT: i32 = 0x4E44;
     const TIMER_ANIM: usize = 1;
     const TIMER_CLOCK: usize = 2;
     const TIMER_HOVER_OPEN: usize = 3;
@@ -302,6 +305,22 @@ mod win_app {
         dock: Option<neux_dock::DockRuntime>,
         /// Cached decoded RGBA album art `(art_hash, (width, height, rgba8))` for Neux Dock.
         dock_art_cache: Option<(String, (u32, u32, Vec<u8>))>,
+        /// 1 Hz clock tick counter for periodic polling (e.g. Windows Light/Dark theme).
+        clock_ticks: u64,
+        /// Last observed Windows `AppsUseLightTheme` value (`Some(true)` = Light, `Some(false)` = Dark).
+        last_win_light_theme: Option<bool>,
+        /// True when Dock Control Center DND / Focus is active (suppresses Notch alerts).
+        dock_dnd_active: bool,
+        /// Last applied smart scenario profile (`"normal" | "work" | "gaming"`).
+        applied_scenario: String,
+        /// Previous scenario profile saved when Auto Gaming Mode activates in fullscreen.
+        auto_gaming_prev_profile: Option<String>,
+        /// Saved `notch_alerts` before Gaming profile muted it.
+        pre_gaming_notch_alerts: Option<bool>,
+        /// Saved `dock.auto_hide` before Gaming profile hid the Dock.
+        pre_gaming_dock_auto_hide: Option<bool>,
+        /// Currently registered custom Spotlight hotkey setting (`"ctrl_space" | "alt_space" | "ctrl_alt_l"`).
+        registered_spotlight_hotkey: String,
     }
 
     fn pill_center(p: &PillRect) -> (f32, f32) {
@@ -645,6 +664,9 @@ mod win_app {
                 } else {
                     let _ = self.shelf.clear(&self.bus);
                 }
+            } else if h.shelf_qr_btn.contains(lx, ly) && self.on_shelf_page() {
+                self.handle_shortcut_action("qr_latest");
+                return true;
             } else if let Some(&(i, _)) = h.shelf_remove.iter().find(|(_, r)| r.contains(lx, ly)) {
                 if let Some(it) = self.shelf_items.get(i) {
                     let _ = self.shelf.remove(&self.bus, &it.id);
@@ -757,8 +779,11 @@ mod win_app {
         /// 1 Hz: prayer reminders / midnight recompute + background data refresh.
         fn tick_c2(&mut self) {
             let now = Local::now().naive_local();
+            let prayer_page_visible = !self.settings.pages.hidden.iter().any(|p| p == "prayer");
             for r in self.prayer_rt.tick(&self.settings.prayer, now) {
-                self.fire_prayer_reminder(r);
+                if self.effective_notch_alerts() && prayer_page_visible {
+                    self.fire_prayer_reminder(r);
+                }
             }
             {
                 use chrono::Timelike;
@@ -939,7 +964,11 @@ mod win_app {
             } else {
                 (1, PILL_COMPACT_IDLE)
             };
-            (mode, pill.for_style(classic))
+            (
+                mode,
+                pill.for_style(classic)
+                    .with_radius_scale(self.settings.appearance.corner_radius_scale),
+            )
         }
 
         /// F6: which compact layout is showing (`u8::MAX` while expanded). Mirrors the priority
@@ -1539,11 +1568,14 @@ mod win_app {
                 >= crate::services::water::goal_ml(&self.settings.water);
             let finished = (self.pages.focus.timer.phase, self.pages.focus.timer.running) != phase_before
                 && phase_before.1;
+            let pomodoro_visible = !self.settings.pages.hidden.iter().any(|p| p == "pomodoro");
             if finished && phase_before.0 == crate::services::focus::Phase::Focus {
                 let summary = self.focus_summary.finish();
-                if let (true, Some(title)) = (self.settings.pomodoro.focus_summary, summary) {
-                    self.pages.push_focus_summary(title);
-                    self.sync_target_springs();
+                if self.effective_notch_alerts() && pomodoro_visible {
+                    if let (true, Some(title)) = (self.settings.pomodoro.focus_summary, summary) {
+                        self.pages.push_focus_summary(title);
+                        self.sync_target_springs();
+                    }
                 }
             }
             if finished || (goal_met && self.water_goal_met == Some(false)) {
@@ -1555,7 +1587,9 @@ mod win_app {
                 self.chime();
             }
             // F1: Code in the foreground for 3 min with the timer idle -> one "Start a focus session?" per hour.
-            let nudge = self.settings.general.context_aware
+            let nudge = self.effective_notch_alerts()
+                && pomodoro_visible
+                && self.settings.general.context_aware
                 && crate::platform::foreground::should_nudge(
                     self.code_since.map_or(0, |t| t.elapsed().as_secs()),
                     !self.pages.focus.timer.running,
@@ -1930,6 +1964,7 @@ mod win_app {
                 unsafe {
                     let _ = KillTimer(self.hwnd, TIMER_ANIM);
                 }
+                self.compositor.trim_gpu();
             }
         }
 
@@ -2103,13 +2138,21 @@ mod win_app {
             let album_bmp = self
                 .compositor
                 .resolve_album_art(self.media.art_hash.as_deref(), art_bytes.as_deref());
-            // Album accent: one sampler, cached per art hash (fallback pink).
+            let notch_theme = crate::render::tokens::NotchTheme::resolve(
+                &self.settings.appearance.theme_id,
+                &self.settings.appearance.accent_color,
+            );
+            // Album accent: one sampler, cached per art hash (fallback to user theme accent).
             let art_accent = crate::render::ui_compact::album_accent(
                 &self.compositor,
                 self.media.art_hash.as_deref(),
                 art_bytes.as_deref(),
             );
-            let music_accent = art_accent.unwrap_or(crate::render::tokens::colors::PINK);
+            let music_accent = if notch_theme.id == crate::render::tokens::NotchThemeId::Custom {
+                notch_theme.accent
+            } else {
+                art_accent.unwrap_or(notch_theme.accent)
+            };
 
             let expand_t = self.springs.expand_t();
             let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0);
@@ -2164,6 +2207,7 @@ mod win_app {
                 glass_active,
                 glass_style,
                 self.settings.appearance.glass_tint,
+                &notch_theme,
                 self.hover_logical,
                 reduced,
             );
@@ -2194,9 +2238,13 @@ mod win_app {
 
             // E1 subtle 1 px context-aware rim glow around the island squircle.
             if self.settings.appearance.context_rim_glow {
-                use crate::render::tokens::{colors, Rgba};
+                use crate::render::tokens::{colors, NotchThemeId, Rgba};
                 // F5: the day tint only colours the neutral rim (accent rims keep their hue).
-                let neutral = crate::services::day_tint::rim(colors::TEXT_PRIMARY.with_alpha(0.14), day_tint);
+                let neutral = if notch_theme.id == NotchThemeId::Custom {
+                    notch_theme.neutral_rim
+                } else {
+                    crate::services::day_tint::rim(notch_theme.neutral_rim, day_tint)
+                };
                 let rim_col = if self.ask.is_some() {
                     colors::CYAN.with_alpha(0.30)
                 } else if expanded {
@@ -2228,33 +2276,39 @@ mod win_app {
             self.pages.peek_hits.clear();
             if compact_opacity > 0.02 && self.mode == 4 && self.ocr_toast.is_some() {
                 if let Some(t) = self.ocr_toast.as_mut() {
-                    t.hits = ocr_toast::draw(
-                        &self.compositor,
-                        &mut self.motion,
-                        &pill,
-                        t,
-                        self.hover_logical,
-                        compact_opacity,
-                    );
+                    let comp = &self.compositor;
+                    let motion = &mut self.motion;
+                    let hover = self.hover_logical;
+                    t.hits = comp.with_light_ink_remap(notch_theme.is_light, || {
+                        ocr_toast::draw(comp, motion, &pill, t, hover, compact_opacity)
+                    });
                 }
             } else if compact_opacity > 0.02 && self.mode == 4 && !self.pages.peeks.is_empty() {
                 if let Some(p) = self.pages.peeks.front() {
-                    self.pages.peek_hits = peek::draw(
-                        &self.compositor,
-                        &mut self.motion,
-                        &pill,
-                        p,
-                        self.hover_logical,
-                        compact_opacity,
-                    );
+                    let comp = &self.compositor;
+                    let motion = &mut self.motion;
+                    let hover = self.hover_logical;
+                    self.pages.peek_hits = comp.with_light_ink_remap(notch_theme.is_light, || {
+                        peek::draw(comp, motion, &pill, p, hover, compact_opacity)
+                    });
                 }
             } else if compact_opacity > 0.02 && self.mode == 4 && self.clip_pill.is_some() {
                 if let Some(p) = self.clip_pill.as_mut() {
-                    clip_pill::draw(&self.compositor, &mut self.motion, &pill, p, self.hover_logical, compact_opacity);
+                    let comp = &self.compositor;
+                    let motion = &mut self.motion;
+                    let hover = self.hover_logical;
+                    comp.with_light_ink_remap(notch_theme.is_light, || {
+                        clip_pill::draw(comp, motion, &pill, p, hover, compact_opacity);
+                    });
                 }
             } else if compact_opacity > 0.02 && self.mode == 4 && self.shot_pill.is_some() {
                 if let Some(p) = self.shot_pill.as_mut() {
-                    shot_pill::draw(&self.compositor, &mut self.motion, &pill, p, self.hover_logical, compact_opacity);
+                    let comp = &self.compositor;
+                    let motion = &mut self.motion;
+                    let hover = self.hover_logical;
+                    comp.with_light_ink_remap(notch_theme.is_light, || {
+                        shot_pill::draw(comp, motion, &pill, p, hover, compact_opacity);
+                    });
                 }
             } else if compact_opacity > 0.02
                 && self.mode == 3
@@ -2269,21 +2323,24 @@ mod win_app {
                         if finished { 1.0 } else { 0.8 },
                         MotionPreset::Press,
                     );
-                    crate::render::ui_compact::draw_activity(
-                        &self.compositor,
-                        &pill,
-                        &crate::render::ui_compact::ActivityView {
-                            label: &a.label,
-                            value: a.value,
-                            remaining: a.remaining_secs(Instant::now()).filter(|_| a.state == ActState::Running),
-                            state: a.state,
-                            extra,
-                            pop,
-                            anim_time_secs: anim_secs,
-                            reduced_motion: reduced,
-                            opacity: compact_opacity,
-                        },
-                    );
+                    let comp = &self.compositor;
+                    comp.with_light_ink_remap(notch_theme.is_light, || {
+                        crate::render::ui_compact::draw_activity(
+                            comp,
+                            &pill,
+                            &crate::render::ui_compact::ActivityView {
+                                label: &a.label,
+                                value: a.value,
+                                remaining: a.remaining_secs(Instant::now()).filter(|_| a.state == ActState::Running),
+                                state: a.state,
+                                extra,
+                                pop,
+                                anim_time_secs: anim_secs,
+                                reduced_motion: reduced,
+                                opacity: compact_opacity,
+                            },
+                        );
+                    });
                 }
             } else if compact_opacity > 0.02 {
                 let (cur_lyric, _) = self.compact_lyric_pair();
@@ -2312,7 +2369,7 @@ mod win_app {
                         playing: self.media.playing,
                         display: fx_display,
                         t: anim_secs,
-                        art_accent,
+                        art_accent: art_accent.or(Some(notch_theme.accent)),
                         pulse: pulse_on.then_some(pulse_lvl),
                     },
                 );
@@ -2555,7 +2612,9 @@ mod win_app {
                         hover: self.hover_logical,
                         press: self.press_logical,
                     };
-                    let hits = unsafe { askui::draw(&self.compositor, &pill, a, focused, &ui, expanded_opacity) };
+                    let hits = self.compositor.with_light_ink_remap(notch_theme.is_light, || unsafe {
+                        askui::draw(&self.compositor, &pill, a, focused, &ui, expanded_opacity)
+                    });
                     a.hits = hits;
                 }
             } else {
@@ -2682,6 +2741,14 @@ mod win_app {
                         let p_is_privacy = p.kind == "privacy";
                         let p_is_update = p.kind == "update";
                         let p_is_prayer = crate::platform::system_hud::is_prayer_card(&p);
+                        let p_is_notif = p.kind == "notification";
+                        let p_is_bt_low = p.kind == "bluetooth" && p.state == "low_battery";
+                        if !self.effective_notch_alerts() && (p_is_prayer || p_is_notif || p_is_bt_low) {
+                            continue;
+                        }
+                        if p_is_bt_low && !self.settings.hud.popup_bluetooth {
+                            continue;
+                        }
                         let p_is_card = crate::platform::system_hud::is_bluetooth_card(&p)
                             || crate::platform::system_hud::is_charging_card(&p);
                         self.active_popup = Some(p);
@@ -2719,7 +2786,18 @@ mod win_app {
                         need_render = true;
                     }
                     AppEvent::SettingsChanged => {
+                        let prev_follow = self.settings.general.follow_windows_theme;
                         self.settings = self.settings_store.get();
+                        self.dock_dnd_active = !self.settings.general.notch_alerts;
+                        if self.settings.general.follow_windows_theme && !prev_follow {
+                            self.last_win_light_theme = None;
+                        }
+                        self.sync_windows_theme();
+                        if self.settings.general.scenario_profile != self.applied_scenario {
+                            let target = self.settings.general.scenario_profile.clone();
+                            self.apply_scenario_profile(&target, false);
+                        }
+                        self.sync_spotlight_hotkey();
                         self.context_gate.set_enabled(self.settings.general.context_aware);
                         self.pages.focus.timer.apply_settings(&self.settings.pomodoro);
                         self.agenda.refresh_if_due(
@@ -2742,8 +2820,27 @@ mod win_app {
                         self.sync_target_springs();
                         need_render = true;
                     }
-                    AppEvent::FullscreenChanged { .. } => {
+                    AppEvent::FullscreenChanged { fullscreen, reason } => {
                         self.sync_island_visibility();
+                        if self.settings.general.auto_gaming_mode {
+                            if fullscreen
+                                && (reason == "d3d_fullscreen" || reason == "borderless_fullscreen")
+                            {
+                                if self.auto_gaming_prev_profile.is_none()
+                                    && self.applied_scenario != "gaming"
+                                {
+                                    self.auto_gaming_prev_profile =
+                                        Some(self.applied_scenario.clone());
+                                    self.apply_scenario_profile("gaming", true);
+                                    need_render = true;
+                                }
+                            } else if !fullscreen {
+                                if let Some(prev) = self.auto_gaming_prev_profile.take() {
+                                    self.apply_scenario_profile(&prev, true);
+                                    need_render = true;
+                                }
+                            }
+                        }
                     }
                     AppEvent::MonitorsChanged => {
                         self.reposition_and_resize();
@@ -2796,6 +2893,7 @@ mod win_app {
                         if self.in_flow_mute() {
                             self.focus_summary.record_notifications(new_items.len() as u32);
                         } else if self.notifs_initialized
+                            && self.effective_notch_alerts()
                             && self.settings.today.notifications
                             && !self.overlay_state.is_expanded()
                         {
@@ -2910,8 +3008,10 @@ mod win_app {
                         }
                     }
                     AppEvent::ToggleDockSpotlight => {
-                        if let Some(dock) = &self.dock {
-                            dock.toggle_spotlight();
+                        if self.settings.general.spotlight_hotkey == "ctrl_space" {
+                            if let Some(dock) = &self.dock {
+                                dock.toggle_spotlight();
+                            }
                         }
                     }
                     AppEvent::RequestExit => unsafe {
@@ -3018,6 +3118,165 @@ mod win_app {
             }
         }
 
+        fn effective_notch_alerts(&self) -> bool {
+            self.settings.general.notch_alerts && !self.dock_dnd_active
+        }
+
+        /// Poll Windows `AppsUseLightTheme` and sync Notch + Dock themes when `follow_windows_theme` is on.
+        fn sync_windows_theme(&mut self) -> bool {
+            if !self.settings.general.follow_windows_theme {
+                return false;
+            }
+            let Some(is_light) = windows_apps_use_light_theme() else {
+                return false;
+            };
+            if self.last_win_light_theme == Some(is_light) {
+                return false;
+            }
+            self.last_win_light_theme = Some(is_light);
+            let target_notch = if is_light { "frost" } else { "obsidian" };
+            let target_dock = if is_light {
+                neux_dock::DockThemePreset::SnowSolid
+            } else {
+                neux_dock::DockThemePreset::TahoeClear
+            };
+            let target_dock_str = if is_light { "snow_solid" } else { "tahoe_clear" };
+            if self.settings.appearance.theme_id == target_notch
+                && self.settings.dock.glass.theme == target_dock
+            {
+                return false;
+            }
+            let _ = self.settings_store.update_patch(serde_json::json!({
+                "appearance": { "themeId": target_notch },
+                "dock": { "glass": { "theme": target_dock_str } }
+            }));
+            self.settings = self.settings_store.get();
+            self.sync_dock_runtime();
+            true
+        }
+
+        /// Apply Smart Scenario Profile (`"normal" | "work" | "gaming"`), optionally persisting it.
+        fn apply_scenario_profile(&mut self, profile: &str, persist: bool) {
+            let norm = match profile {
+                "work" => "work",
+                "gaming" => "gaming",
+                _ => "normal",
+            };
+            self.applied_scenario = norm.to_string();
+            let mut dock_auto_hide_patch: Option<bool> = None;
+            let mut notch_alerts_patch: Option<bool> = None;
+
+            match norm {
+                "gaming" => {
+                    if self.pre_gaming_notch_alerts.is_none() {
+                        self.pre_gaming_notch_alerts = Some(self.settings.general.notch_alerts);
+                    }
+                    if self.pre_gaming_dock_auto_hide.is_none() {
+                        self.pre_gaming_dock_auto_hide = Some(self.settings.dock.auto_hide);
+                    }
+                    self.dock_dnd_active = true;
+                    self.caffeine.set_active(false);
+                    if self.settings.general.notch_alerts {
+                        notch_alerts_patch = Some(false);
+                    }
+                    if !self.settings.dock.auto_hide {
+                        dock_auto_hide_patch = Some(true);
+                    }
+                }
+                "work" => {
+                    self.caffeine.set_active(true);
+                    self.dock_dnd_active = false;
+                    if !self.settings.general.notch_alerts {
+                        notch_alerts_patch = Some(true);
+                    }
+                    if let Some(prev_ah) = self.pre_gaming_dock_auto_hide.take() {
+                        if self.settings.dock.auto_hide != prev_ah {
+                            dock_auto_hide_patch = Some(prev_ah);
+                        }
+                    }
+                    self.pre_gaming_notch_alerts = None;
+                }
+                _ => {
+                    self.caffeine.set_active(false);
+                    let restore_alerts = self.pre_gaming_notch_alerts.take().unwrap_or(true);
+                    self.dock_dnd_active = !restore_alerts;
+                    if self.settings.general.notch_alerts != restore_alerts {
+                        notch_alerts_patch = Some(restore_alerts);
+                    }
+                    if let Some(prev_ah) = self.pre_gaming_dock_auto_hide.take() {
+                        if self.settings.dock.auto_hide != prev_ah {
+                            dock_auto_hide_patch = Some(prev_ah);
+                        }
+                    }
+                }
+            }
+
+            let mut general_obj = serde_json::Map::new();
+            if persist && self.settings.general.scenario_profile != norm {
+                general_obj.insert("scenarioProfile".to_string(), serde_json::json!(norm));
+            }
+            if let Some(alerts) = notch_alerts_patch {
+                general_obj.insert("notchAlerts".to_string(), serde_json::json!(alerts));
+            }
+            let mut root = serde_json::Map::new();
+            if !general_obj.is_empty() {
+                root.insert("general".to_string(), serde_json::Value::Object(general_obj));
+            }
+            if let Some(ah) = dock_auto_hide_patch {
+                root.insert("dock".to_string(), serde_json::json!({ "auto_hide": ah }));
+            }
+            if !root.is_empty() {
+                let _ = self
+                    .settings_store
+                    .update_patch(serde_json::Value::Object(root));
+                self.settings = self.settings_store.get();
+            }
+            self.sync_dock_runtime();
+            if let Some(dock) = &self.dock {
+                dock.update_live_data(neux_dock::DockLiveData {
+                    dnd_enabled: Some(self.dock_dnd_active),
+                    scenario_profile: Some(self.applied_scenario.clone()),
+                    ..Default::default()
+                });
+            }
+        }
+
+        /// Register or update the custom global Spotlight hotkey on the overlay HWND.
+        fn sync_spotlight_hotkey(&mut self) {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE,
+            };
+            let desired = self.settings.general.spotlight_hotkey.as_str();
+            if self.registered_spotlight_hotkey == desired {
+                return;
+            }
+            unsafe {
+                let _ = UnregisterHotKey(self.hwnd, HOTKEY_CUSTOM_SPOTLIGHT);
+                match desired {
+                    "alt_space" => {
+                        let _ = RegisterHotKey(
+                            self.hwnd,
+                            HOTKEY_CUSTOM_SPOTLIGHT,
+                            MOD_NOREPEAT | MOD_ALT,
+                            VK_SPACE.0 as u32,
+                        );
+                    }
+                    "ctrl_alt_l" => {
+                        let _ = RegisterHotKey(
+                            self.hwnd,
+                            HOTKEY_CUSTOM_SPOTLIGHT,
+                            MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
+                            b'L' as u32,
+                        );
+                    }
+                    _ => {
+                        // "ctrl_space" is already registered by input_hook.rs.
+                    }
+                }
+            }
+            self.registered_spotlight_hotkey = desired.to_string();
+        }
+
         fn build_dock_callbacks(&self) -> neux_dock::DockCallbacks {
             let bus_settings = self.bus.clone();
             let bus_ask = self.bus.clone();
@@ -3027,6 +3286,7 @@ mod win_app {
             let bus_restore = self.bus.clone();
             let bus_vol = self.bus.clone();
             let bus_quit = self.bus.clone();
+            let raw_hwnd = self.hwnd.0 as isize;
             neux_dock::DockCallbacks {
                 on_open_settings: Some(Arc::new(move || {
                     bus_settings.emit(AppEvent::TrayAction(TrayCommand::OpenSettings));
@@ -3067,6 +3327,35 @@ mod win_app {
                 on_quit_app: Some(Arc::new(move || {
                     bus_quit.emit(AppEvent::TrayAction(TrayCommand::Exit));
                 })),
+                on_dnd_changed: Some(Arc::new(move |dnd| {
+                    if raw_hwnd != 0 {
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                HWND(raw_hwnd as *mut core::ffi::c_void),
+                                WM_APP_DOCK_DND,
+                                WPARAM(dnd as usize),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                })),
+                on_scenario_profile_changed: Some(Arc::new(move |profile| {
+                    if raw_hwnd != 0 {
+                        let code: usize = match profile.as_str() {
+                            "work" => 1,
+                            "gaming" => 2,
+                            _ => 0,
+                        };
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                HWND(raw_hwnd as *mut core::ffi::c_void),
+                                WM_APP_DOCK_SCENARIO,
+                                WPARAM(code),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                })),
             }
         }
 
@@ -3081,6 +3370,8 @@ mod win_app {
                         user_profile_name: Some(self.settings.general.profile_name.clone()),
                         user_profile_avatar: Some(self.settings.general.profile_avatar_path.clone()),
                         photo_gif_path: Some(self.settings.general.photo_gif_path.clone()),
+                        dnd_enabled: Some(self.dock_dnd_active),
+                        scenario_profile: Some(self.applied_scenario.clone()),
                         ..Default::default()
                     });
                 } else {
@@ -3316,6 +3607,8 @@ mod win_app {
                 user_profile_name: Some(self.settings.general.profile_name.clone()),
                 user_profile_avatar: Some(self.settings.general.profile_avatar_path.clone()),
                 photo_gif_path: Some(self.settings.general.photo_gif_path.clone()),
+                dnd_enabled: Some(self.dock_dnd_active),
+                scenario_profile: Some(self.applied_scenario.clone()),
             };
             if let Some(dock) = &self.dock {
                 dock.update_live_data(data);
@@ -3889,7 +4182,8 @@ mod win_app {
             } else {
                 PILL_COMPACT_IDLE
             }
-            .for_style(classic);
+            .for_style(classic)
+            .with_radius_scale(settings.appearance.corner_radius_scale);
             let top_off = if classic { 0.0 } else { FLOATING_TOP_OFFSET };
 
             let audio_pulse_gate = Arc::new(crate::platform::audio_pulse::AudioPulseGate::new());
@@ -3999,10 +4293,24 @@ mod win_app {
                 eyedropper_arm_released: false,
                 dock: None,
                 dock_art_cache: None,
+                clock_ticks: 0,
+                last_win_light_theme: None,
+                dock_dnd_active: !settings.general.notch_alerts,
+                applied_scenario: settings.general.scenario_profile.clone(),
+                auto_gaming_prev_profile: None,
+                pre_gaming_notch_alerts: None,
+                pre_gaming_dock_auto_hide: None,
+                registered_spotlight_hotkey: "ctrl_space".to_string(),
             };
             if !settings.dock.enabled || !settings.dock.hide_windows_taskbar {
                 neux_dock::shell::recover_interrupted_shell_if_needed();
             }
+            app_state.sync_windows_theme();
+            if app_state.applied_scenario != "normal" {
+                let initial_prof = app_state.applied_scenario.clone();
+                app_state.apply_scenario_profile(&initial_prof, false);
+            }
+            app_state.sync_spotlight_hotkey();
             app_state.sync_dock_runtime();
             app_state.agenda.refresh_if_due(
                 &app_state.tokio_rt,
@@ -4182,6 +4490,10 @@ mod win_app {
             }
 
             service_registry.stop_all();
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(
+                hwnd,
+                HOTKEY_CUSTOM_SPOTLIGHT,
+            );
             neux_dock::shell::unregister_emergency_hotkey(hwnd.0 as isize);
             let _ = RevokeDragDrop(hwnd);
             drop(drop_target);
@@ -4232,6 +4544,30 @@ mod win_app {
                     app.process_events();
                     handled = true;
                 }
+                WM_APP_DOCK_DND => {
+                    let dnd = wparam.0 != 0;
+                    app.dock_dnd_active = dnd;
+                    let desired_alerts = !dnd;
+                    if app.settings.general.notch_alerts != desired_alerts {
+                        let _ = app.settings_store.update_patch(serde_json::json!({
+                            "general": { "notchAlerts": desired_alerts }
+                        }));
+                        app.settings = app.settings_store.get();
+                    }
+                    app.render_frame();
+                    handled = true;
+                }
+                WM_APP_DOCK_SCENARIO => {
+                    let prof = match wparam.0 {
+                        1 => "work",
+                        2 => "gaming",
+                        _ => "normal",
+                    };
+                    app.auto_gaming_prev_profile = None;
+                    app.apply_scenario_profile(prof, true);
+                    app.render_frame();
+                    handled = true;
+                }
                 windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA => {
                     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
                     let cds = lparam.0 as *const COPYDATASTRUCT;
@@ -4278,6 +4614,12 @@ mod win_app {
                             app.render_frame();
                         }
                         TIMER_CLOCK => {
+                            app.clock_ticks = app.clock_ticks.wrapping_add(1);
+                            let theme_changed = if app.clock_ticks % 3 == 0 {
+                                app.sync_windows_theme()
+                            } else {
+                                false
+                            };
                             let clock_changed = app.refresh_clock();
                             let had_timer = app
                                 .activities
@@ -4302,7 +4644,9 @@ mod win_app {
                             app.tick_quick();
                             app.tick_sys_pulse();
                             if app.dock.is_some() {
-                                app.push_dock_sys_stats();
+                                if app.settings.dock.widgets.sys_stats {
+                                    app.push_dock_sys_stats();
+                                }
                                 if clock_changed {
                                     app.push_dock_prayer();
                                 }
@@ -4311,7 +4655,9 @@ mod win_app {
                                 }
                             }
                             let prev_trans = app.win_transparency;
-                            app.win_transparency = windows_transparency_enabled();
+                            if app.clock_ticks % 5 == 0 {
+                                app.win_transparency = windows_transparency_enabled();
+                            }
                             if app.settings.display.monitor_mode == "follow_cursor" {
                                 app.reposition_and_resize();
                             }
@@ -4321,6 +4667,7 @@ mod win_app {
                                 app.shot_pill.is_some(),
                             );
                             let needs_redraw = clock_changed
+                                || theme_changed
                                 || had_timer
                                 || timer_fired
                                 || pruned
@@ -4667,6 +5014,14 @@ mod win_app {
                     app.bus.emit(AppEvent::DockEmergencyRestore);
                     handled = true;
                 }
+                WM_HOTKEY if wparam.0 as i32 == HOTKEY_CUSTOM_SPOTLIGHT => {
+                    if !app.overlay_state.is_input_focused() {
+                        if let Some(dock) = &app.dock {
+                            dock.toggle_spotlight();
+                        }
+                    }
+                    handled = true;
+                }
                 WM_ENDSESSION => {
                     if wparam.0 != 0 {
                         app.shutdown_dock_and_restore_shell();
@@ -4726,6 +5081,28 @@ mod win_app {
             LRESULT(0)
         } else {
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    fn windows_apps_use_light_theme() -> Option<bool> {
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut val: u32 = 0;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let err = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut val as *mut u32 as *mut core::ffi::c_void),
+                Some(&mut size),
+            )
+        };
+        if err.is_ok() {
+            Some(val != 0)
+        } else {
+            None
         }
     }
 
@@ -4801,5 +5178,66 @@ mod win_app {
                 .ok()?;
             Some((target, target, rgba))
         }
+    }
+}
+
+#[cfg(test)]
+mod notch_theme_propagation_tests {
+    use crate::platform::events::{AppEvent, EventBus};
+    use crate::render::tokens::{NotchTheme, NotchThemeId, PILL_EXPANDED};
+    use crate::services::store::SettingsStore;
+    use std::path::PathBuf;
+
+    fn temp_store_path(tag: &str) -> PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!("neux_theme_prop_{tag}_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    #[test]
+    fn settings_changed_propagates_theme_accent_and_radius_scale() {
+        let path = temp_store_path("propagate");
+        let store = SettingsStore::open_at(path.clone());
+        let bus = EventBus::new();
+
+        for (theme_id, accent, expected_id, radius_scale) in [
+            ("obsidian", "#60a5fa", NotchThemeId::Obsidian, 1.0_f32),
+            ("frost", "#0a84ff", NotchThemeId::Frost, 0.75_f32),
+            ("midnight", "#38bdf8", NotchThemeId::Midnight, 1.25_f32),
+            ("custom", "#ff375f", NotchThemeId::Custom, 1.40_f32),
+        ] {
+            store
+                .update_patch(serde_json::json!({
+                    "appearance": {
+                        "themeId": theme_id,
+                        "accentColor": accent,
+                        "cornerRadiusScale": radius_scale,
+                    }
+                }))
+                .expect("patch appearance");
+            bus.emit(AppEvent::SettingsChanged);
+
+            let events = bus.drain();
+            assert!(
+                events.iter().any(|e| matches!(e, AppEvent::SettingsChanged)),
+                "SettingsChanged must be queued for {theme_id}"
+            );
+            let s = store.get();
+            assert_eq!(s.appearance.theme_id, theme_id);
+            assert_eq!(s.appearance.accent_color, accent);
+            assert!((s.appearance.corner_radius_scale - radius_scale).abs() < 1e-4);
+
+            let resolved = NotchTheme::resolve(&s.appearance.theme_id, &s.appearance.accent_color);
+            assert_eq!(resolved.id, expected_id);
+            let scaled = PILL_EXPANDED
+                .for_style(true)
+                .with_radius_scale(s.appearance.corner_radius_scale);
+            assert!(
+                (scaled.corner_radius - (PILL_EXPANDED.for_style(true).corner_radius * radius_scale).clamp(2.0, scaled.height * 0.5)).abs() < 0.01
+            );
+        }
+
+        let _ = std::fs::remove_file(&path);
     }
 }

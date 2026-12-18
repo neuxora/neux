@@ -124,6 +124,8 @@ impl SpotlightRunningWindow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpotlightResultKind {
     Math { expression: String, formatted: String },
+    Currency { query: String, formatted: String },
+    Clipboard(String),
     SystemCommand(SpotlightSystemCommand),
     Url(String),
     Window { hwnd: isize },
@@ -137,6 +139,7 @@ pub enum SpotlightResultKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpotlightSystemCommand {
     Settings,
+    EmptyRecycleBin,
     Power(PowerAction),
 }
 
@@ -152,11 +155,16 @@ pub struct SpotlightResult {
 impl SpotlightResult {
     pub fn to_action(&self) -> PopupAction {
         match &self.kind {
-            SpotlightResultKind::Math { formatted, .. } => {
+            SpotlightResultKind::Math { formatted, .. }
+            | SpotlightResultKind::Currency { formatted, .. } => {
                 PopupAction::CopyToClipboard(formatted.clone())
             }
+            SpotlightResultKind::Clipboard(text) => PopupAction::CopyToClipboard(text.clone()),
             SpotlightResultKind::SystemCommand(SpotlightSystemCommand::Settings) => {
                 PopupAction::OpenSettings
+            }
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::EmptyRecycleBin) => {
+                PopupAction::EmptyRecycleBin
             }
             SpotlightResultKind::SystemCommand(SpotlightSystemCommand::Power(p)) => {
                 PopupAction::PowerCommand(*p)
@@ -205,17 +213,49 @@ impl SpotlightLayout {
 }
 
 /// State model for the Spotlight Search popup.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SpotlightState {
     pub query: String,
     pub indexed_apps: Vec<SpotlightItem>,
     pub indexed_files: Vec<SpotlightItem>,
+    pub recent_files: Vec<SpotlightItem>,
+    pub clipboard_items: Vec<String>,
     pub fallback_query: String,
     pub fallback_files: Vec<SpotlightItem>,
     pub running_windows: Vec<SpotlightRunningWindow>,
     pub results: Vec<SpotlightResult>,
     pub selected_index: usize,
     pub hovered_index: Option<usize>,
+    /// Smooth spring-gliding Y coordinate for the active selection highlight pill.
+    pub selection_y_anim: f32,
+    pub selection_y_vel: f32,
+    pub selection_anim_initialized: bool,
+    /// Subtle list entry spring (`0.0` -> `1.0`) when results appear.
+    pub results_anim: f32,
+    pub results_vel: f32,
+}
+
+impl Default for SpotlightState {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            indexed_apps: Vec::new(),
+            indexed_files: Vec::new(),
+            recent_files: Vec::new(),
+            clipboard_items: Vec::new(),
+            fallback_query: String::new(),
+            fallback_files: Vec::new(),
+            running_windows: Vec::new(),
+            results: Vec::new(),
+            selected_index: 0,
+            hovered_index: None,
+            selection_y_anim: 0.0,
+            selection_y_vel: 0.0,
+            selection_anim_initialized: false,
+            results_anim: 1.0,
+            results_vel: 0.0,
+        }
+    }
 }
 
 impl SpotlightState {
@@ -236,6 +276,78 @@ impl SpotlightState {
         self.results.clear();
         self.selected_index = 0;
         self.hovered_index = None;
+        self.selection_y_anim = 0.0;
+        self.selection_y_vel = 0.0;
+        self.selection_anim_initialized = false;
+        self.results_anim = 0.0;
+        self.results_vel = 0.0;
+        self.recompute_results();
+    }
+
+    /// Advance Spotlight spring animations (gliding selection highlight pill + list entry).
+    /// Returns `true` while still animating; settles cleanly to `false` (0% CPU).
+    pub fn step_anim(&mut self, dt: f32) -> bool {
+        let dt = dt.clamp(0.001, 0.05);
+        let mut active = false;
+        let layout = self.build_layout();
+
+        // 1. Subtle list entry animation (0.0 -> 1.0)
+        if !layout.rows.is_empty() {
+            if (1.0 - self.results_anim).abs() > 0.002 || self.results_vel.abs() > 0.01 {
+                let k = 340.0;
+                let c = 34.0;
+                let acc = k * (1.0 - self.results_anim) - c * self.results_vel;
+                self.results_vel += acc * dt;
+                self.results_anim = (self.results_anim + self.results_vel * dt).clamp(0.0, 1.05);
+                if (1.0 - self.results_anim).abs() <= 0.002 && self.results_vel.abs() <= 0.01 {
+                    self.results_anim = 1.0;
+                    self.results_vel = 0.0;
+                } else {
+                    active = true;
+                }
+            } else {
+                self.results_anim = 1.0;
+                self.results_vel = 0.0;
+            }
+        } else {
+            self.results_anim = 1.0;
+            self.results_vel = 0.0;
+        }
+
+        // 2. Gliding selection highlight pill
+        let target_idx = self.hovered_index.unwrap_or(self.selected_index);
+        if let Some((_, row_rect)) = layout.rows.get(target_idx).or_else(|| layout.rows.first()) {
+            let target_y = row_rect.y;
+            if !self.selection_anim_initialized {
+                self.selection_y_anim = target_y;
+                self.selection_y_vel = 0.0;
+                self.selection_anim_initialized = true;
+            } else if (target_y - self.selection_y_anim).abs() > 0.25
+                || self.selection_y_vel.abs() > 1.0
+            {
+                let k = 420.0;
+                let c = 38.0;
+                let acc = k * (target_y - self.selection_y_anim) - c * self.selection_y_vel;
+                self.selection_y_vel += acc * dt;
+                self.selection_y_anim += self.selection_y_vel * dt;
+                if (target_y - self.selection_y_anim).abs() <= 0.25
+                    && self.selection_y_vel.abs() <= 1.0
+                {
+                    self.selection_y_anim = target_y;
+                    self.selection_y_vel = 0.0;
+                } else {
+                    active = true;
+                }
+            } else {
+                self.selection_y_anim = target_y;
+                self.selection_y_vel = 0.0;
+            }
+        } else {
+            self.selection_anim_initialized = false;
+            self.selection_y_vel = 0.0;
+        }
+
+        active
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
@@ -272,16 +384,52 @@ impl SpotlightState {
 
     /// Re-run live filtering across math, URLs, system commands, apps, files, and web fallback.
     pub fn recompute_results(&mut self) {
+        let was_empty = self.results.is_empty();
         self.results.clear();
         self.selected_index = 0;
         self.hovered_index = None;
 
         let trimmed = self.query.trim();
         if trimmed.is_empty() {
+            // Show recent files when query is empty
+            for item in self.recent_files.iter().take(5) {
+                let (badge, kind) = if item.is_dir {
+                    ("Recent", SpotlightResultKind::Folder(item.path.clone()))
+                } else {
+                    ("Recent", SpotlightResultKind::File(item.path.clone()))
+                };
+                self.results.push(SpotlightResult {
+                    title: item.title.clone(),
+                    subtitle: format!("Recent  •  {}", item.subtitle),
+                    badge,
+                    kind,
+                });
+            }
+            if !self.results.is_empty() && was_empty {
+                self.results_anim = 0.0;
+                self.results_vel = 0.0;
+            }
             return;
         }
+        if was_empty {
+            self.results_anim = 0.0;
+            self.results_vel = 0.0;
+        }
 
-        // 1. Built-in expression math evaluator
+        // 1. Quick currency conversion (e.g. "100 usd to idr", "250k idr to usd")
+        if let Some((display, copy_val, subtitle)) = evaluate_currency_conversion(trimmed) {
+            self.results.push(SpotlightResult {
+                title: display,
+                subtitle,
+                badge: "FX",
+                kind: SpotlightResultKind::Currency {
+                    query: trimmed.to_string(),
+                    formatted: copy_val,
+                },
+            });
+        }
+
+        // 2. Built-in expression math evaluator (including "15% of 200", "sqrt(144)")
         if let Some(val) = evaluate_math_expression(trimmed) {
             let formatted = format_math_value(val);
             self.results.push(SpotlightResult {
@@ -295,7 +443,7 @@ impl SpotlightState {
             });
         }
 
-        // 2. Direct URL detection
+        // 3. Direct URL detection
         if let Some(url) = detect_url(trimmed) {
             self.results.push(SpotlightResult {
                 title: url.clone(),
@@ -307,13 +455,45 @@ impl SpotlightState {
 
         let q_lower = trimmed.to_lowercase();
 
-        // 3. System commands
-        const SYSTEM_CMDS: [(&str, &str, &[&str], SpotlightSystemCommand); 5] = [
+        // 3b. Quick Clipboard history search (explicit "clip" prefix or substring match)
+        let explicit_clip = q_lower == "clip"
+            || q_lower == "clipboard"
+            || q_lower.starts_with("clip ")
+            || q_lower.starts_with("clipboard ");
+        if explicit_clip {
+            let clip_filter = q_lower
+                .strip_prefix("clipboard")
+                .or_else(|| q_lower.strip_prefix("clip"))
+                .unwrap_or("")
+                .trim();
+            for entry in &self.clipboard_items {
+                if self.results.len() >= SPOTLIGHT_MAX_VISIBLE_ROWS {
+                    break;
+                }
+                if clip_filter.is_empty() || entry.to_lowercase().contains(clip_filter) {
+                    self.results.push(SpotlightResult {
+                        title: clipboard_preview_title(entry),
+                        subtitle: "Copy from Clipboard History".to_string(),
+                        badge: "Clip",
+                        kind: SpotlightResultKind::Clipboard(entry.clone()),
+                    });
+                }
+            }
+        }
+
+        // 4. System commands
+        const SYSTEM_CMDS: [(&str, &str, &[&str], SpotlightSystemCommand); 6] = [
             (
                 "Neux Settings",
                 "Open Neux Dock & Notch preferences",
                 &["settings", "preferences", "config", "neux"],
                 SpotlightSystemCommand::Settings,
+            ),
+            (
+                "Empty Recycle Bin",
+                "Permanently delete items in Windows Recycle Bin",
+                &["empty recycle bin", "trash", "recycle"],
+                SpotlightSystemCommand::EmptyRecycleBin,
             ),
             (
                 "Lock Screen",
@@ -403,16 +583,20 @@ impl SpotlightState {
             });
         }
 
-        // 6. Indexed files & folders (fast in-memory index + hybrid fallback results, fuzzy ranked)
+        // 6. Recent + indexed files & folders (fast in-memory index + hybrid fallback results, fuzzy ranked)
         let mut file_matches: Vec<(i32, &SpotlightItem)> = Vec::new();
-        let iter_files = self.indexed_files.iter().chain(
-            if self.fallback_query.eq_ignore_ascii_case(trimmed) {
-                self.fallback_files.as_slice()
-            } else {
-                &[]
-            }
-            .iter(),
-        );
+        let iter_files = self
+            .recent_files
+            .iter()
+            .chain(self.indexed_files.iter())
+            .chain(
+                if self.fallback_query.eq_ignore_ascii_case(trimmed) {
+                    self.fallback_files.as_slice()
+                } else {
+                    &[]
+                }
+                .iter(),
+            );
         for item in iter_files {
             let score = if !item.title_lower.is_empty() {
                 fuzzy_match_score(&q_lower, &item.title_lower)
@@ -462,6 +646,25 @@ impl SpotlightState {
                 badge,
                 kind,
             });
+        }
+
+        // 6b. Non-explicit clipboard text matches (when user searches clipboard text directly)
+        if !explicit_clip && !self.clipboard_items.is_empty() {
+            let mut added_clips = 0usize;
+            for entry in &self.clipboard_items {
+                if added_clips >= 2 {
+                    break;
+                }
+                if entry.to_lowercase().contains(&q_lower) {
+                    self.results.push(SpotlightResult {
+                        title: clipboard_preview_title(entry),
+                        subtitle: "Copy from Clipboard History".to_string(),
+                        badge: "Clip",
+                        kind: SpotlightResultKind::Clipboard(entry.clone()),
+                    });
+                    added_clips += 1;
+                }
+            }
         }
 
         // 7. Web search fallback (always available for non-empty query)
@@ -634,15 +837,41 @@ impl SpotlightState {
             );
         }
 
-        for &(idx, rect) in &layout.rows {
-            let is_selected = idx == self.selected_index;
-            let is_hovered = self.hovered_index == Some(idx);
-            if is_selected {
-                // Authentic macOS Sequoia system blue row highlight
-                dl.push_solid(rect, [0.04, 0.52, 1.0, 0.90], 8.0);
-            } else if is_hovered {
-                dl.push_solid(rect, theme.card_hover_bg, 8.0);
-            }
+        let entry_t = self.results_anim.clamp(0.0, 1.0);
+        let entry_dy = (1.0 - entry_t) * 8.0;
+        let entry_alpha = 0.45 + 0.55 * entry_t;
+
+        // Draw gliding macOS Sequoia system blue highlight pill behind the active row
+        let active_idx = self.hovered_index.unwrap_or(self.selected_index);
+        if let Some((_, first_rect)) = layout.rows.first() {
+            let pill_y = if self.selection_anim_initialized {
+                let min_y = first_rect.y;
+                let max_y = layout.rows.last().map(|(_, r)| r.y).unwrap_or(min_y);
+                self.selection_y_anim.clamp(min_y, max_y)
+            } else {
+                layout
+                    .rows
+                    .get(active_idx)
+                    .map(|(_, r)| r.y)
+                    .unwrap_or(first_rect.y)
+            };
+            let pill_rect = Rect::new(
+                first_rect.x,
+                pill_y + entry_dy,
+                first_rect.width,
+                first_rect.height,
+            );
+            dl.push_solid(pill_rect, [0.04, 0.52, 1.0, 0.90 * entry_alpha], 8.0);
+        }
+
+        for &(idx, raw_rect) in &layout.rows {
+            let rect = Rect::new(
+                raw_rect.x,
+                raw_rect.y + entry_dy,
+                raw_rect.width,
+                raw_rect.height,
+            );
+            let is_selected = idx == active_idx;
 
             if let Some(res) = self.results.get(idx) {
                 let icon_rect = Rect::new(rect.x + 10.0, rect.y + (rect.height - 24.0) * 0.5, 24.0, 24.0);
@@ -658,7 +887,7 @@ impl SpotlightState {
                     SpotlightResultKind::Window { .. } => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Monitor, glyph_color);
                     }
-                    SpotlightResultKind::File(_) => {
+                    SpotlightResultKind::File(_) | SpotlightResultKind::Clipboard(_) => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::FileShelf, glyph_color);
                     }
                     SpotlightResultKind::Folder(_) => {
@@ -668,6 +897,7 @@ impl SpotlightState {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Settings, glyph_color);
                     }
                     SpotlightResultKind::Math { .. }
+                    | SpotlightResultKind::Currency { .. }
                     | SpotlightResultKind::Url(_)
                     | SpotlightResultKind::WebSearch { .. } => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Spotlight, glyph_color);
@@ -679,7 +909,9 @@ impl SpotlightState {
                     SpotlightResultKind::App(_) => "Application",
                     SpotlightResultKind::File(_) => "File",
                     SpotlightResultKind::Folder(_) => "Folder",
+                    SpotlightResultKind::Clipboard(_) => "Clipboard",
                     SpotlightResultKind::Math { .. } => "Calculator",
+                    SpotlightResultKind::Currency { .. } => "Currency",
                     SpotlightResultKind::SystemCommand(_) => "System",
                     SpotlightResultKind::Url(_) => "Website",
                     SpotlightResultKind::WebSearch { .. } => "Web Search",
@@ -788,14 +1020,208 @@ pub fn format_math_value(val: f64) -> String {
     }
 }
 
+/// Format a clipboard history item into a clean single-line preview title.
+fn clipboard_preview_title(entry: &str) -> String {
+    let single: String = entry
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if single.chars().count() > 64 {
+        let truncated: String = single.chars().take(63).collect();
+        format!("{truncated}…")
+    } else {
+        single
+    }
+}
+
+/// Offline fallback currency rates relative to 1 USD.
+fn currency_rate_per_usd(code: &str) -> Option<(&'static str, f64, bool)> {
+    // Returns (canonical_code, units_per_1_usd, integer_display)
+    match code {
+        "usd" | "$" => Some(("USD", 1.0, false)),
+        "idr" | "rp" => Some(("IDR", 16_200.0, true)),
+        "eur" | "€" => Some(("EUR", 0.92, false)),
+        "gbp" | "£" => Some(("GBP", 0.79, false)),
+        "jpy" | "¥" => Some(("JPY", 154.0, true)),
+        "sgd" => Some(("SGD", 1.34, false)),
+        "myr" => Some(("MYR", 4.42, false)),
+        "aud" => Some(("AUD", 1.53, false)),
+        "cad" => Some(("CAD", 1.38, false)),
+        "cny" | "rmb" => Some(("CNY", 7.24, false)),
+        "krw" => Some(("KRW", 1_380.0, true)),
+        "inr" => Some(("INR", 84.0, false)),
+        "chf" => Some(("CHF", 0.88, false)),
+        "hkd" => Some(("HKD", 7.78, false)),
+        "thb" => Some(("THB", 34.5, false)),
+        "php" => Some(("PHP", 58.0, false)),
+        "vnd" => Some(("VND", 25_400.0, true)),
+        "brl" => Some(("BRL", 5.80, false)),
+        _ => None,
+    }
+}
+
+/// Parse a numeric amount with optional `k` / `m` / `b` suffix and commas (e.g. `250k`, `1.5m`, `1,000`).
+fn parse_scaled_amount(token: &str) -> Option<f64> {
+    let cleaned = token.trim().replace(',', "");
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let (num_str, mult) = if let Some(s) = lower.strip_suffix('k') {
+        (s, 1_000.0)
+    } else if let Some(s) = lower.strip_suffix('m') {
+        (s, 1_000_000.0)
+    } else if let Some(s) = lower.strip_suffix('b') {
+        (s, 1_000_000_000.0)
+    } else {
+        (lower.as_str(), 1.0)
+    };
+    let val = num_str.parse::<f64>().ok()?;
+    let scaled = val * mult;
+    (scaled.is_finite() && scaled >= 0.0).then_some(scaled)
+}
+
+fn format_with_commas(int_val: i64) -> String {
+    let neg = int_val < 0;
+    let digits = int_val.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    for (i, ch) in digits.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    if neg {
+        out.push('-');
+    }
+    out.chars().rev().collect()
+}
+
+/// Evaluate quick offline currency conversion queries such as:
+/// - `100 usd to idr`
+/// - `50 eur to usd`
+/// - `250k idr to usd`
+/// - `$100 in jpy`
+///
+/// Returns `(display_title, copy_value, subtitle)`.
+pub fn evaluate_currency_conversion(input: &str) -> Option<(String, String, String)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+
+    // Supported shapes:
+    // 4 tokens: [amount, from, "to"|"in", to]
+    // 3 tokens: ["$100" or "100usd", "to"|"in", to]
+    let (amount, from_code, to_code) = if tokens.len() == 4
+        && (tokens[2] == "to" || tokens[2] == "in")
+    {
+        let amt = parse_scaled_amount(tokens[0])?;
+        (amt, tokens[1], tokens[3])
+    } else if tokens.len() == 3 && (tokens[1] == "to" || tokens[1] == "in") {
+        let first = tokens[0];
+        if let Some(rest) = first.strip_prefix('$') {
+            (parse_scaled_amount(rest)?, "usd", tokens[2])
+        } else if let Some(rest) = first.strip_prefix('€') {
+            (parse_scaled_amount(rest)?, "eur", tokens[2])
+        } else if let Some(rest) = first.strip_prefix('£') {
+            (parse_scaled_amount(rest)?, "gbp", tokens[2])
+        } else if let Some(rest) = first.strip_prefix('¥') {
+            (parse_scaled_amount(rest)?, "jpy", tokens[2])
+        } else {
+            // Split trailing alphabetic currency code (e.g. "100usd")
+            let split_idx = first
+                .char_indices()
+                .rfind(|(_, c)| c.is_ascii_digit() || *c == '.' || *c == ',')
+                .map(|(i, c)| i + c.len_utf8())?;
+            let (amt_part, cur_part) = first.split_at(split_idx);
+            if cur_part.len() < 2 {
+                return None;
+            }
+            (parse_scaled_amount(amt_part)?, cur_part, tokens[2])
+        }
+    } else {
+        return None;
+    };
+
+    let (from_sym, from_rate, _) = currency_rate_per_usd(from_code)?;
+    let (to_sym, to_rate, int_display) = currency_rate_per_usd(to_code)?;
+    if from_sym == to_sym {
+        return None;
+    }
+
+    let converted = (amount / from_rate) * to_rate;
+    if !converted.is_finite() {
+        return None;
+    }
+
+    let formatted_num = if int_display && converted >= 10.0 {
+        format_with_commas(converted.round() as i64)
+    } else {
+        let rounded = (converted * 100.0).round() / 100.0;
+        let int_part = rounded.trunc() as i64;
+        let frac = ((rounded.fract().abs()) * 100.0).round() as u32;
+        if frac == 0 {
+            format_with_commas(int_part)
+        } else {
+            format!("{}.{:02}", format_with_commas(int_part), frac)
+        }
+    };
+
+    let copy_value = format!("{formatted_num} {to_sym}");
+    let display = format!("= {copy_value}");
+    let subtitle = format!(
+        "{} {from_sym} -> {to_sym} (offline rate • Enter to copy)",
+        format_math_value(amount)
+    );
+    Some((display, copy_value, subtitle))
+}
+
 /// Evaluate a pure arithmetic/scientific expression (`+`, `-`, `*`, `/`, `%`, `^`,
-/// parentheses, `pi`, `e`, `sqrt`, `abs`, `sin`, `cos`, `tan`, `ln`, `log`, `floor`, `ceil`, `round`).
+/// parentheses, `pi`, `e`, `sqrt`, `abs`, `sin`, `cos`, `tan`, `ln`, `log`, `floor`, `ceil`, `round`,
+/// plus percentage-of queries like `15% of 200` and `200 + 15%`).
 /// Returns `None` for plain words or single numbers without operators/functions.
 pub fn evaluate_math_expression(input: &str) -> Option<f64> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
     }
+
+    // Natural percentage-of syntax: "15% of 200" or "12.5% of 250k"
+    let lower = trimmed.to_lowercase();
+    if let Some((lhs, rhs)) = lower.split_once(" of ") {
+        let lhs_t = lhs.trim();
+        if let Some(pct_str) = lhs_t.strip_suffix('%') {
+            let pct = pct_str.trim().parse::<f64>().ok()?;
+            let base = parse_scaled_amount(rhs.trim())
+                .or_else(|| evaluate_math_expression(rhs.trim()))?;
+            let res = (pct / 100.0) * base;
+            return res.is_finite().then_some(res);
+        }
+    }
+
+    // Trailing percentage adjustment: "200 + 15%" or "200 - 15%"
+    if let Some(without_pct) = lower.strip_suffix('%') {
+        let body = without_pct.trim();
+        for op in ['+', '-'] {
+            if let Some((lhs, rhs)) = body.rsplit_once(op) {
+                if !lhs.trim().is_empty() && !rhs.trim().is_empty() {
+                    if let (Some(base), Ok(pct)) = (
+                        parse_scaled_amount(lhs.trim())
+                            .or_else(|| evaluate_math_expression(lhs.trim())),
+                        rhs.trim().parse::<f64>(),
+                    ) {
+                        let delta = base * (pct / 100.0);
+                        let res = if op == '+' { base + delta } else { base - delta };
+                        return res.is_finite().then_some(res);
+                    }
+                }
+            }
+        }
+    }
+
     let has_op_or_fn = trimmed
         .chars()
         .any(|c| matches!(c, '+' | '-' | '*' | '/' | '%' | '^' | '('));
@@ -1345,5 +1771,119 @@ mod tests {
             sp.handle_right_click(r0.center_x(), r0.center_y()),
             PopupAction::OpenFileLocation("D:\\Docs\\Laporan_2026.pdf".to_string())
         );
+    }
+
+    #[test]
+    fn spotlight_clipboard_recent_files_currency_math_and_recycle_bin() {
+        // Enhanced math: sqrt(144), 15% of 200, 200 + 15%
+        assert_eq!(evaluate_math_expression("sqrt(144)"), Some(12.0));
+        assert_eq!(evaluate_math_expression("15% of 200"), Some(30.0));
+        assert_eq!(evaluate_math_expression("200 + 15%"), Some(230.0));
+        assert_eq!(evaluate_math_expression("200 - 10%"), Some(180.0));
+
+        // Currency conversions
+        let (disp_idr, copy_idr, _) =
+            evaluate_currency_conversion("100 usd to idr").expect("100 usd to idr");
+        assert_eq!(disp_idr, "= 1,620,000 IDR");
+        assert_eq!(copy_idr, "1,620,000 IDR");
+
+        let (disp_usd, _, _) =
+            evaluate_currency_conversion("50 eur to usd").expect("50 eur to usd");
+        assert!(disp_usd.ends_with("USD"));
+
+        let (disp_k, _, _) =
+            evaluate_currency_conversion("250k idr to usd").expect("250k idr to usd");
+        assert!(disp_k.ends_with("USD"));
+
+        // Recent files shown when query is empty
+        let mut sp = SpotlightState::default();
+        sp.recent_files.push(SpotlightItem::file(
+            "Quarterly_Report.pdf",
+            "C:\\Users\\Demo\\Documents\\Quarterly_Report.pdf",
+        ));
+        sp.clipboard_items.push("cargo test --workspace".to_string());
+        sp.clipboard_items.push("https://neuxora.dev".to_string());
+
+        sp.reset_transient();
+        assert_eq!(sp.results.len(), 1);
+        assert_eq!(sp.results[0].title, "Quarterly_Report.pdf");
+        assert_eq!(sp.results[0].badge, "Recent");
+
+        // Clipboard search with "clip" prefix + Enter copies to clipboard
+        sp.set_query("clip cargo");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::Clipboard(ref s) if s == "cargo test --workspace"
+        ));
+        assert_eq!(
+            sp.handle_key(PopupKey::Enter),
+            PopupAction::CopyToClipboard("cargo test --workspace".to_string())
+        );
+
+        // Currency query in Spotlight
+        sp.set_query("100 usd to idr");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::Currency { ref formatted, .. } if formatted == "1,620,000 IDR"
+        ));
+        assert_eq!(
+            sp.handle_key(PopupKey::Enter),
+            PopupAction::CopyToClipboard("1,620,000 IDR".to_string())
+        );
+
+        // Empty Recycle Bin system command
+        sp.set_query("empty recycle bin");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::EmptyRecycleBin)
+        ));
+        assert_eq!(
+            sp.handle_key(PopupKey::Enter),
+            PopupAction::EmptyRecycleBin
+        );
+
+        // Also matches "trash" keyword
+        sp.set_query("trash");
+        assert!(sp.results.iter().any(|r| matches!(
+            r.kind,
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::EmptyRecycleBin)
+        )));
+    }
+
+    #[test]
+    fn spotlight_step_anim_glides_selection_and_converges_to_settled() {
+        let mut sp = SpotlightState::default();
+        sp.indexed_apps
+            .push(SpotlightItem::app("Alpha App", "C:\\Alpha.exe"));
+        sp.indexed_apps
+            .push(SpotlightItem::app("Alpha Two", "C:\\Alpha2.exe"));
+        sp.indexed_apps
+            .push(SpotlightItem::app("Alpha Three", "C:\\Alpha3.exe"));
+
+        sp.set_query("alpha");
+        assert_eq!(sp.results_anim, 0.0);
+        assert!(sp.step_anim(0.016));
+        for _ in 0..120 {
+            if !sp.step_anim(0.016) {
+                break;
+            }
+        }
+        assert!(!sp.step_anim(0.016));
+        assert!((sp.results_anim - 1.0).abs() < 0.01);
+        let y0 = sp.selection_y_anim;
+
+        // Press Down twice -> selection_y_anim glides smoothly downward and settles
+        sp.handle_key(PopupKey::Down);
+        sp.handle_key(PopupKey::Down);
+        assert!(sp.step_anim(0.016));
+        assert!(sp.selection_y_anim > y0);
+        for _ in 0..120 {
+            if !sp.step_anim(0.016) {
+                break;
+            }
+        }
+        assert!(!sp.step_anim(0.016));
+        let layout = sp.build_layout();
+        assert!((sp.selection_y_anim - layout.rows[2].1.y).abs() < 0.5);
     }
 }

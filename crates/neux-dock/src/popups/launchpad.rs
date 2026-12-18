@@ -163,13 +163,44 @@ impl LaunchpadContextMenu {
     }
 }
 
-/// Active drag-to-reorder state for Pinned apps in Launchpad.
+/// User-created folder grouping multiple pinned apps in Launchpad.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchpadFolder {
+    pub id: String,
+    pub name: String,
+    pub app_paths: Vec<String>,
+}
+
+/// Slot in the Pinned grid: either a user folder or a standalone pinned app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinnedGridSlot {
+    /// Index into `LaunchpadState::folders`.
+    Folder(usize),
+    /// Index into `LaunchpadState::pinned_apps`.
+    App(usize),
+}
+
+/// Pure computed geometry for the inline expanded folder overlay inside Launchpad.
+#[derive(Debug, Clone)]
+pub struct FolderOverlayLayout {
+    pub folder_id: String,
+    pub folder_name: String,
+    pub card_rect: Rect,
+    pub header_rect: Rect,
+    pub close_button: Rect,
+    /// `(app_index_in_folder, cell_rect, icon_rect, remove_button_rect)`
+    pub app_cells: Vec<(usize, Rect, Rect, Rect)>,
+}
+
+/// Active drag-to-reorder / drag-to-folder state for Pinned apps in Launchpad.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LaunchpadDragState {
     pub src_idx: usize,
     pub start_pos: [f32; 2],
     pub moved: bool,
     pub target_idx: Option<usize>,
+    pub target_folder_idx: Option<usize>,
+    pub center_overlap: bool,
 }
 
 const PANEL_PAD: f32 = 18.0;
@@ -210,10 +241,17 @@ pub enum LaunchpadHitTarget {
     TogglePinned,
     ToggleAllApps,
     PinnedApp(usize),
+    PinnedFolder(usize),
+    FolderApp(usize),
+    FolderAppRemove(usize),
+    FolderClose,
+    FolderCardBackground,
+    FolderBackdrop,
     AllAppRow(usize),
     AllAppQuickPin(usize),
     SettingsButton,
     QuickFolder(QuickFolderKind),
+    QuitNeuxButton,
     PowerButton(PowerAction),
 }
 
@@ -228,7 +266,9 @@ pub struct LaunchpadLayout {
     pub segment_pinned: Rect,
     pub segment_all_apps: Rect,
     pub active_view: LaunchpadViewMode,
-    pub pinned_cells: Vec<(usize, Rect, Rect)>, // (index, cell_rect, icon_rect)
+    pub pinned_slots: Vec<PinnedGridSlot>,
+    pub pinned_cells: Vec<(usize, Rect, Rect)>, // (slot_index, cell_rect, icon_rect)
+    pub folder_overlay: Option<FolderOverlayLayout>,
     pub all_apps_viewport: Rect,
     pub all_apps_headers: Vec<(char, Rect)>,
     pub all_apps_rows: Vec<(usize, Rect, Rect)>, // (filtered_index, row_rect, quick_pin_rect)
@@ -236,11 +276,32 @@ pub struct LaunchpadLayout {
     pub bottom_bar: Rect,
     pub settings_button: Rect,
     pub quick_folders: Vec<(QuickFolderKind, Rect)>,
+    pub quit_neux_button: Rect,
     pub power_buttons: Vec<(PowerAction, Rect)>,
 }
 
 impl LaunchpadLayout {
     pub fn hit_test(&self, x: f32, y: f32) -> Option<LaunchpadHitTarget> {
+        if let Some(ov) = &self.folder_overlay {
+            if ov.close_button.contains(x, y) {
+                return Some(LaunchpadHitTarget::FolderClose);
+            }
+            for &(idx, cell, _, remove_rect) in &ov.app_cells {
+                if remove_rect.contains(x, y) {
+                    return Some(LaunchpadHitTarget::FolderAppRemove(idx));
+                }
+                if cell.contains(x, y) {
+                    return Some(LaunchpadHitTarget::FolderApp(idx));
+                }
+            }
+            if ov.card_rect.contains(x, y) {
+                return Some(LaunchpadHitTarget::FolderCardBackground);
+            }
+            if self.bounds.contains(x, y) {
+                return Some(LaunchpadHitTarget::FolderBackdrop);
+            }
+            return None;
+        }
         if self.search_box.contains(x, y) {
             return Some(LaunchpadHitTarget::SearchBox);
         }
@@ -256,9 +317,17 @@ impl LaunchpadLayout {
         match self.active_view {
             LaunchpadViewMode::Pinned => {
                 if self.all_apps_viewport.contains(x, y) {
-                    for &(idx, cell, _) in &self.pinned_cells {
+                    for &(slot_idx, cell, _) in &self.pinned_cells {
                         if cell.contains(x, y) {
-                            return Some(LaunchpadHitTarget::PinnedApp(idx));
+                            return match self.pinned_slots.get(slot_idx) {
+                                Some(PinnedGridSlot::Folder(fi)) => {
+                                    Some(LaunchpadHitTarget::PinnedFolder(*fi))
+                                }
+                                Some(PinnedGridSlot::App(ai)) => {
+                                    Some(LaunchpadHitTarget::PinnedApp(*ai))
+                                }
+                                None => None,
+                            };
                         }
                     }
                 }
@@ -284,6 +353,9 @@ impl LaunchpadLayout {
                 return Some(LaunchpadHitTarget::QuickFolder(folder));
             }
         }
+        if self.quit_neux_button.contains(x, y) {
+            return Some(LaunchpadHitTarget::QuitNeuxButton);
+        }
         for &(action, rect) in &self.power_buttons {
             if rect.contains(x, y) {
                 return Some(LaunchpadHitTarget::PowerButton(action));
@@ -306,6 +378,8 @@ pub enum LaunchpadFocusZone {
 pub struct LaunchpadState {
     pub query: String,
     pub pinned_apps: Vec<LaunchpadApp>,
+    pub folders: Vec<LaunchpadFolder>,
+    pub open_folder_id: Option<String>,
     pub all_apps: Vec<LaunchpadApp>,
     pub dock_pinned_paths: Vec<String>,
     pub view_mode: LaunchpadViewMode,
@@ -315,10 +389,22 @@ pub struct LaunchpadState {
     pub selected_index: usize,
     pub hovered: Option<LaunchpadHitTarget>,
     pub pending_power_confirm: Option<PowerAction>,
+    pub pending_quit_confirm: bool,
     pub context_menu: Option<LaunchpadContextMenu>,
     pub drag_state: Option<LaunchpadDragState>,
     pub user_display_name: Option<String>,
     pub user_avatar_path: Option<String>,
+    /// Smooth sliding segmented-control pill progress (`0.0` = Pinned, `1.0` = All Apps).
+    pub segment_anim: f32,
+    pub segment_vel: f32,
+    /// Horizontal view slide offset (logical px) when switching between Pinned and All Apps.
+    pub view_slide_offset: f32,
+    pub view_slide_vel: f32,
+    /// Smooth zoom/fade progress (`0.0` -> `1.0`) for the inline folder overlay.
+    pub folder_anim: f32,
+    pub folder_vel: f32,
+    /// Smoothly gliding hover/selection highlight rectangle in Pinned / All Apps.
+    pub hover_highlight_rect: Option<Rect>,
 }
 
 impl Default for LaunchpadState {
@@ -326,6 +412,8 @@ impl Default for LaunchpadState {
         Self {
             query: String::new(),
             pinned_apps: Vec::new(),
+            folders: Vec::new(),
+            open_folder_id: None,
             all_apps: Vec::new(),
             dock_pinned_paths: Vec::new(),
             view_mode: LaunchpadViewMode::Pinned,
@@ -335,10 +423,18 @@ impl Default for LaunchpadState {
             selected_index: 0,
             hovered: None,
             pending_power_confirm: None,
+            pending_quit_confirm: false,
             context_menu: None,
             drag_state: None,
             user_display_name: None,
             user_avatar_path: None,
+            segment_anim: 0.0,
+            segment_vel: 0.0,
+            view_slide_offset: 0.0,
+            view_slide_vel: 0.0,
+            folder_anim: 0.0,
+            folder_vel: 0.0,
+            hover_highlight_rect: None,
         }
     }
 }
@@ -362,8 +458,21 @@ impl LaunchpadState {
         self.selected_index = 0;
         self.hovered = None;
         self.pending_power_confirm = None;
+        self.pending_quit_confirm = false;
         self.context_menu = None;
         self.drag_state = None;
+        self.open_folder_id = None;
+        self.segment_anim = if self.view_mode == LaunchpadViewMode::AllApps {
+            1.0
+        } else {
+            0.0
+        };
+        self.segment_vel = 0.0;
+        self.view_slide_offset = 0.0;
+        self.view_slide_vel = 0.0;
+        self.folder_anim = 0.0;
+        self.folder_vel = 0.0;
+        self.hover_highlight_rect = None;
     }
 
     /// Populate `all_apps` by scanning the standard Windows Start Menu `.lnk` folders.
@@ -424,6 +533,169 @@ impl LaunchpadState {
             .iter()
             .filter(|app| q.is_empty() || app.name.to_lowercase().contains(&q))
             .collect()
+    }
+
+    /// True if `path` currently belongs to any user folder in `self.folders`.
+    pub fn is_path_in_any_folder(&self, path: &str) -> bool {
+        self.folders.iter().any(|f| {
+            f.app_paths
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(path))
+        })
+    }
+
+    /// Look up app metadata by path across pinned and all indexed apps.
+    pub fn app_for_path(&self, path: &str) -> Option<&LaunchpadApp> {
+        self.pinned_apps
+            .iter()
+            .find(|a| a.path.eq_ignore_ascii_case(path))
+            .or_else(|| {
+                self.all_apps
+                    .iter()
+                    .find(|a| a.path.eq_ignore_ascii_case(path))
+            })
+    }
+
+    /// Display name for a path stored in a folder (falls back to file stem).
+    pub fn display_name_for_path(&self, path: &str) -> String {
+        if let Some(app) = self.app_for_path(path) {
+            return app.name.clone();
+        }
+        Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(path)
+            .to_string()
+    }
+
+    /// Ordered slots rendered in the Pinned grid: user folders first, followed by
+    /// standalone pinned apps not inside any folder (or all matching apps during search).
+    pub fn visible_pinned_slots(&self) -> Vec<PinnedGridSlot> {
+        let q = self.query.trim().to_lowercase();
+        let mut slots = Vec::with_capacity(self.folders.len() + self.pinned_apps.len());
+        if q.is_empty() {
+            for (fi, folder) in self.folders.iter().enumerate() {
+                if !folder.app_paths.is_empty() {
+                    slots.push(PinnedGridSlot::Folder(fi));
+                }
+            }
+            for (ai, app) in self.pinned_apps.iter().enumerate() {
+                if !self.is_path_in_any_folder(&app.path) {
+                    slots.push(PinnedGridSlot::App(ai));
+                }
+            }
+        } else {
+            for (fi, folder) in self.folders.iter().enumerate() {
+                if !folder.app_paths.is_empty() && folder.name.to_lowercase().contains(&q) {
+                    slots.push(PinnedGridSlot::Folder(fi));
+                }
+            }
+            for (ai, app) in self.pinned_apps.iter().enumerate() {
+                if app.name.to_lowercase().contains(&q) {
+                    slots.push(PinnedGridSlot::App(ai));
+                }
+            }
+        }
+        slots
+    }
+
+    /// Create a new folder combining `target_app_idx` and `src_app_idx` from `self.pinned_apps`.
+    pub fn create_folder_from_apps(
+        &mut self,
+        target_app_idx: usize,
+        src_app_idx: usize,
+    ) -> Option<Vec<LaunchpadFolder>> {
+        if target_app_idx == src_app_idx
+            || target_app_idx >= self.pinned_apps.len()
+            || src_app_idx >= self.pinned_apps.len()
+        {
+            return None;
+        }
+        let target_app = &self.pinned_apps[target_app_idx];
+        let src_app = &self.pinned_apps[src_app_idx];
+        if target_app.path.eq_ignore_ascii_case(&src_app.path) {
+            return None;
+        }
+
+        // Derive a clean default folder name (shared non-generic category, else "Folder" / "Folder N")
+        let base_name = if !target_app.category.eq_ignore_ascii_case("Apps")
+            && target_app.category.eq_ignore_ascii_case(&src_app.category)
+        {
+            target_app.category.clone()
+        } else {
+            "Folder".to_string()
+        };
+        let mut name = base_name.clone();
+        let mut suffix = 2usize;
+        while self
+            .folders
+            .iter()
+            .any(|f| f.name.eq_ignore_ascii_case(&name))
+        {
+            name = format!("{base_name} {suffix}");
+            suffix += 1;
+        }
+
+        let mut id_num = self.folders.len() + 1;
+        let mut id = format!("folder-{id_num}");
+        while self.folders.iter().any(|f| f.id == id) {
+            id_num += 1;
+            id = format!("folder-{id_num}");
+        }
+
+        let target_path = target_app.path.clone();
+        let src_path = src_app.path.clone();
+        self.folders.push(LaunchpadFolder {
+            id,
+            name,
+            app_paths: vec![target_path, src_path],
+        });
+        self.clamp_selection();
+        Some(self.folders.clone())
+    }
+
+    /// Add an app path to an existing folder (deduplicated).
+    pub fn add_app_to_folder(
+        &mut self,
+        folder_idx: usize,
+        app_path: &str,
+    ) -> Option<Vec<LaunchpadFolder>> {
+        let folder = self.folders.get_mut(folder_idx)?;
+        if folder
+            .app_paths
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(app_path))
+        {
+            return None;
+        }
+        folder.app_paths.push(app_path.to_string());
+        self.clamp_selection();
+        Some(self.folders.clone())
+    }
+
+    /// Remove an app from a folder. Auto-dissolves the folder when <= 1 app remains.
+    pub fn remove_app_from_folder(
+        &mut self,
+        folder_id: &str,
+        app_path: &str,
+    ) -> Option<Vec<LaunchpadFolder>> {
+        let fi = self.folders.iter().position(|f| f.id == folder_id)?;
+        let before = self.folders[fi].app_paths.len();
+        self.folders[fi]
+            .app_paths
+            .retain(|p| !p.eq_ignore_ascii_case(app_path));
+        if self.folders[fi].app_paths.len() == before {
+            return None;
+        }
+        if self.folders[fi].app_paths.len() <= 1 {
+            self.folders.remove(fi);
+            if self.open_folder_id.as_deref() == Some(folder_id) {
+                self.open_folder_id = None;
+            }
+        }
+        self.clamp_selection();
+        Some(self.folders.clone())
     }
 
     /// Return filtered All Apps entries sorted alphabetically (A-Z).
@@ -522,8 +794,8 @@ impl LaunchpadState {
         let cell_gap_x = (inner_w - PINNED_COLS as f32 * PINNED_CELL_WIDTH)
             / (PINNED_COLS as f32 - 1.0);
         let cell_gap_y = 14.0;
-        let visible_pinned = self.visible_pinned();
-        let pinned_rows_count = visible_pinned.len().div_ceil(PINNED_COLS);
+        let pinned_slots = self.visible_pinned_slots();
+        let pinned_rows_count = pinned_slots.len().div_ceil(PINNED_COLS);
         let pinned_total_h = if pinned_rows_count == 0 {
             0.0
         } else {
@@ -532,7 +804,7 @@ impl LaunchpadState {
         };
         let pinned_max_scroll = (pinned_total_h - content_h).max(0.0);
 
-        let mut pinned_cells = Vec::with_capacity(visible_pinned.len());
+        let mut pinned_cells = Vec::with_capacity(pinned_slots.len());
         if active_view == LaunchpadViewMode::Pinned {
             let scroll = self.scroll_offset.clamp(0.0, pinned_max_scroll);
             let grid_start_y = if pinned_max_scroll <= 0.5 {
@@ -540,7 +812,7 @@ impl LaunchpadState {
             } else {
                 content_top - scroll
             };
-            for idx in 0..visible_pinned.len() {
+            for idx in 0..pinned_slots.len() {
                 let row = idx / PINNED_COLS;
                 let col = idx % PINNED_COLS;
                 let cx = PANEL_PAD + col as f32 * (PINNED_CELL_WIDTH + cell_gap_x);
@@ -559,6 +831,52 @@ impl LaunchpadState {
                 }
             }
         }
+
+        // Inline expanded folder overlay geometry (centered inside content viewport)
+        let folder_overlay = self.open_folder_id.as_deref().and_then(|fid| {
+            let folder = self.folders.iter().find(|f| f.id == fid)?;
+            let card_rect = all_apps_viewport.inset(24.0, 6.0);
+            let header_rect = Rect::new(card_rect.x + 16.0, card_rect.y + 10.0, card_rect.width - 66.0, 32.0);
+            let close_button = Rect::new(card_rect.right() - 40.0, card_rect.y + 13.0, 26.0, 26.0);
+
+            let cols = 4usize;
+            let cell_w = 104.0;
+            let cell_h = 88.0;
+            let grid_inner_w = card_rect.width - 32.0;
+            let gap_x = ((grid_inner_w - cols as f32 * cell_w) / (cols as f32 - 1.0)).max(6.0);
+            let gap_y = 10.0;
+            let start_x = card_rect.x + 16.0;
+            let start_y = header_rect.bottom() + 10.0;
+            let max_y = card_rect.bottom() - 28.0;
+
+            let mut app_cells = Vec::with_capacity(folder.app_paths.len());
+            for (idx, _) in folder.app_paths.iter().enumerate() {
+                let row = idx / cols;
+                let col = idx % cols;
+                let cx = start_x + col as f32 * (cell_w + gap_x);
+                let cy = start_y + row as f32 * (cell_h + gap_y);
+                let cell = Rect::new(cx, cy, cell_w, cell_h);
+                if cell.bottom() <= max_y + 4.0 {
+                    let icon = Rect::new(
+                        cx + (cell_w - PINNED_ICON_SIZE) * 0.5,
+                        cy + 10.0,
+                        PINNED_ICON_SIZE,
+                        PINNED_ICON_SIZE,
+                    );
+                    let remove_rect = Rect::new(cell.right() - 22.0, cell.y + 4.0, 18.0, 18.0);
+                    app_cells.push((idx, cell, icon, remove_rect));
+                }
+            }
+
+            Some(FolderOverlayLayout {
+                folder_id: folder.id.clone(),
+                folder_name: folder.name.clone(),
+                card_rect,
+                header_rect,
+                close_button,
+                app_cells,
+            })
+        });
 
         // Scrollable A-Z All Apps list with alphabetical section headers & quick-pin buttons
         let visible_all = self.visible_all_apps();
@@ -638,13 +956,15 @@ impl LaunchpadState {
             }
         }
 
-        // Bottom bar controls: User Account + Settings pill left, 4 Quick Folders middle, 4 Power icons right
-        let pill_h = 36.0;
+        // Bottom bar controls (564px inner width):
+        // Left: User Account + Settings pill (132px), 4 Quick Folders (143px),
+        // Right: Quit Neux pill (92px) + 4 Power icons (154px), with 23px breathing gap.
+        let pill_h = 34.0;
         let pill_y = bottom_bar.y + (BOTTOM_BAR_HEIGHT - pill_h) * 0.5;
-        let settings_button = Rect::new(bottom_bar.x, pill_y, 152.0, pill_h);
+        let settings_button = Rect::new(bottom_bar.x, pill_y, 132.0, pill_h);
 
-        let folder_size = 34.0;
-        let folder_gap = 6.0;
+        let folder_size = 32.0;
+        let folder_gap = 5.0;
         let folder_y = bottom_bar.y + (BOTTOM_BAR_HEIGHT - folder_size) * 0.5;
         let mut fx = settings_button.right() + 10.0;
         let mut quick_folders = Vec::with_capacity(QuickFolderKind::ALL.len());
@@ -653,8 +973,8 @@ impl LaunchpadState {
             fx += folder_size + folder_gap;
         }
 
-        let btn_size = 36.0;
-        let power_gap = 8.0;
+        let btn_size = 34.0;
+        let power_gap = 6.0;
         let power_actions = [
             PowerAction::Lock,
             PowerAction::Sleep,
@@ -663,6 +983,8 @@ impl LaunchpadState {
         ];
         let total_power_w = btn_size * 4.0 + power_gap * 3.0;
         let mut px = bottom_bar.right() - total_power_w;
+        let quit_w = 92.0;
+        let quit_neux_button = Rect::new(px - 10.0 - quit_w, pill_y, quit_w, pill_h);
         let mut power_buttons = Vec::with_capacity(4);
         for action in power_actions {
             power_buttons.push((action, Rect::new(px, pill_y, btn_size, pill_h)));
@@ -678,7 +1000,9 @@ impl LaunchpadState {
             segment_pinned,
             segment_all_apps,
             active_view,
+            pinned_slots,
             pinned_cells,
+            folder_overlay,
             all_apps_viewport,
             all_apps_headers,
             all_apps_rows,
@@ -686,12 +1010,16 @@ impl LaunchpadState {
             bottom_bar,
             settings_button,
             quick_folders,
+            quit_neux_button,
             power_buttons,
         }
     }
 
     pub fn begin_drag(&mut self, x: f32, y: f32) {
-        if self.context_menu.is_some() || !self.query.trim().is_empty() {
+        if self.context_menu.is_some()
+            || self.open_folder_id.is_some()
+            || !self.query.trim().is_empty()
+        {
             return;
         }
         let layout = self.build_layout();
@@ -702,6 +1030,8 @@ impl LaunchpadState {
                     start_pos: [x, y],
                     moved: false,
                     target_idx: Some(idx),
+                    target_folder_idx: None,
+                    center_overlap: false,
                 });
             }
         }
@@ -712,11 +1042,27 @@ impl LaunchpadState {
         if !drag.moved {
             return None;
         }
+        // Drop onto existing folder -> add app to that folder
+        if let Some(fi) = drag.target_folder_idx {
+            if let Some(app_path) = self.pinned_apps.get(drag.src_idx).map(|a| a.path.clone()) {
+                if let Some(folders) = self.add_app_to_folder(fi, &app_path) {
+                    return Some(PopupAction::SaveLaunchpadFolders(folders));
+                }
+            }
+            return Some(PopupAction::None);
+        }
+        // Drop onto another pinned app
         if let Some(dst) = drag.target_idx {
             if dst != drag.src_idx
                 && drag.src_idx < self.pinned_apps.len()
                 && dst < self.pinned_apps.len()
             {
+                if drag.center_overlap {
+                    if let Some(folders) = self.create_folder_from_apps(dst, drag.src_idx) {
+                        return Some(PopupAction::SaveLaunchpadFolders(folders));
+                    }
+                    return Some(PopupAction::None);
+                }
                 let item = self.pinned_apps.remove(drag.src_idx);
                 self.pinned_apps.insert(dst, item);
                 self.selected_index = dst;
@@ -739,15 +1085,34 @@ impl LaunchpadState {
                 drag.moved = true;
             }
             if drag.moved {
-                if let Some(LaunchpadHitTarget::PinnedApp(idx)) = self.hovered {
-                    drag.target_idx = Some(idx);
+                drag.target_folder_idx = None;
+                drag.center_overlap = false;
+                for &(slot_idx, cell, _) in &layout.pinned_cells {
+                    if cell.contains(x, y) {
+                        match layout.pinned_slots.get(slot_idx) {
+                            Some(PinnedGridSlot::Folder(fi)) => {
+                                drag.target_folder_idx = Some(*fi);
+                                drag.target_idx = None;
+                                drag.center_overlap = true;
+                            }
+                            Some(PinnedGridSlot::App(ai)) => {
+                                drag.target_idx = Some(*ai);
+                                drag.target_folder_idx = None;
+                                let center_zone = cell.inset(20.0, 18.0);
+                                drag.center_overlap =
+                                    *ai != drag.src_idx && center_zone.contains(x, y);
+                            }
+                            None => {}
+                        }
+                        break;
+                    }
                 }
             }
         }
     }
 
     pub fn handle_scroll(&mut self, delta_y: f32) {
-        if self.context_menu.is_some() {
+        if self.context_menu.is_some() || self.open_folder_id.is_some() {
             return;
         }
         let layout = self.build_layout();
@@ -768,15 +1133,172 @@ impl LaunchpadState {
         true
     }
 
-    /// Open a floating right-click context menu for an app inside Launchpad.
+    /// Advance Launchpad spring animations (segmented pill slide, Pinned/All Apps horizontal
+    /// view slide, folder overlay zoom/fade, and smooth hover/selection highlight glide).
+    /// Returns `true` while any animation is still active; settles cleanly to `false` (0% CPU).
+    pub fn step_anim(&mut self, dt: f32) -> bool {
+        let dt = dt.clamp(0.001, 0.05);
+        let mut active = false;
+
+        // 1. Sliding segmented pill (0.0 = Pinned, 1.0 = All Apps)
+        let seg_target = if self.effective_view_mode() == LaunchpadViewMode::AllApps {
+            1.0
+        } else {
+            0.0
+        };
+        if (seg_target - self.segment_anim).abs() > 0.002 || self.segment_vel.abs() > 0.01 {
+            let k = 360.0;
+            let c = 38.0;
+            let acc = k * (seg_target - self.segment_anim) - c * self.segment_vel;
+            self.segment_vel += acc * dt;
+            self.segment_anim += self.segment_vel * dt;
+            if (seg_target - self.segment_anim).abs() <= 0.002 && self.segment_vel.abs() <= 0.01 {
+                self.segment_anim = seg_target;
+                self.segment_vel = 0.0;
+            } else {
+                active = true;
+            }
+        } else {
+            self.segment_anim = seg_target;
+            self.segment_vel = 0.0;
+        }
+
+        // 2. Horizontal view slide transition (decays to 0.0)
+        if self.view_slide_offset.abs() > 0.35 || self.view_slide_vel.abs() > 1.0 {
+            let k = 320.0;
+            let c = 36.0;
+            let acc = -k * self.view_slide_offset - c * self.view_slide_vel;
+            self.view_slide_vel += acc * dt;
+            self.view_slide_offset += self.view_slide_vel * dt;
+            if self.view_slide_offset.abs() <= 0.35 && self.view_slide_vel.abs() <= 1.0 {
+                self.view_slide_offset = 0.0;
+                self.view_slide_vel = 0.0;
+            } else {
+                active = true;
+            }
+        } else {
+            self.view_slide_offset = 0.0;
+            self.view_slide_vel = 0.0;
+        }
+
+        // 3. Inline folder overlay zoom + fade spring (0.0 -> 1.0)
+        let folder_target = if self.open_folder_id.is_some() {
+            1.0
+        } else {
+            0.0
+        };
+        if (folder_target - self.folder_anim).abs() > 0.002 || self.folder_vel.abs() > 0.01 {
+            let k = 380.0;
+            let c = 36.0;
+            let acc = k * (folder_target - self.folder_anim) - c * self.folder_vel;
+            self.folder_vel += acc * dt;
+            self.folder_anim = (self.folder_anim + self.folder_vel * dt).clamp(0.0, 1.05);
+            if (folder_target - self.folder_anim).abs() <= 0.002 && self.folder_vel.abs() <= 0.01 {
+                self.folder_anim = folder_target;
+                self.folder_vel = 0.0;
+            } else {
+                active = true;
+            }
+        } else {
+            self.folder_anim = folder_target;
+            self.folder_vel = 0.0;
+        }
+
+        // 4. Smooth hover highlight glide across Pinned cells / All Apps rows
+        let target_hover_rect = if self.open_folder_id.is_none() && self.drag_state.is_none() {
+            let layout = self.build_layout();
+            match (&self.hovered, layout.active_view) {
+                (Some(LaunchpadHitTarget::PinnedApp(ai)), LaunchpadViewMode::Pinned) => layout
+                    .pinned_cells
+                    .iter()
+                    .find(|&&(si, _, _)| {
+                        layout.pinned_slots.get(si) == Some(&PinnedGridSlot::App(*ai))
+                    })
+                    .map(|&(_, cell, _)| cell),
+                (Some(LaunchpadHitTarget::PinnedFolder(fi)), LaunchpadViewMode::Pinned) => layout
+                    .pinned_cells
+                    .iter()
+                    .find(|&&(si, _, _)| {
+                        layout.pinned_slots.get(si) == Some(&PinnedGridSlot::Folder(*fi))
+                    })
+                    .map(|&(_, cell, _)| cell),
+                (
+                    Some(LaunchpadHitTarget::AllAppRow(idx))
+                    | Some(LaunchpadHitTarget::AllAppQuickPin(idx)),
+                    LaunchpadViewMode::AllApps,
+                ) => layout
+                    .all_apps_rows
+                    .iter()
+                    .find(|&&(ri, _, _)| ri == *idx)
+                    .map(|&(_, row, _)| row),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        match (self.hover_highlight_rect, target_hover_rect) {
+            (Some(cur), Some(tgt)) => {
+                let alpha = 1.0 - (-24.0 * dt).exp();
+                let next = Rect::new(
+                    cur.x + (tgt.x - cur.x) * alpha,
+                    cur.y + (tgt.y - cur.y) * alpha,
+                    cur.width + (tgt.width - cur.width) * alpha,
+                    cur.height + (tgt.height - cur.height) * alpha,
+                );
+                let settled = (next.x - tgt.x).abs() < 0.35
+                    && (next.y - tgt.y).abs() < 0.35
+                    && (next.width - tgt.width).abs() < 0.35
+                    && (next.height - tgt.height).abs() < 0.35;
+                if settled {
+                    self.hover_highlight_rect = Some(tgt);
+                } else {
+                    self.hover_highlight_rect = Some(next);
+                    active = true;
+                }
+            }
+            (None, Some(tgt)) => {
+                self.hover_highlight_rect = Some(tgt);
+            }
+            (_, None) => {
+                self.hover_highlight_rect = None;
+            }
+        }
+
+        active
+    }
+
+    /// Open a floating right-click context menu for an app inside Launchpad,
+    /// or remove an app from an open folder overlay on right-click.
     pub fn handle_right_click(&mut self, x: f32, y: f32) -> PopupAction {
         self.drag_state = None;
         self.pending_power_confirm = None;
         let layout = self.build_layout();
-        let app_opt = match layout.hit_test(x, y) {
-            Some(LaunchpadHitTarget::PinnedApp(idx)) => {
-                self.visible_pinned().get(idx).copied().cloned()
+        if let Some(ov) = &layout.folder_overlay {
+            match layout.hit_test(x, y) {
+                Some(LaunchpadHitTarget::FolderApp(idx))
+                | Some(LaunchpadHitTarget::FolderAppRemove(idx)) => {
+                    let path_opt = self
+                        .folders
+                        .iter()
+                        .find(|f| f.id == ov.folder_id)
+                        .and_then(|f| f.app_paths.get(idx))
+                        .cloned();
+                    if let Some(path) = path_opt {
+                        if let Some(folders) = self.remove_app_from_folder(&ov.folder_id, &path) {
+                            return PopupAction::SaveLaunchpadFolders(folders);
+                        }
+                    }
+                }
+                Some(LaunchpadHitTarget::FolderBackdrop) | Some(LaunchpadHitTarget::FolderClose) => {
+                    self.open_folder_id = None;
+                }
+                _ => {}
             }
+            return PopupAction::None;
+        }
+        let app_opt = match layout.hit_test(x, y) {
+            Some(LaunchpadHitTarget::PinnedApp(idx)) => self.pinned_apps.get(idx).cloned(),
             Some(LaunchpadHitTarget::AllAppRow(idx))
             | Some(LaunchpadHitTarget::AllAppQuickPin(idx)) => {
                 self.visible_all_apps().get(idx).copied().cloned()
@@ -890,6 +1412,11 @@ impl LaunchpadState {
             }
             Some(LaunchpadHitTarget::TogglePinned) => {
                 self.pending_power_confirm = None;
+                if self.view_mode != LaunchpadViewMode::Pinned {
+                    self.view_slide_offset = -44.0;
+                    self.view_slide_vel = 0.0;
+                    self.hover_highlight_rect = None;
+                }
                 self.view_mode = LaunchpadViewMode::Pinned;
                 self.selected_zone = LaunchpadFocusZone::PinnedGrid;
                 self.selected_index = 0;
@@ -899,6 +1426,11 @@ impl LaunchpadState {
             }
             Some(LaunchpadHitTarget::ToggleAllApps) => {
                 self.pending_power_confirm = None;
+                if self.view_mode != LaunchpadViewMode::AllApps {
+                    self.view_slide_offset = 44.0;
+                    self.view_slide_vel = 0.0;
+                    self.hover_highlight_rect = None;
+                }
                 self.view_mode = LaunchpadViewMode::AllApps;
                 self.selected_zone = LaunchpadFocusZone::AllAppsList;
                 self.selected_index = 0;
@@ -906,9 +1438,54 @@ impl LaunchpadState {
                 self.scroll_target = 0.0;
                 PopupAction::None
             }
+            Some(LaunchpadHitTarget::PinnedFolder(fi)) => {
+                self.pending_power_confirm = None;
+                self.pending_quit_confirm = false;
+                if let Some(folder) = self.folders.get(fi) {
+                    self.open_folder_id = Some(folder.id.clone());
+                    self.folder_anim = 0.0;
+                    self.folder_vel = 0.0;
+                }
+                PopupAction::None
+            }
+            Some(LaunchpadHitTarget::FolderApp(idx)) => {
+                self.pending_power_confirm = None;
+                let path_opt = self
+                    .open_folder_id
+                    .as_deref()
+                    .and_then(|fid| self.folders.iter().find(|f| f.id == fid))
+                    .and_then(|f| f.app_paths.get(idx))
+                    .cloned();
+                self.open_folder_id = None;
+                path_opt
+                    .map(|path| PopupAction::LaunchApp { path, args: None })
+                    .unwrap_or(PopupAction::None)
+            }
+            Some(LaunchpadHitTarget::FolderAppRemove(idx)) => {
+                self.pending_power_confirm = None;
+                if let Some(fid) = self.open_folder_id.clone() {
+                    let path_opt = self
+                        .folders
+                        .iter()
+                        .find(|f| f.id == fid)
+                        .and_then(|f| f.app_paths.get(idx))
+                        .cloned();
+                    if let Some(path) = path_opt {
+                        if let Some(folders) = self.remove_app_from_folder(&fid, &path) {
+                            return PopupAction::SaveLaunchpadFolders(folders);
+                        }
+                    }
+                }
+                PopupAction::None
+            }
+            Some(LaunchpadHitTarget::FolderClose) | Some(LaunchpadHitTarget::FolderBackdrop) => {
+                self.open_folder_id = None;
+                PopupAction::None
+            }
+            Some(LaunchpadHitTarget::FolderCardBackground) => PopupAction::None,
             Some(LaunchpadHitTarget::PinnedApp(idx)) => {
                 self.pending_power_confirm = None;
-                self.visible_pinned()
+                self.pinned_apps
                     .get(idx)
                     .map(|app| PopupAction::LaunchApp {
                         path: app.path.clone(),
@@ -941,9 +1518,21 @@ impl LaunchpadState {
             }
             Some(LaunchpadHitTarget::QuickFolder(folder)) => {
                 self.pending_power_confirm = None;
+                self.pending_quit_confirm = false;
                 PopupAction::OpenPath(folder.resolve_target())
             }
+            Some(LaunchpadHitTarget::QuitNeuxButton) => {
+                self.pending_power_confirm = None;
+                if self.pending_quit_confirm {
+                    self.pending_quit_confirm = false;
+                    PopupAction::QuitApp
+                } else {
+                    self.pending_quit_confirm = true;
+                    PopupAction::None
+                }
+            }
             Some(LaunchpadHitTarget::PowerButton(action)) => {
+                self.pending_quit_confirm = false;
                 let requires_confirm = matches!(action, PowerAction::Restart | PowerAction::Shutdown);
                 if !requires_confirm {
                     self.pending_power_confirm = None;
@@ -958,6 +1547,7 @@ impl LaunchpadState {
             }
             Some(LaunchpadHitTarget::SearchBox) | None => {
                 self.pending_power_confirm = None;
+                self.pending_quit_confirm = false;
                 PopupAction::None
             }
         }
@@ -968,13 +1558,19 @@ impl LaunchpadState {
             self.context_menu = None;
             return PopupAction::None;
         }
-        let pinned_len = self.visible_pinned().len();
+        if self.open_folder_id.is_some() && matches!(key, PopupKey::Escape) {
+            self.open_folder_id = None;
+            return PopupAction::None;
+        }
+        let pinned_slots = self.visible_pinned_slots();
+        let pinned_len = pinned_slots.len();
         let all_len = self.visible_all_apps().len();
 
         match key {
             PopupKey::Escape => {
-                if self.pending_power_confirm.is_some() {
+                if self.pending_power_confirm.is_some() || self.pending_quit_confirm {
                     self.pending_power_confirm = None;
+                    self.pending_quit_confirm = false;
                     PopupAction::None
                 } else if !self.query.is_empty() {
                     self.query.clear();
@@ -1054,33 +1650,48 @@ impl LaunchpadState {
                 }
                 PopupAction::None
             }
-            PopupKey::Enter => {
-                let target = match self.selected_zone {
-                    LaunchpadFocusZone::PinnedGrid => {
-                        self.visible_pinned().get(self.selected_index).cloned()
+            PopupKey::Enter => match self.selected_zone {
+                LaunchpadFocusZone::PinnedGrid => match pinned_slots.get(self.selected_index) {
+                    Some(PinnedGridSlot::Folder(fi)) => {
+                        if let Some(folder) = self.folders.get(*fi) {
+                            self.open_folder_id = Some(folder.id.clone());
+                        }
+                        PopupAction::None
                     }
-                    LaunchpadFocusZone::AllAppsList => {
-                        self.visible_all_apps().get(self.selected_index).cloned()
-                    }
-                };
-                if let Some(app) = target {
-                    PopupAction::LaunchApp {
+                    Some(PinnedGridSlot::App(ai)) => self
+                        .pinned_apps
+                        .get(*ai)
+                        .map(|app| PopupAction::LaunchApp {
+                            path: app.path.clone(),
+                            args: None,
+                        })
+                        .unwrap_or(PopupAction::None),
+                    None => PopupAction::None,
+                },
+                LaunchpadFocusZone::AllAppsList => self
+                    .visible_all_apps()
+                    .get(self.selected_index)
+                    .map(|app| PopupAction::LaunchApp {
                         path: app.path.clone(),
                         args: None,
-                    }
-                } else {
-                    PopupAction::None
-                }
-            }
+                    })
+                    .unwrap_or(PopupAction::None),
+            },
             PopupKey::Tab => {
                 if self.view_mode == LaunchpadViewMode::Pinned && all_len > 0 {
                     self.view_mode = LaunchpadViewMode::AllApps;
+                    self.view_slide_offset = 44.0;
+                    self.view_slide_vel = 0.0;
+                    self.hover_highlight_rect = None;
                     self.selected_zone = LaunchpadFocusZone::AllAppsList;
                     self.selected_index = 0;
                     self.scroll_offset = 0.0;
                     self.scroll_target = 0.0;
                 } else if pinned_len > 0 {
                     self.view_mode = LaunchpadViewMode::Pinned;
+                    self.view_slide_offset = -44.0;
+                    self.view_slide_vel = 0.0;
+                    self.hover_highlight_rect = None;
                     self.selected_zone = LaunchpadFocusZone::PinnedGrid;
                     self.selected_index = 0;
                 }
@@ -1091,7 +1702,7 @@ impl LaunchpadState {
     }
 
     fn clamp_selection(&mut self) {
-        let pinned_len = self.visible_pinned().len();
+        let pinned_len = self.visible_pinned_slots().len();
         let all_len = self.visible_all_apps().len();
         if self.view_mode == LaunchpadViewMode::Pinned && pinned_len > 0 {
             self.selected_zone = LaunchpadFocusZone::PinnedGrid;
@@ -1204,6 +1815,9 @@ impl LaunchpadState {
                 theme.text_secondary
             },
         );
+        if refresh_hov && self.context_menu.is_none() {
+            push_launchpad_tooltip(&mut dl, layout.refresh_button, "Refresh Apps", true, theme);
+        }
 
         // Section header title
         let header_title = match layout.active_view {
@@ -1219,12 +1833,22 @@ impl LaunchpadState {
             TextWeight::SemiBold,
         ));
 
-        // Pinned / All Apps borderless segmented pill toggle on right
+        // Pinned / All Apps borderless segmented pill toggle on right with smooth sliding indicator
         dl.push_solid(
             layout.segment_track,
             [0.0, 0.0, 0.0, 0.24],
             layout.segment_track.height * 0.5,
         );
+        let seg_t = self.segment_anim.clamp(0.0, 1.0);
+        let active_pill_x = layout.segment_pinned.x
+            + (layout.segment_all_apps.x - layout.segment_pinned.x) * seg_t;
+        let active_pill = Rect::new(
+            active_pill_x,
+            layout.segment_pinned.y,
+            layout.segment_pinned.width,
+            layout.segment_pinned.height,
+        );
+        dl.push_solid(active_pill, theme.accent_soft, active_pill.height * 0.5);
         for (mode, rect, label, hit_target) in [
             (
                 LaunchpadViewMode::Pinned,
@@ -1241,9 +1865,7 @@ impl LaunchpadState {
         ] {
             let is_active = layout.active_view == mode;
             let is_hov = self.hovered.as_ref() == Some(&hit_target);
-            if is_active {
-                dl.push_solid(rect, theme.accent_soft, rect.height * 0.5);
-            } else if is_hov {
+            if !is_active && is_hov {
                 dl.push_solid(rect, theme.card_hover_bg, rect.height * 0.5);
             }
             dl.push_text(TextDrawItem::new(
@@ -1264,176 +1886,481 @@ impl LaunchpadState {
             ));
         }
 
-        // Main content: Pinned 6x3 grid OR Scrollable A-Z All Apps list
-        match layout.active_view {
-            LaunchpadViewMode::Pinned => {
-                let visible_pinned = self.visible_pinned();
-                if visible_pinned.is_empty() {
-                    dl.push_text(TextDrawItem::new(
-                        layout.all_apps_viewport,
-                        "No pinned apps match your search",
-                        13.0,
-                        theme.text_muted,
-                        TextAlign::Center,
-                        TextWeight::Regular,
-                    ));
+        // Main content: Inline Folder Overlay OR Pinned 6x3 grid OR Scrollable A-Z All Apps list
+        if let Some(ov) = &layout.folder_overlay {
+            let f_t = self.folder_anim.clamp(0.0, 1.0);
+            let scale = 0.90 + 0.10 * f_t;
+            let alpha_mul = 0.35 + 0.65 * f_t;
+            let cx = ov.card_rect.center_x();
+            let cy = ov.card_rect.center_y();
+            let scale_rect = |r: Rect| -> Rect {
+                let w = r.width * scale;
+                let h = r.height * scale;
+                let x = cx + (r.x - cx) * scale;
+                let y = cy + (r.y - cy) * scale;
+                Rect::new(x, y, w, h)
+            };
+            let card = scale_rect(ov.card_rect);
+            let header_rect = scale_rect(ov.header_rect);
+            let close_button = scale_rect(ov.close_button);
+            dl.push_bordered(
+                card,
+                [0.09, 0.10, 0.14, 0.94 * alpha_mul],
+                [
+                    theme.border_color[0],
+                    theme.border_color[1],
+                    theme.border_color[2],
+                    theme.border_color[3] * alpha_mul,
+                ],
+                1.0,
+                18.0,
+            );
+            let folder_app_paths: Vec<String> = self
+                .folders
+                .iter()
+                .find(|f| f.id == ov.folder_id)
+                .map(|f| f.app_paths.clone())
+                .unwrap_or_default();
+
+            // Folder header title + app count
+            let title_text = format!("{} ({})", ov.folder_name, folder_app_paths.len());
+            dl.push_text(TextDrawItem::new(
+                header_rect,
+                title_text,
+                15.0,
+                theme.text_primary,
+                TextAlign::Left,
+                TextWeight::SemiBold,
+            ));
+
+            // Close button (top-right of folder card)
+            let close_hov = self.hovered == Some(LaunchpadHitTarget::FolderClose);
+            dl.push_solid(
+                close_button,
+                if close_hov {
+                    theme.card_hover_bg
                 } else {
-                    for &(idx, cell, icon) in &layout.pinned_cells {
-                        let is_selected = self.selected_zone == LaunchpadFocusZone::PinnedGrid
-                            && self.selected_index == idx;
-                        let is_hovered =
-                            self.hovered == Some(LaunchpadHitTarget::PinnedApp(idx));
-                        let is_drag_target = self
-                            .drag_state
-                            .is_some_and(|d| d.moved && d.target_idx == Some(idx) && d.src_idx != idx);
+                    theme.card_bg
+                },
+                close_button.height * 0.5,
+            );
+            dl.push_icon(
+                Rect::new(
+                    close_button.center_x() - 5.5,
+                    close_button.center_y() - 5.5,
+                    11.0,
+                    11.0,
+                ),
+                SfIconKind::CloseX,
+                if close_hov {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
+                },
+            );
 
-                        if is_drag_target {
-                            dl.push_bordered(cell, theme.accent_soft, theme.accent, 1.5, 14.0);
-                        } else if is_selected {
-                            dl.push_solid(cell, theme.accent_soft, 14.0);
-                        } else if is_hovered {
-                            dl.push_solid(cell, theme.card_hover_bg, 14.0);
-                        }
+            // Hairline header divider
+            dl.push_solid(
+                Rect::new(
+                    card.x + 14.0,
+                    header_rect.bottom() + 2.0,
+                    card.width - 28.0,
+                    1.0,
+                ),
+                theme.divider_color,
+                0.5,
+            );
 
-                        if let Some(app) = visible_pinned.get(idx) {
-                            dl.push_app_icon(icon, app.path.clone(), app.path.clone(), 10.0);
-                            if !Path::new(&app.path).exists() {
-                                dl.push_solid(icon, theme.card_bg, 11.0);
-                                let monogram = app
-                                    .name
-                                    .chars()
-                                    .find(|c| c.is_alphanumeric())
-                                    .map(|c| c.to_ascii_uppercase().to_string())
-                                    .unwrap_or_else(|| "•".to_string());
-                                dl.push_text(TextDrawItem::new(
-                                    icon,
-                                    monogram,
-                                    18.0,
-                                    [1.0, 1.0, 1.0, 0.96],
-                                    TextAlign::Center,
-                                    TextWeight::Bold,
-                                ));
-                            }
-                            let label_rect = Rect::new(
-                                cell.x + 6.0,
-                                icon.bottom() + 6.0,
-                                cell.width - 12.0,
-                                20.0,
-                            );
-                            dl.push_text(TextDrawItem::new(
-                                label_rect,
-                                app.name.clone(),
-                                11.0,
-                                theme.text_primary,
-                                TextAlign::Center,
-                                TextWeight::Medium,
-                            ));
-                        }
-                    }
+            for &(idx, raw_cell, raw_icon, raw_remove_rect) in &ov.app_cells {
+                let cell = scale_rect(raw_cell);
+                let icon = scale_rect(raw_icon);
+                let remove_rect = scale_rect(raw_remove_rect);
+                let is_hov = self.hovered == Some(LaunchpadHitTarget::FolderApp(idx))
+                    || self.hovered == Some(LaunchpadHitTarget::FolderAppRemove(idx));
+                let is_rem_hov = self.hovered == Some(LaunchpadHitTarget::FolderAppRemove(idx));
+                if is_hov {
+                    dl.push_solid(cell, theme.card_hover_bg, 14.0);
                 }
-            }
-            LaunchpadViewMode::AllApps => {
-                let visible_all = self.visible_all_apps();
-                if visible_all.is_empty() {
-                    dl.push_text(TextDrawItem::new(
-                        layout.all_apps_viewport,
-                        "No apps found",
-                        13.0,
-                        theme.text_muted,
-                        TextAlign::Center,
-                        TextWeight::Regular,
-                    ));
-                } else {
-                    for &(letter, hrect) in &layout.all_apps_headers {
+                if let Some(path) = folder_app_paths.get(idx) {
+                    let app_name = self.display_name_for_path(path);
+                    dl.push_app_icon(icon, path.clone(), path.clone(), 10.0);
+                    if !Path::new(path).exists() {
+                        dl.push_solid(icon, theme.card_bg, 11.0);
+                        let monogram = app_name
+                            .chars()
+                            .find(|c| c.is_alphanumeric())
+                            .map(|c| c.to_ascii_uppercase().to_string())
+                            .unwrap_or_else(|| "•".to_string());
                         dl.push_text(TextDrawItem::new(
-                            hrect,
-                            letter.to_string(),
-                            11.0,
-                            theme.accent,
-                            TextAlign::Left,
+                            icon,
+                            monogram,
+                            18.0,
+                            [1.0, 1.0, 1.0, 0.96],
+                            TextAlign::Center,
                             TextWeight::Bold,
                         ));
                     }
-                    for &(idx, row, pin_rect) in &layout.all_apps_rows {
-                        let is_selected = self.selected_zone == LaunchpadFocusZone::AllAppsList
-                            && self.selected_index == idx;
-                        let is_row_hovered =
-                            self.hovered == Some(LaunchpadHitTarget::AllAppRow(idx));
-                        let is_pin_hovered =
-                            self.hovered == Some(LaunchpadHitTarget::AllAppQuickPin(idx));
-                        if is_selected {
-                            dl.push_solid(row, theme.accent_soft, 10.0);
-                        } else if is_row_hovered || is_pin_hovered {
-                            dl.push_solid(row, theme.card_hover_bg, 10.0);
-                        }
-                        if let Some(app) = visible_all.get(idx) {
-                            let row_icon = Rect::new(
-                                row.x + 10.0,
-                                row.y + (row.height - 24.0) * 0.5,
-                                24.0,
-                                24.0,
-                            );
-                            dl.push_app_icon(row_icon, app.path.clone(), app.path.clone(), 6.0);
-                            if !Path::new(&app.path).exists() {
-                                let monogram = app
-                                    .name
-                                    .chars()
-                                    .find(|c| c.is_alphanumeric())
-                                    .map(|c| c.to_ascii_uppercase().to_string())
-                                    .unwrap_or_else(|| "•".to_string());
-                                dl.push_text(TextDrawItem::new(
-                                    row_icon,
-                                    monogram,
-                                    12.0,
-                                    [1.0, 1.0, 1.0, 0.96],
-                                    TextAlign::Center,
-                                    TextWeight::Bold,
-                                ));
-                            }
-                            dl.push_text(TextDrawItem::new(
-                                Rect::new(
-                                    row_icon.right() + 12.0,
-                                    row.y,
-                                    (row.width - 172.0).max(80.0),
-                                    row.height,
-                                ),
-                                app.name.clone(),
-                                13.0,
-                                theme.text_primary,
-                                TextAlign::Left,
-                                TextWeight::Medium,
-                            ));
-                            let pinned = self.is_pinned_in_start(&app.path);
-                            if is_row_hovered || is_pin_hovered || pinned {
-                                let pin_bg = if is_pin_hovered {
-                                    theme.accent
-                                } else if pinned {
-                                    theme.accent_soft
-                                } else {
-                                    theme.card_bg
-                                };
-                                dl.push_solid(pin_rect, pin_bg, pin_rect.height * 0.5);
-                                dl.push_text(TextDrawItem::new(
-                                    pin_rect,
-                                    if pinned { "Pinned" } else { "+ Pin" },
-                                    10.5,
-                                    if is_pin_hovered || pinned {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_secondary
-                                    },
-                                    TextAlign::Center,
-                                    TextWeight::SemiBold,
-                                ));
+                    let label_rect = Rect::new(
+                        cell.x + 6.0,
+                        icon.bottom() + 6.0,
+                        cell.width - 12.0,
+                        20.0,
+                    );
+                    dl.push_text(TextDrawItem::new(
+                        label_rect,
+                        app_name,
+                        11.0,
+                        theme.text_primary,
+                        TextAlign::Center,
+                        TextWeight::Medium,
+                    ));
+
+                    // Compact "×" un-folder button in top-right of cell (always clickable, highlighted on hover)
+                    if is_hov {
+                        dl.push_solid(
+                            remove_rect,
+                            if is_rem_hov {
+                                theme.danger
                             } else {
+                                [1.0, 1.0, 1.0, 0.16]
+                            },
+                            remove_rect.height * 0.5,
+                        );
+                        dl.push_icon(
+                            Rect::new(
+                                remove_rect.center_x() - 4.5,
+                                remove_rect.center_y() - 4.5,
+                                9.0,
+                                9.0,
+                            ),
+                            SfIconKind::CloseX,
+                            [1.0, 1.0, 1.0, 0.95],
+                        );
+                    }
+                }
+            }
+
+            // Subtle footer hint
+            dl.push_text(TextDrawItem::new(
+                Rect::new(card.x + 12.0, card.bottom() - 24.0, card.width - 24.0, 18.0),
+                "Click app to launch  •  Right-click or × to remove  •  Esc to close",
+                10.0,
+                theme.text_muted,
+                TextAlign::Center,
+                TextWeight::Regular,
+            ));
+        } else {
+            let sx = self.view_slide_offset;
+            let shift_x = |r: Rect| -> Rect { Rect::new(r.x + sx, r.y, r.width, r.height) };
+            // Smooth gliding hover highlight pill drawn behind cells/rows
+            if let Some(hr) = self.hover_highlight_rect {
+                let radius = match layout.active_view {
+                    LaunchpadViewMode::Pinned => 14.0,
+                    LaunchpadViewMode::AllApps => 10.0,
+                };
+                dl.push_solid(shift_x(hr), theme.card_hover_bg, radius);
+            }
+            match layout.active_view {
+                LaunchpadViewMode::Pinned => {
+                    if layout.pinned_slots.is_empty() {
+                        dl.push_text(TextDrawItem::new(
+                            layout.all_apps_viewport,
+                            "No pinned apps match your search",
+                            13.0,
+                            theme.text_muted,
+                            TextAlign::Center,
+                            TextWeight::Regular,
+                        ));
+                    } else {
+                        for &(slot_idx, raw_cell, raw_icon) in &layout.pinned_cells {
+                            let cell = shift_x(raw_cell);
+                            let icon = shift_x(raw_icon);
+                            let is_selected = self.selected_zone == LaunchpadFocusZone::PinnedGrid
+                                && self.selected_index == slot_idx;
+                            match layout.pinned_slots.get(slot_idx) {
+                                Some(PinnedGridSlot::Folder(fi)) => {
+                                    let is_hovered =
+                                        self.hovered == Some(LaunchpadHitTarget::PinnedFolder(*fi));
+                                    let is_drag_target = self.drag_state.is_some_and(|d| {
+                                        d.moved && d.target_folder_idx == Some(*fi)
+                                    });
+                                    if is_drag_target {
+                                        dl.push_bordered(
+                                            cell,
+                                            theme.accent_soft,
+                                            theme.accent,
+                                            1.5,
+                                            14.0,
+                                        );
+                                        push_launchpad_tooltip(
+                                            &mut dl,
+                                            cell,
+                                            "Add to Folder",
+                                            false,
+                                            theme,
+                                        );
+                                    } else if is_selected {
+                                        dl.push_solid(cell, theme.accent_soft, 14.0);
+                                    } else if is_hovered && self.hover_highlight_rect.is_none() {
+                                        dl.push_solid(cell, theme.card_hover_bg, 14.0);
+                                    }
+
+                                    if let Some(folder) = self.folders.get(*fi) {
+                                        // Sleek frosted 2x2 mini-icon preview container
+                                        dl.push_bordered(
+                                            icon,
+                                            [1.0, 1.0, 1.0, 0.11],
+                                            [1.0, 1.0, 1.0, 0.22],
+                                            1.0,
+                                            11.0,
+                                        );
+                                        let mini_size = 15.0;
+                                        let mini_gap = 2.0;
+                                        let mini_pad = (icon.width - (mini_size * 2.0 + mini_gap)) * 0.5;
+                                        for (mi, app_path) in
+                                            folder.app_paths.iter().take(4).enumerate()
+                                        {
+                                            let mrow = mi / 2;
+                                            let mcol = mi % 2;
+                                            let mr = Rect::new(
+                                                icon.x + mini_pad + mcol as f32 * (mini_size + mini_gap),
+                                                icon.y + mini_pad + mrow as f32 * (mini_size + mini_gap),
+                                                mini_size,
+                                                mini_size,
+                                            );
+                                            dl.push_app_icon(
+                                                mr,
+                                                app_path.clone(),
+                                                app_path.clone(),
+                                                4.0,
+                                            );
+                                            if !Path::new(app_path).exists() {
+                                                dl.push_solid(mr, [1.0, 1.0, 1.0, 0.16], 4.0);
+                                                let mini_name =
+                                                    self.display_name_for_path(app_path);
+                                                let monogram = mini_name
+                                                    .chars()
+                                                    .find(|c| c.is_alphanumeric())
+                                                    .map(|c| c.to_ascii_uppercase().to_string())
+                                                    .unwrap_or_else(|| "•".to_string());
+                                                dl.push_text(TextDrawItem::new(
+                                                    mr,
+                                                    monogram,
+                                                    8.5,
+                                                    [1.0, 1.0, 1.0, 0.94],
+                                                    TextAlign::Center,
+                                                    TextWeight::Bold,
+                                                ));
+                                            }
+                                        }
+                                        let label_rect = Rect::new(
+                                            cell.x + 6.0,
+                                            icon.bottom() + 6.0,
+                                            cell.width - 12.0,
+                                            20.0,
+                                        );
+                                        dl.push_text(TextDrawItem::new(
+                                            label_rect,
+                                            folder.name.clone(),
+                                            11.0,
+                                            theme.text_primary,
+                                            TextAlign::Center,
+                                            TextWeight::Medium,
+                                        ));
+                                    }
+                                }
+                                Some(PinnedGridSlot::App(ai)) => {
+                                    let is_hovered =
+                                        self.hovered == Some(LaunchpadHitTarget::PinnedApp(*ai));
+                                    let is_drag_target = self.drag_state.is_some_and(|d| {
+                                        d.moved && d.target_idx == Some(*ai) && d.src_idx != *ai
+                                    });
+                                    let is_create_folder_target = is_drag_target
+                                        && self
+                                            .drag_state
+                                            .is_some_and(|d| d.center_overlap);
+
+                                    if is_drag_target {
+                                        dl.push_bordered(
+                                            cell,
+                                            theme.accent_soft,
+                                            theme.accent,
+                                            1.5,
+                                            14.0,
+                                        );
+                                        if is_create_folder_target {
+                                            push_launchpad_tooltip(
+                                                &mut dl,
+                                                cell,
+                                                "Create Folder",
+                                                false,
+                                                theme,
+                                            );
+                                        }
+                                    } else if is_selected {
+                                        dl.push_solid(cell, theme.accent_soft, 14.0);
+                                    } else if is_hovered && self.hover_highlight_rect.is_none() {
+                                        dl.push_solid(cell, theme.card_hover_bg, 14.0);
+                                    }
+
+                                    if let Some(app) = self.pinned_apps.get(*ai) {
+                                        dl.push_app_icon(
+                                            icon,
+                                            app.path.clone(),
+                                            app.path.clone(),
+                                            10.0,
+                                        );
+                                        if !Path::new(&app.path).exists() {
+                                            dl.push_solid(icon, theme.card_bg, 11.0);
+                                            let monogram = app
+                                                .name
+                                                .chars()
+                                                .find(|c| c.is_alphanumeric())
+                                                .map(|c| c.to_ascii_uppercase().to_string())
+                                                .unwrap_or_else(|| "•".to_string());
+                                            dl.push_text(TextDrawItem::new(
+                                                icon,
+                                                monogram,
+                                                18.0,
+                                                [1.0, 1.0, 1.0, 0.96],
+                                                TextAlign::Center,
+                                                TextWeight::Bold,
+                                            ));
+                                        }
+                                        let label_rect = Rect::new(
+                                            cell.x + 6.0,
+                                            icon.bottom() + 6.0,
+                                            cell.width - 12.0,
+                                            20.0,
+                                        );
+                                        dl.push_text(TextDrawItem::new(
+                                            label_rect,
+                                            app.name.clone(),
+                                            11.0,
+                                            theme.text_primary,
+                                            TextAlign::Center,
+                                            TextWeight::Medium,
+                                        ));
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                LaunchpadViewMode::AllApps => {
+                    let visible_all = self.visible_all_apps();
+                    if visible_all.is_empty() {
+                        dl.push_text(TextDrawItem::new(
+                            layout.all_apps_viewport,
+                            "No apps found",
+                            13.0,
+                            theme.text_muted,
+                            TextAlign::Center,
+                            TextWeight::Regular,
+                        ));
+                    } else {
+                        for &(letter, raw_hrect) in &layout.all_apps_headers {
+                            let hrect = shift_x(raw_hrect);
+                            dl.push_text(TextDrawItem::new(
+                                hrect,
+                                letter.to_string(),
+                                11.0,
+                                theme.accent,
+                                TextAlign::Left,
+                                TextWeight::Bold,
+                            ));
+                        }
+                        for &(idx, raw_row, raw_pin_rect) in &layout.all_apps_rows {
+                            let row = shift_x(raw_row);
+                            let pin_rect = shift_x(raw_pin_rect);
+                            let is_selected = self.selected_zone == LaunchpadFocusZone::AllAppsList
+                                && self.selected_index == idx;
+                            let is_row_hovered =
+                                self.hovered == Some(LaunchpadHitTarget::AllAppRow(idx));
+                            let is_pin_hovered =
+                                self.hovered == Some(LaunchpadHitTarget::AllAppQuickPin(idx));
+                            if is_selected {
+                                dl.push_solid(row, theme.accent_soft, 10.0);
+                            } else if (is_row_hovered || is_pin_hovered)
+                                && self.hover_highlight_rect.is_none()
+                            {
+                                dl.push_solid(row, theme.card_hover_bg, 10.0);
+                            }
+                            if let Some(app) = visible_all.get(idx) {
+                                let row_icon = Rect::new(
+                                    row.x + 10.0,
+                                    row.y + (row.height - 24.0) * 0.5,
+                                    24.0,
+                                    24.0,
+                                );
+                                dl.push_app_icon(
+                                    row_icon,
+                                    app.path.clone(),
+                                    app.path.clone(),
+                                    6.0,
+                                );
+                                if !Path::new(&app.path).exists() {
+                                    let monogram = app
+                                        .name
+                                        .chars()
+                                        .find(|c| c.is_alphanumeric())
+                                        .map(|c| c.to_ascii_uppercase().to_string())
+                                        .unwrap_or_else(|| "•".to_string());
+                                    dl.push_text(TextDrawItem::new(
+                                        row_icon,
+                                        monogram,
+                                        12.0,
+                                        [1.0, 1.0, 1.0, 0.96],
+                                        TextAlign::Center,
+                                        TextWeight::Bold,
+                                    ));
+                                }
                                 dl.push_text(TextDrawItem::new(
-                                    Rect::new(row.right() - 104.0, row.y, 92.0, row.height),
-                                    app.category.clone(),
-                                    11.0,
-                                    theme.text_muted,
-                                    TextAlign::Right,
-                                    TextWeight::Regular,
+                                    Rect::new(
+                                        row_icon.right() + 12.0,
+                                        row.y,
+                                        (row.width - 172.0).max(80.0),
+                                        row.height,
+                                    ),
+                                    app.name.clone(),
+                                    13.0,
+                                    theme.text_primary,
+                                    TextAlign::Left,
+                                    TextWeight::Medium,
                                 ));
+                                let pinned = self.is_pinned_in_start(&app.path);
+                                if is_row_hovered || is_pin_hovered || pinned {
+                                    let pin_bg = if is_pin_hovered {
+                                        theme.accent
+                                    } else if pinned {
+                                        theme.accent_soft
+                                    } else {
+                                        theme.card_bg
+                                    };
+                                    dl.push_solid(pin_rect, pin_bg, pin_rect.height * 0.5);
+                                    dl.push_text(TextDrawItem::new(
+                                        pin_rect,
+                                        if pinned { "Pinned" } else { "+ Pin" },
+                                        10.5,
+                                        if is_pin_hovered || pinned {
+                                            theme.text_primary
+                                        } else {
+                                            theme.text_secondary
+                                        },
+                                        TextAlign::Center,
+                                        TextWeight::SemiBold,
+                                    ));
+                                } else {
+                                    dl.push_text(TextDrawItem::new(
+                                        Rect::new(row.right() - 104.0, row.y, 92.0, row.height),
+                                        app.category.clone(),
+                                        11.0,
+                                        theme.text_muted,
+                                        TextAlign::Right,
+                                        TextWeight::Regular,
+                                    ));
+                                }
                             }
                         }
                     }
@@ -1552,17 +2479,52 @@ impl LaunchpadState {
                     theme.text_secondary
                 },
             );
-            if is_hov {
-                let tip = Rect::new(rect.center_x() - 36.0, rect.y - 24.0, 72.0, 20.0);
-                dl.push_overlay_solid(tip, [0.06, 0.07, 0.10, 0.92], 6.0);
-                dl.push_overlay_text(TextDrawItem::new(
-                    tip,
-                    folder.label(),
-                    10.0,
-                    theme.text_primary,
-                    TextAlign::Center,
-                    TextWeight::Medium,
-                ));
+            if is_hov && self.context_menu.is_none() {
+                push_launchpad_tooltip(&mut dl, rect, folder.label(), false, theme);
+            }
+        }
+
+        // Soft red "Quit Neux" pill button to the left of Power icons (2-click confirm)
+        {
+            let qr = layout.quit_neux_button;
+            let is_armed = self.pending_quit_confirm;
+            let is_hov = self.hovered == Some(LaunchpadHitTarget::QuitNeuxButton);
+            let bg = if is_armed {
+                [1.0, 0.27, 0.23, 0.38]
+            } else if is_hov {
+                [1.0, 0.27, 0.23, 0.24]
+            } else {
+                [1.0, 0.27, 0.23, 0.14]
+            };
+            dl.push_solid(qr, bg, qr.height * 0.5);
+            dl.push_icon(
+                Rect::new(qr.x + 11.0, qr.center_y() - 6.0, 12.0, 12.0),
+                SfIconKind::CloseX,
+                if is_armed || is_hov {
+                    [1.0, 0.45, 0.42, 1.0]
+                } else {
+                    theme.danger
+                },
+            );
+            dl.push_text(TextDrawItem::new(
+                Rect::new(qr.x + 25.0, qr.y, qr.width - 31.0, qr.height),
+                if is_armed { "Confirm?" } else { "Quit Neux" },
+                11.0,
+                if is_armed {
+                    [1.0, 0.92, 0.92, 1.0]
+                } else {
+                    theme.text_primary
+                },
+                TextAlign::Center,
+                TextWeight::SemiBold,
+            ));
+            if is_hov && self.context_menu.is_none() {
+                let tip_label = if is_armed {
+                    "Click again to Quit Neux"
+                } else {
+                    "Quit Neux & Restore Taskbar"
+                };
+                push_launchpad_tooltip(&mut dl, qr, tip_label, false, theme);
             }
         }
 
@@ -1596,6 +2558,17 @@ impl LaunchpadState {
                 sf_kind,
                 icon_color,
             );
+            if is_hovered && self.context_menu.is_none() {
+                let tip_label = match (action, is_armed) {
+                    (PowerAction::Lock, _) => "Lock",
+                    (PowerAction::Sleep, _) => "Sleep",
+                    (PowerAction::Restart, false) => "Restart",
+                    (PowerAction::Restart, true) => "Confirm Restart?",
+                    (PowerAction::Shutdown, false) => "Shut Down",
+                    (PowerAction::Shutdown, true) => "Confirm Shut Down?",
+                };
+                push_launchpad_tooltip(&mut dl, rect, tip_label, false, theme);
+            }
         }
 
         // Floating right-click context menu overlay (drawn in overlay layer above all icons/text)
@@ -1651,6 +2624,35 @@ impl LaunchpadState {
 
         dl
     }
+}
+
+/// Draw a crisp floating overlay tooltip clamped within the Launchpad horizontal bounds.
+fn push_launchpad_tooltip(
+    dl: &mut PopupDrawList,
+    anchor: Rect,
+    text: &str,
+    place_below: bool,
+    theme: &PopupTheme,
+) {
+    let tip_w = (text.len() as f32 * 6.2 + 18.0).clamp(52.0, 210.0);
+    let tip_h = 22.0;
+    let tip_x = (anchor.center_x() - tip_w * 0.5)
+        .clamp(PANEL_PAD, (LAUNCHPAD_WIDTH - PANEL_PAD - tip_w).max(PANEL_PAD));
+    let tip_y = if place_below {
+        (anchor.bottom() + 6.0).min(LAUNCHPAD_HEIGHT - PANEL_PAD - tip_h)
+    } else {
+        (anchor.y - tip_h - 4.0).max(PANEL_PAD)
+    };
+    let tip = Rect::new(tip_x, tip_y, tip_w, tip_h);
+    dl.push_overlay_solid(tip, [0.06, 0.07, 0.10, 0.94], 6.0);
+    dl.push_overlay_text(TextDrawItem::new(
+        tip,
+        text.to_string(),
+        10.0,
+        theme.text_primary,
+        TextAlign::Center,
+        TextWeight::Medium,
+    ));
 }
 
 /// Scan standard Windows Start Menu `Programs` directories for `.lnk` shortcuts.
@@ -1979,12 +2981,12 @@ mod tests {
         let layout = lp.build_layout();
         assert!(layout.max_scroll > 0.0);
 
-        // Drag pinned app 0 onto pinned app 2
+        // Drag pinned app 0 onto the left edge of pinned app 2 to reorder
         let (_, c0, _) = layout.pinned_cells[0];
         let (_, c2, _) = layout.pinned_cells[2];
         let first_name = lp.pinned_apps[0].name.clone();
         lp.begin_drag(c0.center_x(), c0.center_y());
-        lp.handle_pointer_move(c2.center_x(), c2.center_y());
+        lp.handle_pointer_move(c2.x + 6.0, c2.center_y());
         let drag_action = lp.end_drag();
         assert!(matches!(drag_action, Some(PopupAction::SaveLaunchpadPins(_))));
         assert_eq!(lp.pinned_apps[2].name, first_name);
@@ -2010,5 +3012,185 @@ mod tests {
             ),
             PopupAction::RefreshLaunchpadIndex
         );
+    }
+
+    #[test]
+    fn launchpad_app_folders_create_add_open_launch_and_unfolder() {
+        let mut lp = sample_launchpad();
+        let layout = lp.build_layout();
+        let (_, c0, _) = layout.pinned_cells[0];
+        let (_, c1, _) = layout.pinned_cells[1];
+        let app0_path = lp.pinned_apps[0].path.clone();
+        let app1_path = lp.pinned_apps[1].path.clone();
+        let app2_path = lp.pinned_apps[2].path.clone();
+
+        // 1. Drag app 0 onto the CENTER of app 1 -> creates a new folder
+        lp.begin_drag(c0.center_x(), c0.center_y());
+        lp.handle_pointer_move(c1.center_x(), c1.center_y());
+        assert!(lp.drag_state.unwrap().center_overlap);
+        let action = lp.end_drag();
+        assert!(matches!(action, Some(PopupAction::SaveLaunchpadFolders(ref f)) if f.len() == 1));
+        assert_eq!(lp.folders.len(), 1);
+        assert_eq!(lp.folders[0].app_paths, vec![app1_path.clone(), app0_path.clone()]);
+
+        // 2. Folder renders as 2x2 preview in slot 0; drag app 2 onto folder to add it
+        let layout2 = lp.build_layout();
+        assert!(matches!(layout2.pinned_slots[0], PinnedGridSlot::Folder(0)));
+        let (_, folder_cell, _) = layout2.pinned_cells[0];
+        let (_, app2_cell, _) = layout2.pinned_cells[1]; // app 2 is now first loose app
+        lp.begin_drag(app2_cell.center_x(), app2_cell.center_y());
+        lp.handle_pointer_move(folder_cell.center_x(), folder_cell.center_y());
+        let add_action = lp.end_drag();
+        assert!(matches!(add_action, Some(PopupAction::SaveLaunchpadFolders(_))));
+        assert_eq!(lp.folders[0].app_paths.len(), 3);
+        assert!(lp.folders[0].app_paths.contains(&app2_path));
+
+        // 3. Click folder -> opens inline overlay grid
+        let layout3 = lp.build_layout();
+        let (_, fcell, _) = layout3.pinned_cells[0];
+        assert_eq!(lp.handle_click(fcell.center_x(), fcell.center_y()), PopupAction::None);
+        assert_eq!(lp.open_folder_id.as_deref(), Some(lp.folders[0].id.as_str()));
+
+        // Verify draw list renders folder apps inside overlay
+        let dl = lp.build_draw_list(&PopupTheme::default());
+        assert_eq!(dl.app_icons.len(), 3);
+
+        // 4. Right-click 3rd app inside folder overlay -> un-folders it (2 remain)
+        let ov = lp.build_layout().folder_overlay.expect("folder overlay open");
+        assert_eq!(ov.app_cells.len(), 3);
+        let (_, cell_in_folder, _, _) = ov.app_cells[2];
+        let rem_action = lp.handle_right_click(cell_in_folder.center_x(), cell_in_folder.center_y());
+        assert!(matches!(rem_action, PopupAction::SaveLaunchpadFolders(_)));
+        assert_eq!(lp.folders[0].app_paths.len(), 2);
+
+        // 5. Click app inside folder overlay -> launches app and closes overlay
+        let ov2 = lp.build_layout().folder_overlay.unwrap();
+        let (_, cell0_in_folder, _, _) = ov2.app_cells[0];
+        let launch_action = lp.handle_click(cell0_in_folder.center_x(), cell0_in_folder.center_y());
+        assert_eq!(
+            launch_action,
+            PopupAction::LaunchApp {
+                path: app1_path,
+                args: None,
+            }
+        );
+        assert!(lp.open_folder_id.is_none());
+
+        // 6. Re-open folder and click Escape -> closes overlay without closing Launchpad
+        lp.open_folder_id = Some(lp.folders[0].id.clone());
+        assert_eq!(lp.handle_key(PopupKey::Escape), PopupAction::None);
+        assert!(lp.open_folder_id.is_none());
+
+        // 7. Re-open folder and click Remove button -> dissolves folder when <= 1 app remains
+        lp.open_folder_id = Some(lp.folders[0].id.clone());
+        let ov3 = lp.build_layout().folder_overlay.unwrap();
+        let (_, _, _, rem_btn) = ov3.app_cells[0];
+        let dissolve_action = lp.handle_click(rem_btn.center_x(), rem_btn.center_y());
+        assert!(matches!(dissolve_action, PopupAction::SaveLaunchpadFolders(ref f) if f.is_empty()));
+        assert!(lp.folders.is_empty());
+        assert!(lp.open_folder_id.is_none());
+    }
+
+    #[test]
+    fn launchpad_hover_tooltips_render_for_refresh_quit_and_power_buttons() {
+        let mut lp = sample_launchpad();
+        let layout = lp.build_layout();
+        let theme = PopupTheme::default();
+
+        // Refresh button tooltip
+        lp.handle_pointer_move(
+            layout.refresh_button.center_x(),
+            layout.refresh_button.center_y(),
+        );
+        let dl_refresh = lp.build_draw_list(&theme);
+        assert!(dl_refresh.overlay_texts.iter().any(|t| t.text == "Refresh Apps"));
+        assert!(!dl_refresh.overlay_quads.is_empty());
+
+        // Quit Neux button tooltip
+        lp.handle_pointer_move(
+            layout.quit_neux_button.center_x(),
+            layout.quit_neux_button.center_y(),
+        );
+        let dl_quit = lp.build_draw_list(&theme);
+        assert!(dl_quit
+            .overlay_texts
+            .iter()
+            .any(|t| t.text == "Quit Neux & Restore Taskbar"));
+
+        // Power buttons tooltips (normal & armed confirm)
+        for (action, expected) in [
+            (PowerAction::Lock, "Lock"),
+            (PowerAction::Sleep, "Sleep"),
+            (PowerAction::Restart, "Restart"),
+            (PowerAction::Shutdown, "Shut Down"),
+        ] {
+            let rect = layout
+                .power_buttons
+                .iter()
+                .find(|(a, _)| *a == action)
+                .unwrap()
+                .1;
+            lp.handle_pointer_move(rect.center_x(), rect.center_y());
+            let dl_p = lp.build_draw_list(&theme);
+            assert!(
+                dl_p.overlay_texts.iter().any(|t| t.text == expected),
+                "missing tooltip {expected}"
+            );
+        }
+
+        // Arm Shutdown -> tooltip changes to "Confirm Shut Down?"
+        let sd_rect = layout
+            .power_buttons
+            .iter()
+            .find(|(a, _)| *a == PowerAction::Shutdown)
+            .unwrap()
+            .1;
+        lp.pending_power_confirm = Some(PowerAction::Shutdown);
+        lp.handle_pointer_move(sd_rect.center_x(), sd_rect.center_y());
+        let dl_armed = lp.build_draw_list(&theme);
+        assert!(dl_armed
+            .overlay_texts
+            .iter()
+            .any(|t| t.text == "Confirm Shut Down?"));
+    }
+
+    #[test]
+    fn launchpad_step_anim_converges_cleanly_for_segment_view_folder_and_hover() {
+        let mut lp = sample_launchpad();
+        let layout = lp.build_layout();
+
+        // Initially settled
+        assert!(!lp.step_anim(0.016));
+
+        // Switch Pinned -> All Apps triggers segment_anim + view_slide_offset
+        lp.handle_click(
+            layout.segment_all_apps.center_x(),
+            layout.segment_all_apps.center_y(),
+        );
+        assert!(lp.view_slide_offset > 0.0);
+        assert!(lp.step_anim(0.016));
+        for _ in 0..120 {
+            if !lp.step_anim(0.016) {
+                break;
+            }
+        }
+        assert!(!lp.step_anim(0.016));
+        assert!((lp.segment_anim - 1.0).abs() < 0.01);
+        assert_eq!(lp.view_slide_offset, 0.0);
+
+        // Create and open a folder -> folder_anim zooms smoothly 0.0 -> 1.0 and settles
+        lp.view_mode = LaunchpadViewMode::Pinned;
+        lp.create_folder_from_apps(0, 1);
+        lp.open_folder_id = Some(lp.folders[0].id.clone());
+        lp.folder_anim = 0.0;
+        assert!(lp.step_anim(0.016));
+        assert!(lp.folder_anim > 0.0);
+        for _ in 0..120 {
+            if !lp.step_anim(0.016) {
+                break;
+            }
+        }
+        assert!(!lp.step_anim(0.016));
+        assert!((lp.folder_anim - 1.0).abs() < 0.01);
     }
 }

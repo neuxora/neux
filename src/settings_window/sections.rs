@@ -83,6 +83,8 @@ pub enum Action {
     InstallUpdate,
     Preview(PreviewKind),
     ResetWidgetOrder,
+    ExportSettings,
+    ImportSettings,
 }
 
 /// Interactive compact-state preview modes inside the Appearance Live Liquid Glass Preview Card.
@@ -105,6 +107,7 @@ pub const PREVIEW_MODES: [PreviewMode; 5] = [
 ];
 
 impl PreviewMode {
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             PreviewMode::Idle => "Idle",
@@ -168,8 +171,6 @@ pub enum Ctl {
     KeyValue(&'static str),
     Version,
     Button(&'static str, Action),
-    /// Tiny live preview of the island shape (Notch / Pill) with the glass tint.
-    ShapePreview,
     /// Visual 13-theme swatch grid for Dock Optics.
     ThemeGrid(&'static str),
 }
@@ -219,6 +220,26 @@ const fn group_row(group: &'static str, label: &'static str, ctl: Ctl) -> Row {
     Row { label, ctl, group: Some(group), badge: None }
 }
 
+const fn badged_row(
+    group: Option<&'static str>,
+    label: &'static str,
+    ctl: Ctl,
+    icon: Icon,
+    color: Rgba,
+) -> Row {
+    Row { label, ctl, group, badge: Some((icon, color)) }
+}
+
+const fn badged_toggle(
+    group: Option<&'static str>,
+    label: &'static str,
+    path: &'static str,
+    icon: Icon,
+    color: Rgba,
+) -> Row {
+    Row { label, ctl: Ctl::Toggle(path), group, badge: Some((icon, color)) }
+}
+
 const fn badged_preview_row(
     group: Option<&'static str>,
     label: &'static str,
@@ -237,10 +258,6 @@ const fn badged_preview_row(
 
 const fn toggle(label: &'static str, path: &'static str) -> Row {
     row(label, Ctl::Toggle(path))
-}
-
-const fn group_toggle(group: &'static str, label: &'static str, path: &'static str) -> Row {
-    group_row(group, label, Ctl::Toggle(path))
 }
 
 const fn slider(label: &'static str, path: &'static str, min: f32, max: f32, step: f32, suffix: &'static str) -> Row {
@@ -376,6 +393,16 @@ const PHOTO_ASPECT_OPTS: Opts = &[
     ("4:3", "wide43"),
     ("16:9", "wide169"),
 ];
+const SCENARIO_OPTS: Opts = &[
+    ("Normal", "normal"),
+    ("Work", "work"),
+    ("Gaming", "gaming"),
+];
+const SPOTLIGHT_HOTKEY_OPTS: Opts = &[
+    ("Ctrl + Space", "ctrl_space"),
+    ("Alt + Space", "alt_space"),
+    ("Ctrl + Alt + L", "ctrl_alt_l"),
+];
 const SHORTCUT_OPTS: Opts = &[
     ("Ask Neux", "ask"),
     ("Smart OCR", "ocr"),
@@ -394,37 +421,42 @@ const SHORTCUT_OPTS: Opts = &[
 pub fn rows(section: Section) -> Vec<Row> {
     match section {
         Section::General => vec![
-            group_row("USER PROFILE", "Display name", Ctl::Text("/general/profileName", "Your name")),
-            row("Avatar image", Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF")),
-            group_toggle("STARTUP & SIZE", "Start with Windows", "/general/launchAtStartup"),
+            badged_row(Some("USER PROFILE"), "Display name", Ctl::Text("/general/profileName", "Your name"), Icon::Settings, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, "Avatar image", Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF"), Icon::Camera, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_toggle(Some("STARTUP & SIZE"), "Start with Windows", "/general/launchAtStartup", Icon::Storm, Rgba::hex(0x30D158, 1.0)),
             row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
             toggle("Minimal idle strip", "/general/minimal"),
             toggle("Compact System Pulse", "/general/compactSysPulse"),
-            group_row("DISPLAY & MONITOR", "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS)),
+            badged_row(Some("DISPLAY & MONITOR"), "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS), Icon::Brightness, Rgba::hex(0x0A84FF, 1.0)),
             row("Monitor", Ctl::Monitor),
-            group_toggle("EXPERIENCE", "Neux mascot", "/general/mascot"),
+            badged_toggle(Some("EXPERIENCE"), "Neux mascot", "/general/mascot", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
             toggle("Live Activities", "/general/liveActivities"),
             toggle("Downloads as activities (restart)", "/general/downloadActivities"),
             toggle("Local API (restart)", "/general/localApi"),
-            group_toggle("CLOCK & INTERACTION", "Date & time", "/general/showClock"),
+            badged_toggle(Some("CLOCK & INTERACTION"), "Date & time", "/general/showClock", Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
             row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
             toggle("Reminder sounds", "/general/sound"),
             toggle("Island gestures", "/general/gestures"),
             toggle("Context awareness", "/general/contextAware"),
             toggle("Hide in full screen", "/general/hideFullscreen"),
             toggle("Hide from screenshots", "/general/hideFromCapture"),
+            badged_toggle(Some("THEME & PROFILES"), "Follow Windows theme", "/general/followWindowsTheme", Icon::Sun, Rgba::hex(0xFFD60A, 1.0)),
+            badged_row(None, "Scenario profile", Ctl::Seg("/general/scenarioProfile", SCENARIO_OPTS), Icon::Grid, Rgba::hex(0x30D158, 1.0)),
+            toggle("Auto Gaming Mode in fullscreen", "/general/autoGamingMode"),
+            badged_row(Some("BACKUP & RESTORE"), "Export settings (.json)", Ctl::Button("Export", Action::ExportSettings), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, "Import settings (.json)", Ctl::Button("Import", Action::ImportSettings), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
         ],
         Section::Dock => vec![
-            group_toggle("DOCK & ISLAND", "Enable Neux Dock", "/dock/enabled"),
+            badged_toggle(Some("DOCK & ISLAND"), "Enable Neux Dock", "/dock/enabled", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
             toggle("Hide Windows taskbar", "/dock/hide_windows_taskbar"),
             toggle("Show top Dynamic Island", "/general/islandEnabled"),
-            group_row("POSITION & AUTO-HIDE", "Screen edge", Ctl::Seg("/dock/edge", DOCK_EDGE_OPTS)),
+            badged_row(Some("POSITION & AUTO-HIDE"), "Screen edge", Ctl::Seg("/dock/edge", DOCK_EDGE_OPTS), Icon::External, Rgba::hex(0x30D158, 1.0)),
             row("Active monitors", Ctl::Seg("/dock/monitors", DOCK_MONITOR_OPTS)),
             toggle("Auto-hide", "/dock/auto_hide"),
             row("Bar size preset", Ctl::Seg("/dock/bar_size", BAR_SIZE_PRESET_OPTS)),
             slider("Bar height", "/dock/bar_size", 36.0, 80.0, 2.0, " px"),
             slider("Floating margin", "/dock/floating_margin", 0.0, 32.0, 1.0, " px"),
-            group_toggle("MOTION & INTERACTION", "Hover magnification", "/dock/hover_magnification"),
+            badged_toggle(Some("MOTION & INTERACTION"), "Hover magnification", "/dock/hover_magnification", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
             slider("Magnification strength", "/dock/magnification_scale", 1.0, 2.0, 0.05, "x"),
             toggle("Launch bounce", "/dock/launch_bounce"),
             toggle("Alt+Tab Switcher", "/dock/alt_tab_switcher"),
@@ -433,6 +465,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Hover live thumbnails", "/dock/hover_live_previews"),
             toggle("24-hour clock", "/dock/widgets/clock_24h"),
             toggle("Show seconds", "/dock/widgets/clock_seconds"),
+            badged_row(None, "Spotlight hotkey", Ctl::Seg("/general/spotlightHotkey", SPOTLIGHT_HOTKEY_OPTS), Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
             row("Emergency restore", Ctl::KeyValue("Ctrl + Alt + Shift + R")),
             group_row("DOCK GLASS OPTICS", "", Ctl::ThemeGrid("/dock/glass/theme")),
             group_slider("SURFACE OPTICS", "Frost", "/dock/glass/frost", 0.0, 1.0, 0.02, ""),
@@ -443,7 +476,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             slider("Opacity", "/dock/glass/opacity", 0.2, 1.0, 0.02, ""),
             group_row("ACCENT & BRANDING", "Accent color", Ctl::Text("/dock/glass/accent_hex", "#RRGGBB")),
             row("Custom Start icon / GIF", Ctl::FilePath("/dock/glass/custom_start_icon", "PNG / GIF")),
-            group_toggle("DOCK WIDGETS", "Spotlight Search", "/dock/widgets/spotlight"),
+            badged_toggle(Some("DOCK WIDGETS"), "Spotlight Search", "/dock/widgets/spotlight", Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
             toggle("Media Pill", "/dock/widgets/media_pill"),
             toggle("Audio-Reactive Wave", "/dock/widgets/audio_wave"),
             toggle("Photo & GIF Widget", "/general/photoGifEnabled"),
@@ -467,16 +500,15 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Drag any app, widget, or icon horizontally on the Dock bar to place it anywhere.", Ctl::Info),
         ],
         Section::Notch => vec![
-            group_row("SHAPE & LIQUID GLASS", "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS)),
+            badged_row(Some("SHAPE & LIQUID GLASS"), "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
             toggle("Glass", "/appearance/glass"),
             row("Glass style", Ctl::Seg("/appearance/glassStyle", GLASS_STYLE_OPTS)),
             slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
-            group_row("", "", Ctl::ShapePreview),
-            group_row("ACCENT & BRANDING", "Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS)),
+            badged_row(Some("ACCENT & BRANDING"), "Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS), Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
             row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
             slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
             row("Open the notch", Ctl::Seg("/appearance/openClick", OPEN_OPTS)),
-            group_toggle("VISUAL EFFECTS & MOTION", "Page icons", "/appearance/pageIcons"),
+            badged_toggle(Some("VISUAL EFFECTS & MOTION"), "Page icons", "/appearance/pageIcons", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
             toggle("Idle micro-progress strip", "/appearance/idleProgressStrip"),
             toggle("Context rim glow", "/appearance/contextRimGlow"),
             toggle("Mascot moods", "/appearance/mascotMoods"),
@@ -495,7 +527,16 @@ pub fn rows(section: Section) -> Vec<Row> {
             badged_preview_row(None, "Color Picker (Eyedropper)", "Pick", PreviewKind::ColorPicker, Icon::WaterDrop, Rgba::hex(0xFF375F, 1.0)),
             badged_preview_row(None, "Quick Mirror (Webcam)", "Toggle", PreviewKind::QuickMirror, Icon::Camera, Rgba::hex(0x30D158, 1.0)),
             badged_preview_row(None, "Caffeine (Keep Awake)", "Toggle", PreviewKind::CaffeineToggle, Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
-            group_toggle("HUD & POPUPS", "Volume", "/hud/volume"),
+            badged_toggle(Some("NOTCH ALERTS"), "Enable Notch notifications", "/general/notchAlerts", Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
+            toggle("Prayer reminders (Sholat)", "/prayer/reminder"),
+            toggle("Prayer 10 min early alert", "/prayer/earlyReminder"),
+            toggle("Water reminders", "/water/enabled"),
+            toggle("To-do reminders", "/todo/remindStart"),
+            toggle("Meeting countdown", "/todo/meetingCountdown"),
+            toggle("Windows notifications", "/today/notifications"),
+            toggle("Focus summary", "/pomodoro/focusSummary"),
+            row("Alerts for hidden pages (such as Prayer or Water) are automatically muted.", Ctl::Info),
+            badged_toggle(Some("HUD & POPUPS"), "Volume", "/hud/volume", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
             toggle("Brightness", "/hud/brightness"),
             toggle("Caps Lock", "/hud/capsLock"),
             toggle("Input language", "/hud/inputLanguage"),
@@ -506,13 +547,13 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
         ],
         Section::Media => vec![
-            group_toggle("MUSIC & LYRICS", "Show lyrics", "/music/showLyrics"),
+            badged_toggle(Some("MUSIC & LYRICS"), "Show lyrics", "/music/showLyrics", Icon::MusicNote, Rgba::hex(0xFF375F, 1.0)),
             toggle("Compact lyrics", "/music/compactLyrics"),
             row("Show lyrics earlier by", Ctl::Seg("/music/lyricsEarlier", LEAD_OPTS)),
-            group_toggle("AUDIO", "Audio output switcher", "/music/audioSwitcher"),
+            badged_toggle(Some("AUDIO"), "Audio output switcher", "/music/audioSwitcher", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
         ],
         Section::Productivity => vec![
-            group_row("SHORTCUTS", "Slot 1", Ctl::Drop("/shortcuts/tiles/0", SHORTCUT_OPTS)),
+            badged_row(Some("SHORTCUTS"), "Slot 1", Ctl::Drop("/shortcuts/tiles/0", SHORTCUT_OPTS), Icon::Sparkle, Rgba::hex(0x5E5CE6, 1.0)),
             row("Slot 2", Ctl::Drop("/shortcuts/tiles/1", SHORTCUT_OPTS)),
             row("Slot 3", Ctl::Drop("/shortcuts/tiles/2", SHORTCUT_OPTS)),
             row("Slot 4", Ctl::Drop("/shortcuts/tiles/3", SHORTCUT_OPTS)),
@@ -526,13 +567,13 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Prev / Next Track", Ctl::KeyValue("Swipe Left / Right")),
             row("Ask Neux (Hold)", Ctl::KeyValue("Hold 550 ms")),
             row("Switch Pages", Ctl::KeyValue("Scroll Wheel")),
-            group_toggle("SHELF & CLIPBOARD", "Clear shelf on startup", "/shelf/clearOnStartup"),
+            badged_toggle(Some("SHELF & CLIPBOARD"), "Clear shelf on startup", "/shelf/clearOnStartup", Icon::Folder, Rgba::hex(0x0A84FF, 1.0)),
             toggle("Clipboard history", "/shelf/clipboardEnabled"),
             slider("Max clipboard items", "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
             toggle("Keep history after restart", "/shelf/clipboardKeep"),
             toggle("Smart clipboard suggestions", "/shelf/smartClipboard"),
             toggle("Screenshot pill", "/shelf/screenshotPill"),
-            group_toggle("TO-DO & CALENDAR", "Remind at start", "/todo/remindStart"),
+            badged_toggle(Some("TO-DO & CALENDAR"), "Remind at start", "/todo/remindStart", Icon::CheckboxChecked, Rgba::hex(0xFF9F0A, 1.0)),
             toggle("Remind at end", "/todo/remindEnd"),
             row("Snooze", Ctl::Seg("/todo/snoozeMin", SNOOZE_OPTS)),
             toggle("Ordered tasks", "/todo/ordered"),
@@ -540,27 +581,27 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Default calendar view", Ctl::Seg("/todo/calendarWeek", VIEW_OPTS)),
             row("Calendar (.ics) link", Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
             toggle("Meeting countdown", "/todo/meetingCountdown"),
-            group_slider("POMODORO", "Focus", "/pomodoro/focusMin", 5.0, 90.0, 5.0, " min"),
+            badged_row(Some("POMODORO"), "Focus", Ctl::Slider { path: "/pomodoro/focusMin", min: 5.0, max: 90.0, step: 5.0, suffix: " min" }, Icon::Timer, Rgba::hex(0xFF453A, 1.0)),
             slider("Short break", "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
             slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
             toggle("Smart Flow Mode", "/pomodoro/flowMode"),
             toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
             toggle("Focus summary", "/pomodoro/focusSummary"),
-            group_toggle("TODAY & NOTIFICATIONS", "Show notifications", "/today/notifications"),
+            badged_toggle(Some("TODAY & NOTIFICATIONS"), "Show notifications", "/today/notifications", Icon::Bell, Rgba::hex(0x30D158, 1.0)),
             toggle("Show message preview", "/today/notificationPreview"),
-            group_toggle("WATER", "Water reminders", "/water/enabled"),
+            badged_toggle(Some("WATER"), "Water reminders", "/water/enabled", Icon::WaterDrop, Rgba::hex(0x64D2FF, 1.0)),
             slider("Daily goal", "/water/goalMl", 1000.0, 4000.0, 250.0, " ml"),
             slider("Bottle size", "/water/bottleMl", 100.0, 1000.0, 50.0, " ml"),
             slider("Active from", "/water/startHour", 0.0, 23.0, 1.0, " h"),
             slider("Active until", "/water/endHour", 0.0, 23.0, 1.0, " h"),
         ],
         Section::Widgets => vec![
-            group_row("WIDGETS & WEATHER", "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS)),
+            badged_row(Some("WIDGETS & WEATHER"), "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS), Icon::Cloud, Rgba::hex(0x30D158, 1.0)),
             row("Right widget", Ctl::Drop("/widgets/right", WIDGET_OPTS)),
             row("World clock city 1", Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
             row("World clock city 2", Ctl::Drop("/widgets/worldClockCities/1", CITY_OPTS)),
             row("Countdown event", Ctl::Drop("/widgets/countdownEvent", EVENT_OPTS)),
-            group_toggle("PRAYER", "Prayer times", "/prayer/enabled"),
+            badged_toggle(Some("PRAYER"), "Prayer times", "/prayer/enabled", Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
             row("Location", Ctl::Seg("/prayer/locationMode", LOC_OPTS)),
             row("City", Ctl::Text("/prayer/city", "Jakarta")),
             row("Calculation method", Ctl::Drop("/prayer/method", METHOD_OPTS)),
@@ -573,7 +614,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
             slider("Maghrib adjustment", "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
             slider("Isya adjustment", "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
-            group_row("ASK NEUX", "Gemini API key", Ctl::ApiKey),
+            badged_row(Some("ASK NEUX"), "Gemini API key", Ctl::ApiKey, Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
             row("Model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
             row("Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
             row("Translate to", Ctl::Drop("/askXarr/translateTo", LANG_TO_OPTS)),
@@ -583,7 +624,7 @@ pub fn rows(section: Section) -> Vec<Row> {
         Section::About => vec![
             group_row("NEUX", "", Ctl::Version),
             row("Pure native Rust Dynamic Island & Liquid Glass Dock for Windows.", Ctl::Info),
-            group_toggle("UPDATES", "Check for updates automatically", "/updates/autoCheck"),
+            badged_toggle(Some("UPDATES"), "Check for updates automatically", "/updates/autoCheck", Icon::External, Rgba::hex(0x0A84FF, 1.0)),
             toggle("Auto-install updates on startup", "/updates/autoInstall"),
             row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
             row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
@@ -701,12 +742,14 @@ const GROUP_HEADER_GAP: f32 = 32.0;
 /// Vertical gap before a new card without a header (e.g. live preview card).
 const CARD_GAP: f32 = 14.0;
 /// Height of the enhanced Liquid Glass live preview card.
+#[allow(dead_code)]
 pub const PREVIEW_CARD_H: f32 = 112.0;
 /// Width and height of the compact 5-mode pill switcher inside the Appearance live preview card.
 pub const PREVIEW_SWITCHER_W: f32 = 265.0;
 pub const PREVIEW_SWITCHER_H: f32 = 22.0;
 
 /// Compact 5-mode pill switcher anchored at the bottom-right of the Appearance live preview card.
+#[allow(dead_code)]
 pub fn preview_mode_switcher_rect(area: Rect) -> Rect {
     let w = PREVIEW_SWITCHER_W.min((area.w - 24.0).max(100.0));
     Rect::new(
@@ -732,7 +775,7 @@ pub fn search_rows(query: &str) -> (Vec<Row>, Vec<Section>) {
         let sec_matches = sec_title.to_ascii_lowercase().contains(&q);
         let mut first_in_sec = true;
         for r in rows(s) {
-            if matches!(r.ctl, Ctl::Info | Ctl::KeyValue(_) | Ctl::ShapePreview | Ctl::Version | Ctl::ThemeGrid(_)) {
+            if matches!(r.ctl, Ctl::Info | Ctl::KeyValue(_) | Ctl::Version | Ctl::ThemeGrid(_)) {
                 continue;
             }
             let label_matches = r.label.to_ascii_lowercase().contains(&q);
@@ -767,10 +810,42 @@ pub fn card_inner_left() -> f32 {
 pub fn card_inner_right() -> f32 {
     inner_right() - CARD_PAD_X
 }
+/// Height of the sticky Live Hero Preview card pinned above the scrolled list on every tab.
+pub const HERO_H: f32 = 118.0;
+/// Gap between the sticky Live Hero Preview card and the top of the scrolled list viewport.
+pub const HERO_GAP: f32 = 12.0;
+
+/// Sticky Live Hero Preview card bounding box in window logical coordinates.
+pub fn hero_rect() -> Rect {
+    Rect::new(inner_left(), L::HEADER_H, inner_right() - inner_left(), HERO_H)
+}
+
+/// Top edge of the right-pane scrollable list viewport in window logical coordinates.
+pub fn scroll_view_top(searching: bool) -> f32 {
+    if searching {
+        L::HEADER_H
+    } else {
+        L::HEADER_H + HERO_H + HERO_GAP
+    }
+}
+
 /// Top translation offset for right-pane scrolled content so row 0's group header rests cleanly
-/// below the sticky 60 px header at scroll = 0 with comfortable breathing room.
+/// below the sticky header (when searching) or sticky Live Hero Preview card (normal view).
 pub const CONTENT_TOP_OFFSET: f32 = 30.0;
 
+pub fn content_top_offset(searching: bool) -> f32 {
+    if searching {
+        CONTENT_TOP_OFFSET
+    } else {
+        HERO_H + HERO_GAP + 24.0
+    }
+}
+
+pub fn scroll_view_height(searching: bool) -> f32 {
+    (L::WIN_H - scroll_view_top(searching)).max(120.0)
+}
+
+#[allow(dead_code)]
 pub fn view_height() -> f32 {
     L::WIN_H - CONTENT_TOP_OFFSET
 }
@@ -792,7 +867,7 @@ pub struct CardGroup {
 }
 
 fn is_card_row(ctl: &Ctl) -> bool {
-    !matches!(ctl, Ctl::Info | Ctl::ShapePreview)
+    !matches!(ctl, Ctl::Info)
 }
 
 pub fn row_height(ctl: &Ctl) -> f32 {
@@ -801,7 +876,6 @@ pub fn row_height(ctl: &Ctl) -> f32 {
         Ctl::ApiKey => L::KEY_ROW_H,
         Ctl::Info => L::INFO_ROW_H,
         Ctl::Version => 42.0,
-        Ctl::ShapePreview => PREVIEW_CARD_H,
         Ctl::ThemeGrid(_) => {
             let rows = DOCK_THEMES.len().div_ceil(THEME_GRID_COLS) as f32;
             rows * THEME_SWATCH_H + (rows - 1.0).max(0.0) * THEME_SWATCH_GAP + 20.0
@@ -911,7 +985,7 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
         Ctl::Button(..) => Rect::new(r - 112.0, cy(L::BUTTON_H), 112.0, L::BUTTON_H),
         Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, inner_right() - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
         Ctl::ApiKey => key_rects(lay).0,
-        Ctl::Info | Ctl::ShapePreview => Rect::new(inner_left(), lay.y, inner_right() - inner_left(), lay.h),
+        Ctl::Info => Rect::new(inner_left(), lay.y, inner_right() - inner_left(), lay.h),
         Ctl::KeyValue(_) => Rect::new(r - 180.0, lay.y, 180.0, lay.h),
         Ctl::Version => Rect::new(l, lay.y, r - l, lay.h),
         Ctl::ThemeGrid(_) => Rect::new(l, lay.y + 10.0, r - l, (lay.h - 20.0).max(0.0)),
@@ -964,7 +1038,6 @@ pub enum Hit {
     KeySave,
     KeyRemove,
     Button(usize),
-    PreviewMode(usize),
     ThemeSwatch(usize, usize),
 }
 
@@ -1036,12 +1109,6 @@ pub fn hit_test_with_drop_w(
                 }
             }
             Ctl::Button(..) if rect.contains(cx, cy) => return Some(Hit::Button(i)),
-            Ctl::ShapePreview => {
-                let sw = preview_mode_switcher_rect(rect);
-                if let Some(m) = seg_index_at(sw, PREVIEW_MODES.len(), cx, cy) {
-                    return Some(Hit::PreviewMode(m));
-                }
-            }
             Ctl::ThemeGrid(_) => {
                 if let Some(idx) = theme_swatch_at(rect, DOCK_THEMES.len(), cx, cy) {
                     return Some(Hit::ThemeSwatch(i, idx));
@@ -1271,7 +1338,6 @@ mod tests {
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Toggle("/appearance/glass"))));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Seg("/appearance/glassStyle", o) if o[0].0 == "Regular" && o[1].0 == "Clear")));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Slider { path: "/appearance/glassTint", .. })));
-        assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::ShapePreview)));
         assert_eq!(SECTIONS.len(), 7);
         for s in SECTIONS {
             let (f, _) = s.icon().codepoints();
@@ -1300,12 +1366,10 @@ mod tests {
                 assert!(c.rect.bottom() <= total);
             }
         }
-        // Notch preview card is standalone (excluded from inset cards).
-        let rs = rows(Section::Notch);
-        let (lay, _) = layout_rows(&rs);
-        let cards = layout_cards(&rs, &lay);
-        let preview_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ShapePreview)).unwrap();
-        assert!(cards.iter().all(|c| !(c.start_row..c.end_row).contains(&preview_idx)));
+        // Sticky hero card sits cleanly between the header and scroll viewport.
+        let hero = hero_rect();
+        assert_eq!(hero.h, HERO_H);
+        assert!(hero.bottom() < scroll_view_top(false));
     }
 
     #[test]
@@ -1395,32 +1459,23 @@ mod tests {
 
     #[test]
     fn appearance_preview_mode_switcher_hit_testing() {
-        let rs = rows(Section::Notch);
-        let (lay, _) = layout_rows(&rs);
-        let preview_idx = rs.iter().position(|r| matches!(r.ctl, Ctl::ShapePreview)).unwrap();
-        let area = control_rect(&rs[preview_idx].ctl, 0, lay[preview_idx]);
+        let area = hero_rect();
         let sw = preview_mode_switcher_rect(area);
         assert!(sw.x > area.x + 180.0, "switcher leaves room for bottom-left caption badge");
         assert!(sw.right() <= area.right());
         assert!(sw.bottom() <= area.bottom());
 
-        let n = |_i: usize| 0usize;
-        let seg_w = sw.w / PREVIEW_MODES.len() as f32;
         for (m_idx, mode) in PREVIEW_MODES.iter().enumerate() {
             assert_eq!(PreviewMode::from_index(m_idx), Some(*mode));
             assert_eq!(mode.index(), m_idx);
+            let seg_w = sw.w / PREVIEW_MODES.len() as f32;
             let cx = sw.x + seg_w * (m_idx as f32 + 0.5);
             let cy = sw.y + sw.h * 0.5;
             assert_eq!(
-                hit_test(&rs, &lay, &n, None, cx, cy, 1000.0),
-                Some(Hit::PreviewMode(m_idx))
+                seg_index_at(sw, PREVIEW_MODES.len(), cx, cy),
+                Some(m_idx)
             );
         }
-        // Clicking the wallpaper above the switcher does not trigger a mode switch.
-        assert_eq!(
-            hit_test(&rs, &lay, &n, None, area.x + 20.0, area.y + 10.0, 1000.0),
-            None
-        );
     }
 
     #[test]

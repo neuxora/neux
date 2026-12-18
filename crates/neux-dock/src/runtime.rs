@@ -368,6 +368,7 @@ struct MonitorSurface {
     last_layout: DockLayoutResult,
     fullscreen_hidden: bool,
     was_fully_hidden: bool,
+    needs_redraw: bool,
 }
 
 /// Live DirectComposition Liquid Glass window hosting the active Popup panel.
@@ -498,6 +499,11 @@ struct DockApp {
     last_file_index_at: Instant,
     file_index_rx: Option<mpsc::Receiver<Vec<SpotlightItem>>>,
     fallback_search_rx: Option<mpsc::Receiver<(String, Vec<SpotlightItem>)>>,
+    wifi_scan_rx: Option<mpsc::Receiver<os_actions::WifiScanResult>>,
+    bt_scan_rx: Option<mpsc::Receiver<Vec<os_actions::BluetoothDeviceInfo>>>,
+    hotspot_state_rx: Option<mpsc::Receiver<bool>>,
+    power_plan_rx: Option<mpsc::Receiver<os_actions::PowerPlanKind>>,
+    recent_clipboard_items: Vec<String>,
     fallback_last_query: String,
     fallback_last_spawn: Instant,
     start_time: Instant,
@@ -507,7 +513,9 @@ struct DockApp {
     needs_rebuild_windows: bool,
     pending_snapshot: bool,
     last_scroll_active: bool,
+    last_slide_active: bool,
     last_widgets_dirty: bool,
+    popup_dirty: bool,
     last_dock_photo_gif_key: u64,
     last_popup_photo_gif_key: u64,
 }
@@ -585,6 +593,11 @@ impl DockApp {
             last_file_index_at: Instant::now(),
             file_index_rx: None,
             fallback_search_rx: None,
+            wifi_scan_rx: None,
+            bt_scan_rx: None,
+            hotspot_state_rx: None,
+            power_plan_rx: None,
+            recent_clipboard_items: Vec::new(),
             fallback_last_query: String::new(),
             fallback_last_spawn: Instant::now() - Duration::from_secs(1),
             start_time: Instant::now(),
@@ -594,7 +607,9 @@ impl DockApp {
             needs_rebuild_windows: true,
             pending_snapshot: false,
             last_scroll_active: false,
+            last_slide_active: false,
             last_widgets_dirty: false,
+            popup_dirty: true,
             last_dock_photo_gif_key: 0,
             last_popup_photo_gif_key: 0,
         }
@@ -640,6 +655,7 @@ impl DockApp {
     fn apply_indexed_start_menu_apps(&mut self, apps: Vec<crate::popups::launchpad::LaunchpadApp>) {
         let state = self.popups.state_mut();
         state.launchpad.dock_pinned_paths = self.config.pinned_apps.clone();
+        state.launchpad.folders = self.config.launchpad_folders.clone();
         if let Some(saved_paths) = &self.config.launchpad_pinned {
             let mut resolved = Vec::with_capacity(saved_paths.len());
             for path in saved_paths {
@@ -670,7 +686,9 @@ impl DockApp {
 
     fn ensure_start_menu_indexed(&mut self) {
         if self.start_menu_indexed {
-            self.popups.state_mut().launchpad.dock_pinned_paths = self.config.pinned_apps.clone();
+            let lp = &mut self.popups.state_mut().launchpad;
+            lp.dock_pinned_paths = self.config.pinned_apps.clone();
+            lp.folders = self.config.launchpad_folders.clone();
             return;
         }
         self.start_menu_indexed = true;
@@ -739,6 +757,9 @@ impl DockApp {
             mon_rect,
             Instant::now(),
         );
+        if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
+            self.popups.state_mut().spotlight.recompute_results();
+        }
     }
 
     fn sync_spotlight_running_windows(&mut self) {
@@ -757,7 +778,11 @@ impl DockApp {
                 ));
             }
         }
-        self.popups.state_mut().spotlight.running_windows = wins;
+        let recent_files = collect_recent_files(8);
+        let sp = &mut self.popups.state_mut().spotlight;
+        sp.running_windows = wins;
+        sp.clipboard_items = self.recent_clipboard_items.clone();
+        sp.recent_files = recent_files;
     }
 
     fn poll_spotlight_indexers(&mut self) {
@@ -782,6 +807,7 @@ impl DockApp {
                 self.file_index_rx = None;
                 self.file_index_in_flight = false;
                 self.last_file_index_at = Instant::now();
+                self.popup_dirty = true;
                 diag_log(&format!("SPOTLIGHT indexed {count} user files/folders"));
             }
         }
@@ -789,6 +815,76 @@ impl DockApp {
             if let Ok((q, items)) = rx.try_recv() {
                 self.popups.state_mut().spotlight.set_fallback_results(q, items);
                 self.fallback_search_rx = None;
+                self.popup_dirty = true;
+            }
+        }
+        if let Some(rx) = &self.wifi_scan_rx {
+            if let Ok(scan) = rx.try_recv() {
+                let cc = &mut self.popups.state_mut().control_center;
+                if let Some(ssid) = scan.connected_ssid {
+                    cc.wifi_ssid = ssid;
+                } else if cc.wifi_enabled {
+                    cc.wifi_ssid = "Not Connected".to_string();
+                }
+                cc.wifi_networks = scan.networks;
+                cc.wifi_needs_location_permission = scan.location_permission_required;
+                cc.wifi_scanning = false;
+                cc.wifi_status_message = None;
+                self.wifi_scan_rx = None;
+                self.popup_dirty = true;
+                if self.popups.active_kind() == Some(&PopupKind::ControlCenter) {
+                    if let Some(prev) = self.popups.state().placement {
+                        let size = self.popups.state().control_center.preferred_size();
+                        self.popups.state_mut().placement = Some(
+                            crate::popups::PopupPlacement::compute(
+                                prev.edge,
+                                prev.anchor,
+                                prev.monitor,
+                                size,
+                                crate::popups::DEFAULT_POPUP_GAP,
+                                crate::popups::DEFAULT_MONITOR_MARGIN,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.bt_scan_rx {
+            if let Ok(devs) = rx.try_recv() {
+                let cc = &mut self.popups.state_mut().control_center;
+                cc.bluetooth_devices = devs;
+                cc.bluetooth_scanning = false;
+                self.bt_scan_rx = None;
+                self.popup_dirty = true;
+                if self.popups.active_kind() == Some(&PopupKind::ControlCenter) {
+                    if let Some(prev) = self.popups.state().placement {
+                        let size = self.popups.state().control_center.preferred_size();
+                        self.popups.state_mut().placement = Some(
+                            crate::popups::PopupPlacement::compute(
+                                prev.edge,
+                                prev.anchor,
+                                prev.monitor,
+                                size,
+                                crate::popups::DEFAULT_POPUP_GAP,
+                                crate::popups::DEFAULT_MONITOR_MARGIN,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.hotspot_state_rx {
+            if let Ok(on) = rx.try_recv() {
+                self.popups.state_mut().control_center.hotspot_enabled = on;
+                self.hotspot_state_rx = None;
+                self.popup_dirty = true;
+            }
+        }
+        if let Some(rx) = &self.power_plan_rx {
+            if let Ok(plan) = rx.try_recv() {
+                self.popups.state_mut().control_center.power_plan = plan;
+                self.power_plan_rx = None;
+                self.popup_dirty = true;
             }
         }
         if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
@@ -814,15 +910,36 @@ impl DockApp {
 
     fn drain_live_data(&mut self) {
         let updates: Vec<DockLiveData> = if let Ok(mut q) = self.live_data_queue.lock() {
+            if q.is_empty() {
+                return;
+            }
             std::mem::take(&mut *q)
         } else {
             return;
         };
 
+        self.popup_dirty = true;
+        for ms in self.surfaces.values_mut() {
+            ms.needs_redraw = true;
+        }
+
         for data in updates {
             self.widgets.apply_live_data(&data);
 
             if let Some(m) = &data.media {
+                let progress = if m.duration_ms > 0 {
+                    (m.position_ms as f32 / m.duration_ms as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                {
+                    let cc = &mut self.popups.state_mut().control_center;
+                    cc.media.active = !m.title.trim().is_empty();
+                    cc.media.title = m.title.clone();
+                    cc.media.artist = m.artist.clone();
+                    cc.media.playing = m.playing;
+                    cc.media.progress = progress;
+                }
                 if let Some((w, h, rgba)) = &m.album_art_rgba {
                     if *w > 0 && *h > 0 && rgba.len() >= (*w as usize) * (*h as usize) * 4 {
                         self.media_ambient_palette = extract_ambient_palette(rgba, *w, *h);
@@ -903,6 +1020,18 @@ impl DockApp {
             }
             if let Some(muted) = data.master_muted {
                 self.popups.state_mut().control_center.master_muted = muted;
+            }
+            if let Some(clips) = data.clipboard_items {
+                self.recent_clipboard_items = clips;
+                self.popups.state_mut().spotlight.clipboard_items =
+                    self.recent_clipboard_items.clone();
+            }
+            if let Some(dnd) = data.dnd_enabled {
+                self.popups.state_mut().control_center.dnd_enabled = dnd;
+            }
+            if let Some(profile_str) = data.scenario_profile {
+                self.popups.state_mut().control_center.scenario_profile =
+                    crate::popups::ScenarioProfile::from_str_lossy(&profile_str);
             }
             if let Some(name) = data.user_profile_name {
                 let clean = name.trim().to_string();
@@ -1063,6 +1192,7 @@ impl DockApp {
                     last_layout: empty_layout,
                     fullscreen_hidden: false,
                     was_fully_hidden: false,
+                    needs_redraw: true,
                 },
             );
         }
@@ -1089,7 +1219,11 @@ impl DockApp {
         let capture_changed = next.hide_from_capture != self.config.hide_from_capture;
 
         self.app_tracker.set_pinned_apps(next.pinned_apps.clone());
-        self.popups.state_mut().launchpad.dock_pinned_paths = next.pinned_apps.clone();
+        {
+            let lp = &mut self.popups.state_mut().launchpad;
+            lp.dock_pinned_paths = next.pinned_apps.clone();
+            lp.folders = next.launchpad_folders.clone();
+        }
         self.app_tracker.set_absorbed_app_id(if next.widgets.file_shelf {
             Some(self.default_file_manager.process_stem.clone())
         } else {
@@ -1101,6 +1235,10 @@ impl DockApp {
             self.switcher_window = None;
         }
         self.config = next;
+        self.popup_dirty = true;
+        for ms in self.surfaces.values_mut() {
+            ms.needs_redraw = true;
+        }
 
         if topology_changed || self.needs_rebuild_windows {
             self.rebuild_monitor_windows();
@@ -1344,11 +1482,13 @@ impl DockApp {
                         pw.width_px = win_w;
                         pw.height_px = win_h;
                         pw.logical_size = [placement.rect.width, placement.rect.height];
+                        self.popup_dirty = true;
                     }
                 }
             }
             let needs_create = !same_kind;
             if needs_create {
+                self.popup_dirty = true;
                 if let Some(prev_pw) = self.popup_window.take() {
                     if prev_pw.kind != kind {
                         diag_log(&format!("POPUP close kind={:?}", prev_pw.kind));
@@ -1776,8 +1916,10 @@ impl DockApp {
         self.poll_snapshot_trigger();
 
         // Periodic 1Hz maintenance: re-hide Windows taskbar if Explorer popped it up, check fullscreen.
-        if self.last_periodic.elapsed() >= Duration::from_secs(1) {
+        let periodic_tick = self.last_periodic.elapsed() >= Duration::from_secs(1);
+        if periodic_tick {
             self.last_periodic = now;
+            self.popup_dirty = true;
             self.shell_guard.enforce_windows_taskbar_hidden();
             let mut excluded_hwnds: Vec<isize> = self.surfaces.values().map(|s| s.hwnd).collect();
             if let Some(pw) = &self.popup_window {
@@ -1790,7 +1932,11 @@ impl DockApp {
                 excluded_hwnds.push(sw.hwnd);
             }
             for ms in self.surfaces.values_mut() {
+                let prev_fs = ms.fullscreen_hidden;
                 ms.fullscreen_hidden = shell::is_monitor_fullscreen(&ms.monitor, &excluded_hwnds);
+                if prev_fs != ms.fullscreen_hidden || !ms.was_fully_hidden {
+                    ms.needs_redraw = true;
+                }
             }
             if let Some(gpu) = &self.gpu {
                 self.popups.trim_vram_if_needed(Some(gpu.as_ref()));
@@ -1799,6 +1945,9 @@ impl DockApp {
 
         if self.app_tracker.is_dirty() {
             let _ = self.app_tracker.refresh();
+            for ms in self.surfaces.values_mut() {
+                ms.needs_redraw = true;
+            }
         }
         self.process_drop_events();
         let _ = self.bounces.step(dt);
@@ -1811,11 +1960,65 @@ impl DockApp {
         } else {
             self.widgets.tick_all(&self.config.widgets, dt)
         };
-        self.last_scroll_active = self.popups.step_scroll(dt);
+        if self.popups.active_kind().is_some() {
+            self.last_scroll_active = self.popups.step_scroll(dt);
+            self.last_slide_active = self.popups.step_anim(dt);
+        } else {
+            self.last_scroll_active = false;
+            self.last_slide_active = false;
+        }
 
         let Some(gpu) = self.gpu.clone() else {
             return;
         };
+
+        let global_cursor_px = get_cursor_pos_px();
+        let any_edge_wake = all_hidden
+            && self.config.auto_hide
+            && global_cursor_px.is_some_and(|(gx, gy)| {
+                self.surfaces.values().any(|s| {
+                    !s.fullscreen_hidden && {
+                        let b = &s.monitor.bounds;
+                        match self.config.edge {
+                            DockEdge::Bottom => {
+                                gx >= b.left
+                                    && gx < b.right
+                                    && gy >= b.bottom - AUTO_HIDE_EDGE_TRIGGER_PX
+                                    && gy <= b.bottom
+                            }
+                            DockEdge::Top => {
+                                gx >= b.left
+                                    && gx < b.right
+                                    && gy >= b.top
+                                    && gy <= b.top + AUTO_HIDE_EDGE_TRIGGER_PX
+                            }
+                            DockEdge::Left => {
+                                gy >= b.top
+                                    && gy < b.bottom
+                                    && gx >= b.left
+                                    && gx <= b.left + AUTO_HIDE_EDGE_TRIGGER_PX
+                            }
+                            DockEdge::Right => {
+                                gy >= b.top
+                                    && gy < b.bottom
+                                    && gx >= b.right - AUTO_HIDE_EDGE_TRIGGER_PX
+                                    && gx <= b.right
+                            }
+                        }
+                    }
+                })
+            });
+        // Zero-allocation fast path when every dock surface is hidden (fullscreen or auto-hidden)
+        // and no popup/switcher/genie/edge-wake is active.
+        if all_hidden
+            && !any_edge_wake
+            && self.detached_media.is_none()
+            && self.switcher_window.is_none()
+            && genie_frames.is_empty()
+            && !self.pending_snapshot
+        {
+            return;
+        }
 
         let items = self.build_dock_items();
         let palette = themes::palette_for(self.config.glass.theme);
@@ -1834,7 +2037,6 @@ impl DockApp {
         // Track currently hovered running app across all monitors for unified in-dock preview
         let mut next_preview_hover: Option<(String, isize, RectF)> = None;
         let mut snapshot_dock_done = false;
-        let global_cursor_px = get_cursor_pos_px();
         let any_popup_or_switcher_open =
             self.popup_window.is_some() || self.switcher_window.is_some();
 
@@ -2069,6 +2271,7 @@ impl DockApp {
                 || ms.hide_progress >= 0.99
                 || palette.is_matte;
 
+            let mut backdrop_updated = false;
             if should_suspend_capture {
                 if !ms.capture.is_suspended() {
                     ms.capture.suspend();
@@ -2089,12 +2292,29 @@ impl DockApp {
                     let (cw, ch) = ms.capture.captured_size();
                     ms.glass
                         .upload_backdrop_bgra(&gpu, cw, ch, ms.capture.pixels_bgra());
+                    backdrop_updated = true;
                 }
             }
 
             if ms.fullscreen_hidden || ms.hide_progress >= 0.99 {
                 continue;
             }
+
+            let dock_dynamic = backdrop_updated
+                || ms.needs_redraw
+                || ms.cursor_local_logical.is_some()
+                || ms.cursor_velocity[0].abs() > 0.5
+                || ms.cursor_velocity[1].abs() > 0.5
+                || (ms.hide_progress > 0.002 && ms.hide_progress < 0.998)
+                || !self.bounces.is_idle()
+                || self.last_widgets_dirty
+                || self.widget_drag.is_some()
+                || self.active_preview.is_some()
+                || self.pending_snapshot;
+            if !dock_dynamic {
+                continue;
+            }
+            ms.needs_redraw = false;
 
             let res_px = [ms.strip.width_px as f32, ms.strip.height_px as f32];
             let mut glass_params = themes::build_glass_params(
@@ -2760,7 +2980,9 @@ impl DockApp {
         };
 
         // Silky macOS Sequoia underdamped spring for popup open (scale + slide + fade)
+        let mut open_spring_active = false;
         if (1.0 - pw.open_anim).abs() > 0.002 || pw.open_vel.abs() > 0.01 {
+            open_spring_active = true;
             let mut rem = dt.clamp(0.0, 0.05);
             while rem > 0.0 {
                 let step = rem.min(0.004);
@@ -2773,6 +2995,15 @@ impl DockApp {
             pw.open_anim = 1.0;
             pw.open_vel = 0.0;
         }
+        let popup_active_anim = open_spring_active
+            || self.last_scroll_active
+            || self.last_slide_active
+            || self.popup_dragging_left
+            || self.last_widgets_dirty;
+        if !self.popup_dirty && !popup_active_anim && !self.pending_snapshot {
+            return;
+        }
+        self.popup_dirty = false;
         let open_t = pw.open_anim;
         let open_alpha = open_t.clamp(0.0, 1.0);
         let anim_scale = (0.90 + 0.10 * open_t).clamp(0.85, 1.04);
@@ -3084,6 +3315,31 @@ impl DockApp {
                 align,
                 &mut batches,
             );
+        }
+        // Composite live SMTC album art over Control Center's Mini Media Player art slot
+        // (drawn after dl.icons so it cleanly covers the fallback music-note placeholder,
+        // and inside batches[icon_text_start..] so open_alpha & spring transforms apply once).
+        if self.popups.active_kind() == Some(&PopupKind::ControlCenter) {
+            if let (Some(art_rect), Some((tex_id, aw, ah, bgra))) = (
+                self.popups.state().control_center.media_art_rect(),
+                &self.media_album_art,
+            ) {
+                if !pw.ui.has_texture(*tex_id) {
+                    pw.ui.upload_texture_bgra(gpu, *tex_id, *aw, *ah, bgra);
+                }
+                let rx = art_rect.x * scale + pad_px;
+                let ry = art_rect.y * scale + pad_px;
+                let rw = (art_rect.width * scale).max(16.0);
+                let rh = (art_rect.height * scale).max(16.0);
+                let q = UiQuad::textured(
+                    [rx, ry],
+                    [rw, rh],
+                    [0.0, 0.0],
+                    [1.0, 1.0],
+                    8.0 * scale,
+                );
+                batches.push(UiDrawBatch::textured(*tex_id, vec![q]));
+            }
         }
         // Render floating overlay layer (Launchpad context menu, quick-folder tooltips) strictly on top
         if !dl.overlay_quads.is_empty() {
@@ -3639,14 +3895,28 @@ impl DockApp {
         }
 
         // Check Popup window clicks (with GetCursorPos fallback so first-frame clicks never miss)
-        if let Some(pw) = &self.popup_window {
-            if pw.hwnd == hwnd {
-                let scale = pw.monitor.scale_factor.max(1.0);
-                let local_cursor = pw.cursor_local_logical.or_else(|| {
-                    get_cursor_pos_px().map(|(gx, gy)| {
-                        [(gx - pw.x_px) as f32 / scale, (gy - pw.y_px) as f32 / scale]
-                    })
-                });
+        let popup_click_ctx = self.popup_window.as_ref().and_then(|pw| {
+            if pw.hwnd != hwnd {
+                return None;
+            }
+            let scale = pw.monitor.scale_factor.max(1.0);
+            let local_cursor = pw.cursor_local_logical.or_else(|| {
+                get_cursor_pos_px().map(|(gx, gy)| {
+                    [(gx - pw.x_px) as f32 / scale, (gy - pw.y_px) as f32 / scale]
+                })
+            });
+            Some((
+                scale,
+                local_cursor,
+                pw.x_px,
+                pw.y_px,
+                pw.logical_size,
+                pw.monitor.clone(),
+            ))
+        });
+        if let Some((scale, local_cursor, pw_x_px, pw_y_px, pw_logical_size, pw_monitor)) =
+            popup_click_ctx
+        {
                 if button == NativeMouseButton::Right {
                     if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
                         if let Some([cx, cy]) = local_cursor {
@@ -3688,26 +3958,39 @@ impl DockApp {
                                 .cloned();
                             if let Some(app) = tray_hit {
                                 // Try real native Windows System Tray right-click menu first!
-                                if crate::tray_apps::send_tray_icon_click(
+                                // Grant foreground permission and dismiss Control Center BEFORE
+                                // posting the native click so DestroyWindow cannot steal focus
+                                // and cancel the tray app's TrackPopupMenu.
+                                if crate::tray_apps::can_send_tray_icon_click(
                                     app.tray_hwnd,
-                                    app.pid,
-                                    app.uid,
                                     app.callback_msg,
-                                    app.version,
-                                    true,
                                 ) {
+                                    crate::tray_apps::prepare_tray_icon_foreground(
+                                        app.tray_hwnd,
+                                        app.pid,
+                                    );
                                     self.popups.close_at(Instant::now());
-                                    return;
+                                    self.popup_window = None;
+                                    if crate::tray_apps::send_tray_icon_click(
+                                        app.tray_hwnd,
+                                        app.pid,
+                                        app.uid,
+                                        app.callback_msg,
+                                        app.version,
+                                        true,
+                                    ) {
+                                        return;
+                                    }
                                 }
-                                let mon = pw.monitor.clone();
+                                let mon = pw_monitor.clone();
                                 let mon_rect = PopupRect::new(
                                     0.0,
                                     0.0,
                                     mon.bounds.width().max(320) as f32 / scale,
                                     mon.bounds.height().max(240) as f32 / scale,
                                 );
-                                let anchor_x = ((pw.x_px - mon.bounds.left) as f32 / scale) + cx;
-                                let anchor_y = ((pw.y_px - mon.bounds.top) as f32 / scale) + cy;
+                                let anchor_x = ((pw_x_px - mon.bounds.left) as f32 / scale) + cx;
+                                let anchor_y = ((pw_y_px - mon.bounds.top) as f32 / scale) + cy;
                                 let anchor = PopupRect::new(anchor_x - 14.0, anchor_y - 14.0, 28.0, 28.0);
                                 self.popups.state_mut().context_menu.open_for_target(
                                     crate::popups::ContextMenuTarget::TrayApp {
@@ -3735,8 +4018,8 @@ impl DockApp {
                         let ly = cy - POPUP_SHADOW_PAD_LOGICAL;
                         if lx < 0.0
                             || ly < 0.0
-                            || lx > pw.logical_size[0]
-                            || ly > pw.logical_size[1]
+                            || lx > pw_logical_size[0]
+                            || ly > pw_logical_size[1]
                         {
                             self.popups.close_at(Instant::now());
                         } else if let Some(PopupKind::Widget(wid)) = self.popups.active_kind().cloned()
@@ -3823,7 +4106,6 @@ impl DockApp {
                     }
                 }
                 return;
-            }
         }
 
         // Check Alt+Tab Switcher clicks
@@ -3963,17 +4245,27 @@ impl DockApp {
                             mon_rect,
                             Instant::now(),
                         );
+                        if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
+                            self.popups.state_mut().spotlight.recompute_results();
+                        }
                     }
                     DockItemKind::ControlCenter => {
                         self.bounces.trigger_hop(&hit.id);
                         let (wifi_on, bt_on) = os_actions::query_radio_states();
+                        let night_light = os_actions::query_night_light_enabled();
+                        let airplane = os_actions::query_airplane_mode_enabled();
                         let cc = &mut self.popups.state_mut().control_center;
+                        cc.page = crate::popups::ControlCenterPage::Main;
+                        cc.wifi_password_ssid = None;
+                        cc.wifi_password_input.clear();
                         if let Some(w) = wifi_on {
                             cc.wifi_enabled = w;
                         }
                         if let Some(b) = bt_on {
                             cc.bluetooth_enabled = b;
                         }
+                        cc.night_light_enabled = night_light;
+                        cc.airplane_mode_enabled = airplane;
                         if let Some(b_pct) = os_actions::get_display_brightness() {
                             cc.brightness = b_pct as f32 / 100.0;
                         }
@@ -3981,8 +4273,23 @@ impl DockApp {
                             cc.master_volume = vol.clamp(0.0, 1.0);
                             cc.master_muted = muted;
                         }
+                        if let Ok((mic_muted, mic_level)) = audio::get_mic_state() {
+                            cc.mic_muted = mic_muted;
+                            cc.mic_level = mic_level.clamp(0.0, 1.0);
+                        }
                         if let Ok(outputs) = audio::list_audio_output_devices() {
                             cc.audio_outputs = outputs
+                                .into_iter()
+                                .map(|d| crate::popups::AudioOutputDevice {
+                                    id: d.id,
+                                    name: d.name,
+                                    detail: d.detail,
+                                    is_default: d.is_default,
+                                })
+                                .collect();
+                        }
+                        if let Ok(inputs) = audio::list_audio_input_devices() {
+                            cc.audio_inputs = inputs
                                 .into_iter()
                                 .map(|d| crate::popups::AudioOutputDevice {
                                     id: d.id,
@@ -4007,6 +4314,28 @@ impl DockApp {
                                 .collect();
                         }
                         cc.tray_apps = crate::tray_apps::list_running_tray_apps();
+                        // Refresh Wi-Fi SSID & Hotspot state asynchronously without blocking popup open
+                        let (wtx, wrx) = mpsc::channel();
+                        self.wifi_scan_rx = Some(wrx);
+                        let _ = std::thread::Builder::new()
+                            .name("neux-wifi-scan".to_string())
+                            .spawn(move || {
+                                let _ = wtx.send(os_actions::list_wifi_networks());
+                            });
+                        let (htx, hrx) = mpsc::channel();
+                        self.hotspot_state_rx = Some(hrx);
+                        let _ = std::thread::Builder::new()
+                            .name("neux-hotspot-query".to_string())
+                            .spawn(move || {
+                                let _ = htx.send(os_actions::query_hotspot_enabled());
+                            });
+                        let (ptx, prx) = mpsc::channel();
+                        self.power_plan_rx = Some(prx);
+                        let _ = std::thread::Builder::new()
+                            .name("neux-power-plan-query".to_string())
+                            .spawn(move || {
+                                let _ = ptx.send(os_actions::query_power_plan());
+                            });
                         self.popup_anchor_monitor = Some(mon);
                         let _ = self.popups.toggle(
                             PopupKind::ControlCenter,
@@ -4331,16 +4660,22 @@ impl DockApp {
                 diag_log(&format!(
                     "POPUP_ACTION ActivateTrayApp pid={pid} tray_hwnd={tray_hwnd} ver={version} exe={exe_path}"
                 ));
-                if !crate::tray_apps::send_tray_icon_click(
-                    tray_hwnd,
-                    pid,
-                    uid,
-                    callback_msg,
-                    version,
-                    false,
-                ) {
-                    let _ = crate::tray_apps::activate_tray_app(pid, &exe_path);
+                if crate::tray_apps::can_send_tray_icon_click(tray_hwnd, callback_msg) {
+                    crate::tray_apps::prepare_tray_icon_foreground(tray_hwnd, pid);
+                    self.popups.close_at(Instant::now());
+                    self.popup_window = None;
+                    if crate::tray_apps::send_tray_icon_click(
+                        tray_hwnd,
+                        pid,
+                        uid,
+                        callback_msg,
+                        version,
+                        false,
+                    ) {
+                        return;
+                    }
                 }
+                let _ = crate::tray_apps::activate_tray_app(pid, &exe_path);
             }
             PopupAction::OpenWindowsTray => {
                 diag_log("POPUP_ACTION OpenWindowsTray");
@@ -4478,6 +4813,89 @@ impl DockApp {
                     diag_log(&format!("AUDIO_OUTPUT switched id={id}"));
                 }
             }
+            PopupAction::SelectAudioInput(id) => {
+                if let Err(e) = audio::set_default_audio_input(&id) {
+                    diag_log(&format!("AUDIO_INPUT switch failed id={id}: {e}"));
+                } else {
+                    diag_log(&format!("AUDIO_INPUT switched id={id}"));
+                }
+            }
+            PopupAction::OpenWindowsSettings(uri) => {
+                diag_log(&format!("POPUP_ACTION OpenWindowsSettings uri={uri}"));
+                os_actions::open_ms_settings(&uri);
+            }
+            PopupAction::RefreshWifiNetworks => {
+                let (tx, rx) = mpsc::channel();
+                self.wifi_scan_rx = Some(rx);
+                let _ = std::thread::Builder::new()
+                    .name("neux-wifi-scan".to_string())
+                    .spawn(move || {
+                        let _ = tx.send(os_actions::list_wifi_networks());
+                    });
+            }
+            PopupAction::ConnectWifi { ssid, password } => {
+                diag_log(&format!(
+                    "POPUP_ACTION ConnectWifi ssid={ssid} has_pw={}",
+                    password.is_some()
+                ));
+                os_actions::connect_wifi_network_async(ssid, password);
+                // Re-scan after a short delay so the UI reflects the new connection
+                let (tx, rx) = mpsc::channel();
+                self.wifi_scan_rx = Some(rx);
+                let _ = std::thread::Builder::new()
+                    .name("neux-wifi-rescan".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_millis(1800));
+                        let _ = tx.send(os_actions::list_wifi_networks());
+                    });
+            }
+            PopupAction::DisconnectWifi => {
+                diag_log("POPUP_ACTION DisconnectWifi");
+                os_actions::disconnect_wifi_async();
+                let (tx, rx) = mpsc::channel();
+                self.wifi_scan_rx = Some(rx);
+                let _ = std::thread::Builder::new()
+                    .name("neux-wifi-rescan".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_millis(1200));
+                        let _ = tx.send(os_actions::list_wifi_networks());
+                    });
+            }
+            PopupAction::RefreshBluetoothDevices => {
+                let (tx, rx) = mpsc::channel();
+                self.bt_scan_rx = Some(rx);
+                let _ = std::thread::Builder::new()
+                    .name("neux-bt-scan".to_string())
+                    .spawn(move || {
+                        let _ = tx.send(os_actions::list_bluetooth_devices());
+                    });
+            }
+            PopupAction::ToggleBluetoothDevice { id, connect } => {
+                diag_log(&format!(
+                    "POPUP_ACTION ToggleBluetoothDevice connect={connect}"
+                ));
+                os_actions::toggle_bluetooth_device_async(id, connect);
+                let (tx, rx) = mpsc::channel();
+                self.bt_scan_rx = Some(rx);
+                let _ = std::thread::Builder::new()
+                    .name("neux-bt-rescan".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_millis(1500));
+                        let _ = tx.send(os_actions::list_bluetooth_devices());
+                    });
+            }
+            PopupAction::ToggleNightLight(on) => {
+                os_actions::set_night_light_async(on);
+                diag_log(&format!("POPUP_ACTION ToggleNightLight on={on}"));
+            }
+            PopupAction::ToggleAirplaneMode(on) => {
+                os_actions::set_airplane_mode_async(on);
+                diag_log(&format!("POPUP_ACTION ToggleAirplaneMode on={on}"));
+            }
+            PopupAction::ToggleHotspot(on) => {
+                os_actions::set_hotspot_async(on);
+                diag_log(&format!("POPUP_ACTION ToggleHotspot on={on}"));
+            }
             PopupAction::CopyToClipboard(text) => match os_actions::copy_text_to_clipboard(&text) {
                 Ok(()) => diag_log(&format!("POPUP_ACTION CopyToClipboard len={}", text.len())),
                 Err(e) => diag_log(&format!("POPUP_ACTION CopyToClipboard failed: {e}")),
@@ -4543,7 +4961,55 @@ impl DockApp {
                 ));
             }
             PopupAction::ToggleDnd(on) => {
-                diag_log(&format!("POPUP_ACTION ToggleDnd on={on} (in-place Neux DND)"));
+                diag_log(&format!("POPUP_ACTION ToggleDnd on={on} (two-way Neux DND)"));
+                self.popups.state_mut().control_center.dnd_enabled = on;
+                if let Some(cb) = &self.callbacks.on_dnd_changed {
+                    cb(on);
+                }
+            }
+            PopupAction::MediaControl(cmd) => {
+                diag_log(&format!("POPUP_ACTION MediaControl cmd={cmd:?}"));
+                os_actions::send_media_control(cmd);
+            }
+            PopupAction::ToggleMicMute => {
+                diag_log("POPUP_ACTION ToggleMicMute");
+                if let Ok(muted) = audio::toggle_mic_mute() {
+                    let cc = &mut self.popups.state_mut().control_center;
+                    cc.mic_muted = muted;
+                    if muted {
+                        cc.mic_level = 0.0;
+                    }
+                }
+            }
+            PopupAction::SetPowerPlan(plan) => {
+                diag_log(&format!("POPUP_ACTION SetPowerPlan plan={plan:?}"));
+                self.popups.state_mut().control_center.power_plan = plan;
+                os_actions::set_power_plan_async(plan);
+            }
+            PopupAction::SetScenarioProfile(profile) => {
+                let key = profile.as_str().to_string();
+                diag_log(&format!("POPUP_ACTION SetScenarioProfile profile={key}"));
+                self.popups.state_mut().control_center.scenario_profile = profile;
+                if let Some(cb) = &self.callbacks.on_scenario_profile_changed {
+                    cb(key);
+                }
+            }
+            PopupAction::EmptyRecycleBin => {
+                diag_log("POPUP_ACTION EmptyRecycleBin");
+                os_actions::empty_recycle_bin_async();
+            }
+            PopupAction::SaveLaunchpadFolders(folders) => {
+                diag_log(&format!(
+                    "POPUP_ACTION SaveLaunchpadFolders count={}",
+                    folders.len()
+                ));
+                self.config.launchpad_folders = folders;
+                if let Ok(mut guard) = self.shared_config.write() {
+                    guard.launchpad_folders = self.config.launchpad_folders.clone();
+                }
+                if let Some(cb) = &self.callbacks.on_config_changed {
+                    cb(self.config.clone());
+                }
             }
             PopupAction::SetBrightness(val) => {
                 let pct = (val.clamp(0.0, 1.0) * 100.0).round() as u8;
@@ -4697,19 +5163,24 @@ impl DockApp {
         if !self.config.enabled || self.surfaces.is_empty() {
             return Duration::from_millis(250);
         }
-        let any_dock_hover = self
+        let any_dock_hover_moving = self.surfaces.values().any(|s| {
+            s.cursor_local_logical.is_some()
+                && (s.cursor_velocity[0].abs() > 0.5 || s.cursor_velocity[1].abs() > 0.5)
+        });
+        let any_dock_hover_settled = self
             .surfaces
             .values()
             .any(|s| s.cursor_local_logical.is_some());
         let popup_animating = self.popup_window.as_ref().is_some_and(|pw| {
-            pw.open_anim < 0.995 || pw.cursor_local_logical.is_some() || self.popup_dragging_left
+            pw.open_anim < 0.995 || pw.open_vel.abs() > 0.01 || self.popup_dragging_left
         });
         let detached_animating = self.detached_media.as_ref().is_some_and(|dm| {
-            dm.cursor_local_logical.is_some() || dm.dragging || dm.open_anim < 0.995
+            dm.dragging || dm.open_anim < 0.995 || dm.open_vel.abs() > 0.01
         });
         let any_anim = !self.bounces.is_idle()
             || self.genie.is_animating()
             || self.last_scroll_active
+            || self.last_slide_active
             || self.widget_drag.is_some()
             || self.active_preview.is_some()
             || self.switcher_window.is_some()
@@ -4718,10 +5189,10 @@ impl DockApp {
                 .values()
                 .any(|s| s.hide_progress > 0.002 && s.hide_progress < 0.998);
 
-        if any_dock_hover || popup_animating || detached_animating || any_anim {
-            Duration::from_millis(8) // ~120 FPS responsive hover / animation
-        } else if self.last_widgets_dirty || self.popup_window.is_some() {
-            Duration::from_millis(33) // ~30 FPS for animated GIFs or settled open popup
+        if any_dock_hover_moving || popup_animating || detached_animating || any_anim {
+            Duration::from_millis(8) // ~120 FPS responsive hover / spring animation
+        } else if any_dock_hover_settled || self.last_widgets_dirty {
+            Duration::from_millis(33) // ~30 FPS for stationary hover / animated GIFs
         } else if self.surfaces.values().all(|s| s.fullscreen_hidden) {
             Duration::from_millis(250) // 0% GPU while fullscreen
         } else if self.surfaces.values().all(|s| s.was_fully_hidden) {
@@ -4731,6 +5202,10 @@ impl DockApp {
         }
     }
     fn handle_native_event(&mut self, event: NativeEvent) {
+        self.popup_dirty = true;
+        for ms in self.surfaces.values_mut() {
+            ms.needs_redraw = true;
+        }
         match event {
             NativeEvent::CursorMoved { hwnd, x_px, y_px } => {
                 if let Some(dm) = self.detached_media.as_mut() {
@@ -5271,6 +5746,56 @@ fn execute_power_action(action: PowerAction) {
 
 #[cfg(not(windows))]
 fn execute_power_action(_action: PowerAction) {}
+
+/// Collect up to `limit` recently opened files from Windows' `%APPDATA%\Microsoft\Windows\Recent`
+/// folder (sorted newest-first) for Spotlight quick access.
+fn collect_recent_files(limit: usize) -> Vec<SpotlightItem> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let recent_dir = PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Recent");
+    let Ok(entries) = std::fs::read_dir(&recent_dir) else {
+        return Vec::new();
+    };
+    let mut dated: Vec<(std::time::SystemTime, String, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_lnk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if !is_lnk {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let title = stem.trim();
+        if title.is_empty() {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        dated.push((modified, title.to_string(), path.to_string_lossy().to_string()));
+    }
+    dated.sort_by(|a, b| b.0.cmp(&a.0));
+    dated
+        .into_iter()
+        .take(limit)
+        .map(|(_, title, path)| SpotlightItem::file(title, path))
+        .collect()
+}
 
 /// Locked 3-zone Dock partition:
 /// - `0`: Left system icons (`sys:launchpad`, `sys:spotlight`)

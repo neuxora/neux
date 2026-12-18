@@ -105,23 +105,30 @@ impl PagesRuntime {
         }
         self.water.roll_day(&today);
 
-        for (id, kind) in self.todo.take_due(secs, s.todo.remind_start, s.todo.remind_end) {
-            if let Some(t) = self.todo.find(id) {
-                let source = PeekSource::Task(id, kind);
-                self.peeks.push_back(Peek {
-                    source,
-                    title: t.title.clone(),
-                    subtitle: header_for(source).to_string(),
-                    shown_at: None,
-                    url: None,
-                });
-                chime = true;
+        let alerts_on = s.general.notch_alerts;
+        let page_visible = |id: &str| !s.pages.hidden.iter().any(|h| h == id);
+
+        if alerts_on && page_visible("todo") {
+            for (id, kind) in self.todo.take_due(secs, s.todo.remind_start, s.todo.remind_end) {
+                if let Some(t) = self.todo.find(id) {
+                    let source = PeekSource::Task(id, kind);
+                    self.peeks.push_back(Peek {
+                        source,
+                        title: t.title.clone(),
+                        subtitle: header_for(source).to_string(),
+                        shown_at: None,
+                        url: None,
+                    });
+                    chime = true;
+                }
+            }
+            if s.todo.meeting_countdown {
+                chime |= self.queue_meeting_peeks();
             }
         }
-        if s.todo.meeting_countdown {
-            chime |= self.queue_meeting_peeks();
-        }
-        if self.water.take_due(&s.water, secs, hour)
+        if alerts_on
+            && page_visible("water")
+            && self.water.take_due(&s.water, secs, hour)
             && !self.peeks.iter().any(|p| p.source == PeekSource::Water)
         {
             self.peeks.push_back(Peek {

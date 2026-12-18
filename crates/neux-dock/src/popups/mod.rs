@@ -20,12 +20,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DockEdge, DockGlassConfig};
 
+pub use crate::os_actions::PowerPlanKind;
 pub use calendar::{CalendarEvent, CalendarState, WorldClockEntry};
 pub use context_menu::{ContextMenuItem, ContextMenuState, ContextMenuTarget};
 pub use control_center::{
-    AppAudioRow, AudioOutputDevice, ControlCenterState, QuickToggleKind, SystemTelemetry,
+    AppAudioRow, AudioDeviceTab, AudioOutputDevice, ControlCenterMedia, ControlCenterPage,
+    ControlCenterState, QuickToggleKind, ScenarioProfile, SystemTelemetry,
 };
-pub use launchpad::{LaunchpadApp, LaunchpadState, LaunchpadViewMode};
+pub use launchpad::{LaunchpadApp, LaunchpadFolder, LaunchpadState, LaunchpadViewMode};
 pub use notifications::{NotificationGroup, NotificationItem, NotificationsState};
 pub use spotlight::{SpotlightItem, SpotlightResult, SpotlightResultKind, SpotlightState};
 pub use widget_bento::{
@@ -479,12 +481,27 @@ pub enum PopupAction {
     OpenPath(String),
     OpenUrl(String),
     OpenSettings,
+    OpenWindowsSettings(String),
     PowerCommand(PowerAction),
     CopyToClipboard(String),
     ToggleWifi(bool),
     ToggleBluetooth(bool),
     ToggleCaffeine(bool),
     ToggleDnd(bool),
+    ToggleNightLight(bool),
+    ToggleAirplaneMode(bool),
+    ToggleHotspot(bool),
+    RefreshWifiNetworks,
+    ConnectWifi {
+        ssid: String,
+        password: Option<String>,
+    },
+    DisconnectWifi,
+    RefreshBluetoothDevices,
+    ToggleBluetoothDevice {
+        id: String,
+        connect: bool,
+    },
     SetBrightness(f32),
     SetMasterVolume(f32),
     ToggleMasterMute,
@@ -494,6 +511,7 @@ pub enum PopupAction {
     },
     ToggleAppMute(u32),
     SelectAudioOutput(String),
+    SelectAudioInput(String),
     SelectCalendarDate {
         year: i32,
         month: u32,
@@ -526,8 +544,14 @@ pub enum PopupAction {
     RunAsAdmin(String),
     ShowFileProperties(String),
     SaveLaunchpadPins(Vec<String>),
+    SaveLaunchpadFolders(Vec<crate::popups::launchpad::LaunchpadFolder>),
     TogglePinToDockByPath(String),
     RefreshLaunchpadIndex,
+    MediaControl(crate::widgets::MediaControlCmd),
+    ToggleMicMute,
+    SetPowerPlan(crate::os_actions::PowerPlanKind),
+    SetScenarioProfile(ScenarioProfile),
+    EmptyRecycleBin,
     SetPhotoGifAspect(String),
     ChoosePhotoGif,
     ClearPhotoGif,
@@ -933,6 +957,18 @@ impl PopupHost {
                     self.margin,
                 ));
             }
+        } else if self.state.active == Some(PopupKind::ControlCenter) {
+            if let Some(prev) = self.state.placement {
+                let size = self.state.control_center.preferred_size();
+                self.state.placement = Some(PopupPlacement::compute(
+                    prev.edge,
+                    prev.anchor,
+                    prev.monitor,
+                    size,
+                    self.gap,
+                    self.margin,
+                ));
+            }
         }
         action
     }
@@ -982,19 +1018,34 @@ impl PopupHost {
         }
     }
 
+    /// Advance horizontal page slide animations for the active popup (e.g. Control Center sub-pages).
+    /// Returns `true` while still animating.
+    pub fn step_slide(&mut self, dt: f32) -> bool {
+        match self.state.active {
+            Some(PopupKind::ControlCenter) => self.state.control_center.step_slide(dt),
+            _ => false,
+        }
+    }
+
+    /// Advance spring/damped UI animations for the active popup (Control Center sub-page slide,
+    /// Launchpad segmented pill / view slide / folder zoom, Spotlight selection glide & entry).
+    /// Returns `true` while any animation is still in motion; returns `false` when settled (0% CPU).
+    pub fn step_anim(&mut self, dt: f32) -> bool {
+        match self.state.active {
+            Some(PopupKind::ControlCenter) => self.state.control_center.step_slide(dt),
+            Some(PopupKind::Launchpad) => self.state.launchpad.step_anim(dt),
+            Some(PopupKind::Spotlight) => self.state.spotlight.step_anim(dt),
+            _ => false,
+        }
+    }
+
     /// Route a keyboard event to the active panel. `Escape` always dismisses unless
     /// a panel first clears its active search query.
     pub fn handle_key(&mut self, key: PopupKey, now: Instant) -> PopupAction {
         let action = match self.state.active.clone() {
             Some(PopupKind::Launchpad) => self.state.launchpad.handle_key(key),
             Some(PopupKind::Spotlight) => self.state.spotlight.handle_key(key),
-            Some(PopupKind::ControlCenter) => {
-                if key == PopupKey::Escape {
-                    PopupAction::ClosePopup
-                } else {
-                    PopupAction::None
-                }
-            }
+            Some(PopupKind::ControlCenter) => self.state.control_center.handle_key(key),
             Some(PopupKind::Calendar) => self.state.calendar.handle_key(key),
             Some(PopupKind::Notifications) => {
                 if key == PopupKey::Escape {
@@ -1028,6 +1079,18 @@ impl PopupHost {
                     self.margin,
                 ));
             }
+        } else if self.state.active == Some(PopupKind::ControlCenter) {
+            if let Some(prev) = self.state.placement {
+                let size = self.state.control_center.preferred_size();
+                self.state.placement = Some(PopupPlacement::compute(
+                    prev.edge,
+                    prev.anchor,
+                    prev.monitor,
+                    size,
+                    self.gap,
+                    self.margin,
+                ));
+            }
         }
         action
     }
@@ -1039,6 +1102,7 @@ impl PopupHost {
             | PopupAction::OpenPath(_)
             | PopupAction::OpenUrl(_)
             | PopupAction::OpenSettings
+            | PopupAction::OpenWindowsSettings(_)
             | PopupAction::PowerCommand(_)
             | PopupAction::PinApp(_)
             | PopupAction::UnpinApp(_)
@@ -1054,6 +1118,7 @@ impl PopupHost {
             | PopupAction::OpenFileLocation(_)
             | PopupAction::RunAsAdmin(_)
             | PopupAction::ShowFileProperties(_)
+            | PopupAction::EmptyRecycleBin
             | PopupAction::SetPhotoGifAspect(_)
             | PopupAction::ChoosePhotoGif
             | PopupAction::ClearPhotoGif => {

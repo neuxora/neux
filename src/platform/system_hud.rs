@@ -258,9 +258,19 @@ pub fn bluetooth_popup(
     }
 }
 
-/// True for the taller "device card" popup variant (Bluetooth connect).
+/// Build a Bluetooth low-battery alert card payload (`<= 20%`).
+pub fn bluetooth_low_battery_payload(device_name: &str, pct: u8) -> PopupEventPayload {
+    let name = {
+        let t = device_name.trim();
+        if t.is_empty() { "Bluetooth device" } else { t }
+    };
+    let p = pct.min(100);
+    popup("bluetooth", name, format!("Low battery · {p}%"), Some(p), "low_battery")
+}
+
+/// True for the taller "device card" popup variant (Bluetooth connect or low battery).
 pub fn is_bluetooth_card(p: &PopupEventPayload) -> bool {
-    p.kind == "bluetooth" && p.state == "connected"
+    p.kind == "bluetooth" && (p.state == "connected" || p.state == "low_battery")
 }
 
 /// `BTHENUM\{profile-uuid}_...\7&x&0&AABBCCDDEEFF_C00000000` -> `BTHENUM\DEV_AABBCCDDEEFF`, the
@@ -415,6 +425,8 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
                 .iter()
                 .filter_map(|id| resolve_bt_device(id).0.map(|n| (id.clone(), n)))
                 .collect();
+            let mut bt_low_alerted: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             let mut tick: u64 = 0;
 
             loop {
@@ -464,6 +476,32 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
                             }
                         }
                         prev_bt = bt;
+                    }
+
+                    // Check connected Bluetooth devices for low battery (<= 20%, once per device per session).
+                    if settings.general.notch_alerts && popup_enabled(&settings, "bluetooth") {
+                        for id in &prev_bt {
+                            let dev_key = bt_device_node_id(id).unwrap_or_else(|| id.clone());
+                            if bt_low_alerted.contains(&dev_key) {
+                                continue;
+                            }
+                            let (n, bat) = resolve_bt_device(id);
+                            if let Some(name_str) = &n {
+                                bt_names.insert(id.clone(), name_str.clone());
+                            }
+                            if let Some(pct) = bat {
+                                if pct <= 20 {
+                                    bt_low_alerted.insert(dev_key);
+                                    let label = n
+                                        .as_deref()
+                                        .or_else(|| bt_names.get(id).map(String::as_str))
+                                        .unwrap_or("Bluetooth device");
+                                    bus.emit(AppEvent::Popup(bluetooth_low_battery_payload(
+                                        label, pct,
+                                    )));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -799,5 +837,21 @@ mod tests {
         assert_eq!(early_p.title, "Waktu Subuh");
         assert_eq!(early_p.subtitle, "10 menit lagi");
         assert_eq!(early_p.state, "subuh|04:15");
+    }
+
+    #[test]
+    fn bluetooth_low_battery_card_payload_formats_and_clamps() {
+        let p = bluetooth_low_battery_payload("  AirPods Pro  ", 15);
+        assert_eq!(p.kind, "bluetooth");
+        assert_eq!(p.title, "AirPods Pro");
+        assert_eq!(p.subtitle, "Low battery · 15%");
+        assert_eq!(p.level, Some(15));
+        assert_eq!(p.state, "low_battery");
+        assert!(is_bluetooth_card(&p));
+
+        let fallback = bluetooth_low_battery_payload("   ", 140);
+        assert_eq!(fallback.title, "Bluetooth device");
+        assert_eq!(fallback.level, Some(100));
+        assert_eq!(fallback.subtitle, "Low battery · 100%");
     }
 }

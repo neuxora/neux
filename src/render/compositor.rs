@@ -268,7 +268,7 @@ pub fn icon_bmp_to_pbgra(bmp: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 mod win_impl {
     use super::*;
     use crate::render::fonts::{load_app_fonts, system_family_exists, ResolvedFonts};
-    use crate::render::tokens::{colors, liquid_glass, GlassStyle, Rgba, TextStyle};
+    use crate::render::tokens::{liquid_glass, GlassStyle, NotchTheme, NotchThemeId, Rgba, TextStyle};
     use std::cell::{Cell, RefCell};
     use windows::core::{h, implement, Interface, GUID, HSTRING, PCWSTR};
     use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
@@ -775,13 +775,16 @@ mod win_impl {
         icon_formats: RefCell<std::collections::HashMap<u32, IDWriteTextFormat>>,
         /// `appearance.reducedMotion` (set by the frame loop): `with_layer` ignores scale/offset/blur.
         pub reduced_motion: Cell<bool>,
+        /// When true (Frost light glass content pass), near-white monochrome ink/fills are remapped
+        /// onto deep slate (`#0F172A`) so every page remains high-contrast on light frosted glass.
+        light_ink_remap: Cell<bool>,
         /// At most one blurred layer per frame (design-spec §7).
         blur_used: Cell<bool>,
         blur_fx: RefCell<Option<ID2D1Effect>>,
         shadow_cache: RefCell<Option<ShadowCache>>,
         /// Cached squircle `ID2D1PathGeometry` for the current pill dimensions.
         shell_geom_cache: RefCell<Option<([f32; 6], ID2D1PathGeometry)>>,
-        /// Pre-built Liquid Glass gradient stop collections per `GlassStyle`.
+        /// Pre-built Liquid Glass gradient stop collections per `(GlassStyle, specular, rim_bounce)`.
         glass_stops_cache: RefCell<Option<GlassStopsCache>>,
     }
 
@@ -792,6 +795,8 @@ mod win_impl {
 
     struct GlassStopsCache {
         style: GlassStyle,
+        specular: Rgba,
+        rim_bounce: Rgba,
         gloss: ID2D1GradientStopCollection,
         bevel: ID2D1GradientStopCollection,
         rim: ID2D1GradientStopCollection,
@@ -1015,6 +1020,7 @@ mod win_impl {
                     icon_fluent,
                     icon_formats: RefCell::new(std::collections::HashMap::new()),
                     reduced_motion: Cell::new(false),
+                    light_ink_remap: Cell::new(false),
                     blur_used: Cell::new(false),
                     blur_fx: RefCell::new(None),
                     shadow_cache: RefCell::new(None),
@@ -1369,45 +1375,45 @@ mod win_impl {
             Ok(geom)
         }
 
-        fn ensure_glass_stops(&self, style: GlassStyle) -> bool {
+        fn ensure_glass_stops(&self, style: GlassStyle, specular: Rgba, rim_bounce: Rgba) -> bool {
             if self
                 .glass_stops_cache
                 .borrow()
                 .as_ref()
-                .is_some_and(|c| c.style == style)
+                .is_some_and(|c| c.style == style && c.specular == specular && c.rim_bounce == rim_bounce)
             {
                 return true;
             }
             let gloss_a = style.gloss_top_alpha();
             let gloss_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(gloss_a).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.45, color: colors::GLASS_SPECULAR.with_alpha(gloss_a * liquid_glass::GLOSS_MID_ALPHA_FACTOR).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.0, color: specular.with_alpha(gloss_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.45, color: specular.with_alpha(gloss_a * liquid_glass::GLOSS_MID_ALPHA_FACTOR).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: specular.with_alpha(0.0).to_d2d() },
             ];
             let (bevel_top, bevel_bot) = match style {
                 GlassStyle::Regular => (liquid_glass::BEVEL_TOP_ALPHA_REGULAR, liquid_glass::BEVEL_BOT_ALPHA_REGULAR),
                 GlassStyle::Clear => (liquid_glass::BEVEL_TOP_ALPHA_CLEAR, liquid_glass::BEVEL_BOT_ALPHA_CLEAR),
             };
             let bevel_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(bevel_top).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.45, color: colors::GLASS_SPECULAR.with_alpha(bevel_top * 0.18).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bevel_bot).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.0, color: specular.with_alpha(bevel_top).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.45, color: specular.with_alpha(bevel_top * 0.18).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: rim_bounce.with_alpha(bevel_bot).to_d2d() },
             ];
             let (top_a, mid_a, bot_a) = style.rim_alphas();
             let rim_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(top_a).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.48, color: colors::GLASS_SPECULAR.with_alpha(mid_a).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: liquid_glass::RIM_BOUNCE_TINT.with_alpha(bot_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.0, color: specular.with_alpha(top_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.48, color: specular.with_alpha(mid_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: rim_bounce.with_alpha(bot_a).to_d2d() },
             ];
             let peak_a = style.sheen_alpha();
             let sheen_inner_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(peak_a * liquid_glass::SHEEN_INNER_ALPHA_FACTOR).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.0, color: specular.with_alpha(peak_a * liquid_glass::SHEEN_INNER_ALPHA_FACTOR).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: specular.with_alpha(0.0).to_d2d() },
             ];
             let sheen_rim_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: colors::GLASS_SPECULAR.with_alpha(peak_a).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.45, color: colors::GLASS_SPECULAR.with_alpha(peak_a * liquid_glass::SHEEN_MID_ALPHA_FACTOR).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: colors::GLASS_SPECULAR.with_alpha(0.0).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.0, color: specular.with_alpha(peak_a).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 0.45, color: specular.with_alpha(peak_a * liquid_glass::SHEEN_MID_ALPHA_FACTOR).to_d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: specular.with_alpha(0.0).to_d2d() },
             ];
             let mk = |stops: &[D2D1_GRADIENT_STOP]| unsafe {
                 ID2D1RenderTarget::CreateGradientStopCollection(
@@ -1429,6 +1435,8 @@ mod win_impl {
             };
             *self.glass_stops_cache.borrow_mut() = Some(GlassStopsCache {
                 style,
+                specular,
+                rim_bounce,
                 gloss,
                 bevel,
                 rim,
@@ -1439,17 +1447,16 @@ mod win_impl {
         }
 
         /// Draw the island shell: continuous corners (Notch or Pill).
-        /// When `glass_active` is true, renders iOS 26 Liquid Glass over the WinRT HostBackdropBrush:
-        /// Regular/Clear dark tint fill + top inner glass gloss gradient + dual specular rim stroke
-        /// + cursor-reactive radial specular sheen along the rim (skipped when `reduced_motion`).
-        /// When `glass_active` is false (glass off, Reduce Transparency, or Battery Saver), falls
-        /// back to pure opaque `ISLAND_BG`.
+        /// Applies the active [`NotchTheme`] (`Obsidian`, `Frost`, `Midnight`, `Custom`) across both
+        /// iOS 26 Liquid Glass and opaque fallback modes.
+        #[allow(clippy::too_many_arguments)]
         pub fn draw_pill_shell(
             &self,
             pill: &PillRect,
             glass_active: bool,
             glass_style: GlassStyle,
             glass_tint_pct: u8,
+            theme: &NotchTheme,
             hover_logical: Option<(f32, f32)>,
             reduced_motion: bool,
         ) {
@@ -1459,12 +1466,34 @@ mod win_impl {
             if let Some(sh) = pill.shadow {
                 self.draw_shadow(pill, &geom, sh);
             }
-            let fill = liquid_glass::resolved_shell_fill(glass_active, glass_style, glass_tint_pct);
+            let fill = liquid_glass::resolved_shell_fill_for_theme(
+                theme,
+                glass_active,
+                glass_style,
+                glass_tint_pct,
+            );
             unsafe {
                 self.text_brush.SetColor(&fill.to_d2d());
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
             }
-            if !glass_active || !self.ensure_glass_stops(glass_style) {
+            if theme.shell_wash.a > 0.004 {
+                self.draw_pill_ambient_glow(pill, theme.shell_wash, theme.shell_wash.a);
+            }
+            if !glass_active {
+                if theme.id != NotchThemeId::Obsidian {
+                    unsafe {
+                        self.text_brush.SetColor(&theme.neutral_rim.to_d2d());
+                        self.d2d_ctx.DrawGeometry(
+                            &geom,
+                            &self.text_brush,
+                            1.1,
+                            &self.round_stroke,
+                        );
+                    }
+                }
+                return;
+            }
+            if !self.ensure_glass_stops(glass_style, theme.specular, theme.rim_bounce) {
                 return;
             }
             let stops_guard = self.glass_stops_cache.borrow();
@@ -1472,14 +1501,14 @@ mod win_impl {
                 return;
             };
 
-            // 0. Luminous frosted-glass milk tint (gives physical glass thickness over dark desktops).
+            // 0. Luminous frosted-glass milk/tint overlay (gives physical glass thickness).
             let frost_a = match glass_style {
-                GlassStyle::Regular => liquid_glass::FROST_LUMINANCE_REGULAR,
-                GlassStyle::Clear => liquid_glass::FROST_LUMINANCE_CLEAR,
+                GlassStyle::Regular => theme.frost_alpha_regular,
+                GlassStyle::Clear => theme.frost_alpha_clear,
             };
             unsafe {
                 self.text_brush
-                    .SetColor(&colors::GLASS_SPECULAR.with_alpha(frost_a).to_d2d());
+                    .SetColor(&theme.frost_tint.with_alpha(frost_a).to_d2d());
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
             }
 
@@ -1587,7 +1616,7 @@ mod win_impl {
             if bottom_alpha <= 0.004 {
                 return;
             }
-            let Ok(geom) = self.path_geometry(&pill.outline()) else {
+            let Ok(geom) = self.cached_shell_geometry(pill) else {
                 return;
             };
             let stops = [
@@ -1633,7 +1662,7 @@ mod win_impl {
             if color.a <= 0.004 {
                 return;
             }
-            let Ok(geom) = self.path_geometry(&pill.outline()) else {
+            let Ok(geom) = self.cached_shell_geometry(pill) else {
                 return;
             };
             unsafe {
@@ -1711,6 +1740,7 @@ mod win_impl {
 
         pub fn begin_frame(&self) {
             self.blur_used.set(false);
+            self.light_ink_remap.set(false);
             unsafe {
                 self.d2d_ctx.BeginDraw();
                 self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
@@ -1719,6 +1749,32 @@ mod win_impl {
                     b: 0.0,
                     a: 0.0,
                 }));
+            }
+        }
+
+        /// Run `f` with automatic near-white -> deep-slate ink remapping enabled (used on Frost
+        /// light glass so sub-pages using default white monochrome tokens remain crisp and legible).
+        pub fn with_light_ink_remap<R>(&self, enable: bool, f: impl FnOnce() -> R) -> R {
+            let prev = self.light_ink_remap.replace(enable);
+            let out = f();
+            self.light_ink_remap.set(prev);
+            out
+        }
+
+        #[inline]
+        fn remap_ink(&self, c: Rgba) -> Rgba {
+            if !self.light_ink_remap.get() {
+                return c;
+            }
+            if c.r >= 0.92 && c.g >= 0.92 && c.b >= 0.92 {
+                let a = if c.a >= 0.30 && c.a < 0.85 {
+                    (c.a + 0.14).min(0.92)
+                } else {
+                    c.a
+                };
+                Rgba::hex(0x0F172A, a)
+            } else {
+                c
             }
         }
 
@@ -1760,6 +1816,7 @@ mod win_impl {
                     },
                     &self.formats.ellipsis[i],
                 );
+                let color = self.remap_ink(color);
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.DrawTextLayout(
                     D2D_POINT_2F { x: rect.left, y: rect.top },
@@ -1804,6 +1861,7 @@ mod win_impl {
                         DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 },
                     );
                 }
+                let color = self.remap_ink(color);
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.DrawTextLayout(
                     D2D_POINT_2F { x: rect.left, y: rect.top },
@@ -1869,6 +1927,7 @@ mod win_impl {
             };
             let half = size * 1.0;
             let rect = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
+            let color = self.remap_ink(color);
             unsafe {
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.DrawText(
@@ -1901,6 +1960,7 @@ mod win_impl {
                 if sink.Close().is_err() {
                     return;
                 }
+                let color = self.remap_ink(color);
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx
                     .DrawGeometry(&geom, &self.text_brush, width, &self.round_stroke);
@@ -1924,6 +1984,7 @@ mod win_impl {
                 if sink.Close().is_err() {
                     return;
                 }
+                let color = self.remap_ink(color);
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
                 if round > 0.0 {
@@ -1938,6 +1999,7 @@ mod win_impl {
             if color.a <= 0.003 {
                 return;
             }
+            let color = self.remap_ink(color);
             if let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) {
                 unsafe {
                     self.text_brush.SetColor(&color.to_d2d());
@@ -1951,6 +2013,7 @@ mod win_impl {
             if color.a <= 0.003 || width <= 0.0 {
                 return;
             }
+            let color = self.remap_ink(color);
             if let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) {
                 unsafe {
                     self.text_brush.SetColor(&color.to_d2d());
@@ -1964,6 +2027,7 @@ mod win_impl {
             if color.a <= 0.003 || width <= 0.0 {
                 return;
             }
+            let color = self.remap_ink(color);
             let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) else {
                 return;
             };

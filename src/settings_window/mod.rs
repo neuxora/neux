@@ -6,6 +6,7 @@
 //! `SettingsStore` + `AppEvent::SettingsChanged`.
 
 pub mod controls;
+pub mod hero_preview;
 pub mod sections;
 
 use std::cell::{Cell, RefCell};
@@ -26,8 +27,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -87,15 +87,15 @@ use crate::render::icons::{self, Icon};
 use crate::render::motion::{Motion, MotionPreset};
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
-use crate::render::tokens::{GlassStyle, Rgba};
+use crate::render::tokens::Rgba;
 use crate::services::dpapi;
 use crate::services::store::SettingsStore;
 use crate::services::updater::{self, ReleaseInfo, UpdateStatus};
 use controls::{
-    clamp_scroll, edit_text, mask, popup_rect, preview_shell, reorder, row_index_at,
-    slider_value_to_x, slider_x_to_value, Fmts, Painter, Rect,
+    clamp_scroll, edit_text, mask, popup_rect, reorder, row_index_at, slider_value_to_x,
+    slider_x_to_value, Fmts, Painter, Rect, SettingsPalette,
 };
-use sections::{Action, Ctl, Hit, PreviewMode, Row, RowLayout, Section, PREVIEW_MODES, SECTIONS};
+use sections::{Action, Ctl, Hit, PreviewMode, Row, RowLayout, Section, SECTIONS};
 
 /// Posted to the overlay HWND to request the Settings window (handled via the `Deferred` pattern).
 pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
@@ -116,19 +116,38 @@ const ICON_ANIM_DUR_SECS: f32 = 0.55;
 /// Duration of dropdown checkmark `DrawOn` reveal.
 const POPUP_CHECK_ANIM_DUR_SECS: f32 = 0.35;
 
-// iPadOS 26 / macOS Tahoe Dark Liquid Glass palette for the Settings window.
-const CANVAS_BG: Rgba = Rgba::hex(0x0D0D0F, 1.0);
-const CANVAS_GLASS_BG: Rgba = Rgba::hex(0x0A0B10, 0.54);
-const CARD_BG: Rgba = D4::CARD_FILL;
-const CARD_GLASS_BG: Rgba = Rgba::hex(0x1C1E26, 0.62);
-const CARD_DIVIDER: Rgba = Rgba::hex(0xFFFFFF, 0.06);
-const GROUP_HEADER_COL: Rgba = Rgba::hex(0x98989F, 1.0);
-const SIDEBAR_OPAQUE_BG: Rgba = Rgba::hex(0x18181E, 0.96);
-const SIDEBAR_SEL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.15);
-const SIDEBAR_SEL_RIM: Rgba = Rgba::hex(0xFFFFFF, 0.14);
 const BADGE_SIZE: f32 = 22.0;
 const SIDEBAR_ITEM_H: f32 = 36.0;
 const SIDEBAR_LIST_TOP: f32 = 134.0;
+
+/// Read HKCU `AppsUseLightTheme` (`Some(true)` = Light, `Some(false)` = Dark).
+fn windows_apps_use_light_theme() -> Option<bool> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let mut val: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut val as *mut u32 as *mut core::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    err.is_ok().then_some(val != 0)
+}
+
+/// Pure resolver for Settings Light Mode: active when `followWindowsTheme && win_light == Some(true)`
+/// OR when Notch theme is `"frost"`.
+pub(crate) fn resolve_light_mode(json: &Value, win_light: Option<bool>) -> bool {
+    let follow_light = flag_at(json, "/general/followWindowsTheme") && win_light == Some(true);
+    let frost_theme = sections::json_at(json, "/appearance/themeId")
+        .and_then(|v| v.as_str())
+        == Some("frost");
+    follow_light || frost_theme
+}
 
 /// Pure formatting helper for the running version status (performs no network I/O).
 pub fn check_for_updates() -> String {
@@ -431,8 +450,6 @@ struct Win {
     preview_t: f32,
     /// Active compact state shown inside the Appearance Live Liquid Glass Preview Card.
     preview_mode: PreviewMode,
-    /// Spring-interpolated fractional index for the preview mode switcher pill.
-    preview_mode_pos: f32,
     /// Spring-interpolated shell width & height for the live preview island.
     preview_w: f32,
     preview_h: f32,
@@ -456,6 +473,18 @@ struct Win {
     update_state: Arc<Mutex<UpdateUiState>>,
     /// Deferred Win32 `GetOpenFileNameW` target JSON path (executed outside `WIN` borrow).
     pending_browse: Option<&'static str>,
+    /// Deferred Win32 `GetSaveFileNameW` / `GetOpenFileNameW` Settings JSON export/import action.
+    pending_json_action: Option<Action>,
+    /// Per-section selected mode index inside the sticky Live Hero Preview switcher.
+    hero_modes: [usize; SECTIONS.len()],
+    /// Spring-interpolated fractional index for the active sticky hero switcher capsule.
+    hero_mode_pos: f32,
+    /// Hovered segment index inside the sticky Live Hero Preview switcher.
+    hover_hero: Option<usize>,
+    /// True when Settings window is rendering in Light Mode (`SettingsPalette::light()`).
+    is_light_mode: bool,
+    /// Cached Windows `AppsUseLightTheme` value.
+    win_light_theme: Option<bool>,
 }
 
 thread_local! {
@@ -844,6 +873,31 @@ impl Win {
 
     fn reload_json(&mut self) {
         self.json = serde_json::to_value(self.store.get()).unwrap_or(Value::Null);
+        self.sync_window_theme();
+    }
+
+    fn sync_window_theme(&mut self) {
+        self.win_light_theme = windows_apps_use_light_theme();
+        let next_light = resolve_light_mode(&self.json, self.win_light_theme);
+        if next_light != self.is_light_mode {
+            self.is_light_mode = next_light;
+            unsafe {
+                let dark_mode: i32 = if next_light { 0 } else { 1 };
+                let _ = DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark_mode as *const i32 as *const core::ffi::c_void,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let border_col: u32 = if next_light { 0x00D1D1D6 } else { 0x002E2E32 };
+                let _ = DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_BORDER_COLOR,
+                    &border_col as *const u32 as *const core::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
     }
 
     fn apply_patch(&mut self, patch: Value) {
@@ -1068,10 +1122,11 @@ impl Win {
     }
 
     fn hit_at(&self, lx: f32, ly: f32) -> Option<Hit> {
-        if lx < L::SIDEBAR_W || ly < L::HEADER_H {
+        let searching = self.is_searching();
+        if lx < L::SIDEBAR_W || ly < sections::scroll_view_top(searching) {
             return None;
         }
-        let cy = ly - sections::CONTENT_TOP_OFFSET + self.scroll;
+        let cy = ly - sections::content_top_offset(searching) + self.scroll;
         let n = |i: usize| self.opts_len(i);
         let dw = |i: usize| self.dropdown_pill_w(i);
         sections::hit_test_with_drop_w(
@@ -1082,7 +1137,7 @@ impl Win {
             self.open_dd,
             lx,
             cy,
-            self.scroll + sections::view_height(),
+            self.scroll + sections::scroll_view_height(searching),
         )
     }
 
@@ -1091,7 +1146,7 @@ impl Win {
         if !self.is_searching() || lx < sections::inner_left() || lx > sections::inner_right() || ly < L::HEADER_H {
             return None;
         }
-        let cy = ly - sections::CONTENT_TOP_OFFSET + self.scroll;
+        let cy = ly - sections::content_top_offset(true) + self.scroll;
         for (i, l) in self.lay.iter().enumerate() {
             if cy >= l.y && cy < l.y + l.h {
                 return self.search_sections.get(i).copied();
@@ -1135,7 +1190,7 @@ impl Win {
             Drag::Page { cur } => {
                 if let Some(pi) = self.pages_row_index() {
                     let list = sections::control_rect(&Ctl::Pages, 0, self.lay[pi]);
-                    let cy = ly - sections::CONTENT_TOP_OFFSET + self.scroll;
+                    let cy = ly - sections::content_top_offset(self.is_searching()) + self.scroll;
                     if let Some(idx) = row_index_at(cy, list.y, L::PAGE_ROW_H, sections::PAGE_COUNT, true) {
                         if idx != cur {
                             reorder(&mut self.page_tmp, cur, idx);
@@ -1160,6 +1215,11 @@ impl Win {
         let hs = search_rect().contains(lx, ly);
         let hsc = !self.search_query.is_empty() && search_clear_rect().contains(lx, ly);
         let hi = identity_card_rect().contains(lx, ly);
+        let hh = if self.is_searching() {
+            None
+        } else {
+            hero_preview::hit_test_switcher(self.section, lx, ly)
+        };
         if hover != self.hover
             || side != self.hover_side
             || hc != self.hover_close
@@ -1167,6 +1227,7 @@ impl Win {
             || hs != self.hover_search
             || hsc != self.hover_search_clear
             || hi != self.hover_identity
+            || hh != self.hover_hero
         {
             let prev_side = self.hover_side;
             self.hover = hover;
@@ -1176,6 +1237,7 @@ impl Win {
             self.hover_search = hs;
             self.hover_search_clear = hsc;
             self.hover_identity = hi;
+            self.hover_hero = hh;
             if side != prev_side {
                 if let Some(i) = side {
                     self.trigger_side_anim(i);
@@ -1228,6 +1290,40 @@ impl Win {
             }
         }
         self.search_focus = false;
+
+        // Interactive switcher inside the sticky top Live Hero Preview card.
+        if !self.is_searching() {
+            if let Some(seg) = hero_preview::hit_test_switcher(self.section, lx, ly) {
+                self.commit_text();
+                self.open_dd = None;
+                self.popup_anim_at = None;
+                let sec_idx = SECTIONS.iter().position(|s| *s == self.section).unwrap_or(0);
+                self.hero_modes[sec_idx] = seg;
+                match self.section {
+                    Section::General => {
+                        let prof = match seg {
+                            1 => "work",
+                            2 => "gaming",
+                            _ => "normal",
+                        };
+                        self.apply("/general/scenarioProfile", Value::String(prof.to_string()));
+                    }
+                    Section::Notch => {
+                        if let Some(mode) = PreviewMode::from_index(seg) {
+                            self.preview_mode = mode;
+                        }
+                    }
+                    Section::About => {
+                        self.start_update_check();
+                    }
+                    _ => {}
+                }
+                self.start_anim_timer();
+                self.invalidate();
+                return false;
+            }
+        }
+
         let hit = self.hit_at(lx, ly);
 
         // An open dropdown consumes the click (select an option or just close).
@@ -1307,14 +1403,14 @@ impl Win {
                     self.apply("/dock/item_order", Value::Array(Vec::new()));
                     self.status = "Dock item order reset".to_string();
                 }
+                Ctl::Button(_, Action::ExportSettings) => {
+                    self.pending_json_action = Some(Action::ExportSettings);
+                }
+                Ctl::Button(_, Action::ImportSettings) => {
+                    self.pending_json_action = Some(Action::ImportSettings);
+                }
                 _ => {}
             },
-            Some(Hit::PreviewMode(idx)) => {
-                if let Some(mode) = PreviewMode::from_index(idx) {
-                    self.preview_mode = mode;
-                    self.start_anim_timer();
-                }
-            }
             Some(Hit::ThemeSwatch(i, idx)) => {
                 if let (Ctl::ThemeGrid(path), Some(swatch)) =
                     (self.rows[i].ctl, sections::DOCK_THEMES.get(idx))
@@ -1364,7 +1460,7 @@ impl Win {
             }
         } else {
             let next = self.scroll_target - (delta as f32 / 120.0) * 64.0;
-            self.scroll_target = clamp_scroll(next, self.content_h, sections::view_height());
+            self.scroll_target = clamp_scroll(next, self.content_h, sections::scroll_view_height(self.is_searching()));
             if self.reduced_motion {
                 self.scroll = self.scroll_target;
             } else {
@@ -1487,9 +1583,14 @@ impl Win {
         let pill = self.cur("/appearance/notchStyle").and_then(|v| v.as_str()) == Some("floating");
         self.preview_t = self.motion.spring("shape", pill as u8 as f32, MotionPreset::Content);
         let (pw, ph) = self.preview_mode.shell_size();
-        self.preview_mode_pos = self.motion.spring("preview_mode", self.preview_mode.index() as f32, MotionPreset::Content);
         self.preview_w = self.motion.spring("preview_w", pw, MotionPreset::Content);
         self.preview_h = self.motion.spring("preview_h", ph, MotionPreset::Content);
+        let active_hero = self.active_hero_mode_idx();
+        self.hero_mode_pos = self.motion.spring(
+            &format!("hero_sw:{:?}", self.section),
+            active_hero as f32,
+            MotionPreset::Content,
+        );
 
         for i in 0..SECTIONS.len() {
             self.side_anim_t[i] = match self.side_anim_at[i] {
@@ -1525,8 +1626,25 @@ impl Win {
         };
     }
 
+    fn active_hero_mode_idx(&self) -> usize {
+        let idx = SECTIONS.iter().position(|s| *s == self.section).unwrap_or(0);
+        match self.section {
+            Section::General => match self.cur("/general/scenarioProfile").and_then(|v| v.as_str()) {
+                Some("work") => 1,
+                Some("gaming") => 2,
+                _ => 0,
+            },
+            Section::Notch => self.preview_mode.index(),
+            _ => self.hero_modes[idx],
+        }
+    }
+
     /// Draw a rounded rectangle with a crisp 135-deg diagonal Liquid Glass specular rim.
     fn stroke_diagonal_rim(&self, p: &Painter, r: Rect, radius: f32, width: f32) {
+        if p.pal.is_light {
+            p.stroke_rr(r, radius, Rgba::hex(0x000000, 0.10), width);
+            return;
+        }
         let half = width * 0.5;
         let rr = D2D1_ROUNDED_RECT {
             rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
@@ -1565,6 +1683,10 @@ impl Win {
 
     /// Draw a top-heavy 1 px specular border around an iOS Inset Grouped List card.
     fn stroke_card_specular(&self, p: &Painter, r: Rect, radius: f32) {
+        if p.pal.is_light {
+            p.stroke_rr(r, radius, p.pal.card_border, 1.0);
+            return;
+        }
         let half = 0.5;
         let rr = D2D1_ROUNDED_RECT {
             rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
@@ -1617,9 +1739,9 @@ impl Win {
 
         // Translucent Liquid Glass base fill over live DWM Acrylic.
         let fill = if self.backdrop_active {
-            D4::SIDEBAR_GLASS_FILL
+            p.pal.sidebar_glass_bg
         } else {
-            SIDEBAR_OPAQUE_BG
+            p.pal.sidebar_bg
         };
         p.fill_rr(sb, rad, fill);
 
@@ -1690,17 +1812,15 @@ impl Win {
         // iOS Search Bar capsule directly below the traffic lights.
         let sr = search_rect();
         let sr_rad = sr.h * 0.5;
-        let sr_bg = if self.search_focus {
-            Rgba::hex(0xFFFFFF, 0.12)
-        } else if self.hover_search {
-            Rgba::hex(0xFFFFFF, 0.10)
+        let sr_bg = if self.search_focus || self.hover_search {
+            p.pal.ctl_hover
         } else {
-            Rgba::hex(0xFFFFFF, 0.08)
+            p.pal.ctl_bg
         };
         let sr_border = if self.search_focus {
             L::ACCENT.with_alpha(0.65)
         } else {
-            Rgba::hex(0xFFFFFF, 0.06)
+            p.pal.ctl_border
         };
         p.fill_rr(sr, sr_rad, sr_bg);
         p.stroke_rr(sr, sr_rad, sr_border, 1.0);
@@ -1716,7 +1836,7 @@ impl Win {
             Icon::Search,
             (sr.x + 15.0, sr.y + sr.h * 0.5),
             12.5,
-            if self.search_focus { L::TEXT } else { L::TEXT_DIM },
+            if self.search_focus { p.pal.text_primary } else { p.pal.text_dim },
             1.0,
             search_effect,
             search_t,
@@ -1725,36 +1845,36 @@ impl Win {
         let text_right_pad = if self.search_query.is_empty() { 10.0 } else { 26.0 };
         let sr_text_r = Rect::new(sr.x + 28.0, sr.y, sr.w - 28.0 - text_right_pad, sr.h);
         if self.search_query.is_empty() && !self.search_focus {
-            p.text("Search", sr_text_r, &p.f.small, L::TEXT_FAINT);
+            p.text("Search", sr_text_r, &p.f.small, p.pal.text_faint);
         } else if self.search_focus {
             let shown = format!("{}|", self.search_query);
-            p.text(&shown, sr_text_r, &p.f.small, L::TEXT);
+            p.text(&shown, sr_text_r, &p.f.small, p.pal.text_primary);
         } else {
-            p.text(&self.search_query, sr_text_r, &p.f.small, L::TEXT);
+            p.text(&self.search_query, sr_text_r, &p.f.small, p.pal.text_primary);
         }
         if !self.search_query.is_empty() {
             let clr = search_clear_rect();
             let (ccx, ccy) = (clr.x + clr.w * 0.5, clr.y + clr.h * 0.5);
-            let bg_a = if self.hover_search_clear { 0.34 } else { 0.20 };
-            p.fill_circle(ccx, ccy, 7.5, Rgba::hex(0xFFFFFF, bg_a));
-            p.line(ccx - 2.6, ccy - 2.6, ccx + 2.6, ccy + 2.6, L::TEXT, 1.3);
-            p.line(ccx - 2.6, ccy + 2.6, ccx + 2.6, ccy - 2.6, L::TEXT, 1.3);
+            let bg_col = if self.hover_search_clear { p.pal.ctl_hover } else { p.pal.ctl_bg };
+            p.fill_circle(ccx, ccy, 7.5, bg_col);
+            p.line(ccx - 2.6, ccy - 2.6, ccx + 2.6, ccy + 2.6, p.pal.text_primary, 1.3);
+            p.line(ccx - 2.6, ccy + 2.6, ccx + 2.6, ccy - 2.6, p.pal.text_primary, 1.3);
         }
 
         // Apple-ID-style Neux Identity Header Card directly below the search bar.
         let id_r = identity_card_rect();
         let id_active = !self.is_searching() && self.section == Section::About;
         let id_bg = if id_active {
-            SIDEBAR_SEL_FILL
+            p.pal.sidebar_sel_fill
         } else if self.hover_identity {
-            Rgba::hex(0xFFFFFF, 0.09)
+            p.pal.ctl_hover
         } else {
-            Rgba::hex(0xFFFFFF, 0.06)
+            p.pal.ctl_bg
         };
         let id_border = if id_active {
-            SIDEBAR_SEL_RIM
+            p.pal.sidebar_sel_rim
         } else {
-            Rgba::hex(0xFFFFFF, 0.06)
+            p.pal.ctl_border
         };
         p.fill_rr(id_r, 12.0, id_bg);
         p.stroke_rr(id_r, 12.0, id_border, 1.0);
@@ -1789,14 +1909,14 @@ impl Win {
             display_name,
             Rect::new(id_r.x + 48.0, id_r.y + 7.0, id_r.w - 54.0, 18.0),
             &p.f.label_bold,
-            Rgba::hex(0xFFFFFF, 1.0),
+            p.pal.text_primary,
         );
         let subtitle = format!("Neux v{} \u{00B7} by neuxie", env!("CARGO_PKG_VERSION"));
         p.text(
             &subtitle,
             Rect::new(id_r.x + 48.0, id_r.y + 24.0, id_r.w - 54.0, 16.0),
             &p.f.small,
-            Rgba::hex(0xFFFFFF, 0.56),
+            p.pal.text_dim,
         );
 
         // Scrollable Sidebar Categories list below the identity card.
@@ -1809,8 +1929,8 @@ impl Win {
         if !self.is_searching() {
             let top = sidebar_item_rect(0, self.side_scroll);
             let sel_rect = Rect::new(top.x, top.y + self.side_pos * SIDEBAR_ITEM_H, top.w, top.h);
-            p.fill_rr(sel_rect, 10.0, SIDEBAR_SEL_FILL);
-            p.stroke_rr(sel_rect, 10.0, SIDEBAR_SEL_RIM, 1.0);
+            p.fill_rr(sel_rect, 10.0, p.pal.sidebar_sel_fill);
+            p.stroke_rr(sel_rect, 10.0, p.pal.sidebar_sel_rim, 1.0);
         }
 
         for (i, s) in SECTIONS.iter().enumerate() {
@@ -1820,7 +1940,7 @@ impl Win {
             }
             let selected = !self.is_searching() && *s == self.section;
             if !selected && self.hover_side == Some(i) {
-                p.fill_rr(r, 10.0, Rgba::hex(0xFFFFFF, 0.07));
+                p.fill_rr(r, 10.0, p.pal.sidebar_hover);
             }
             let badge = Rect::new(
                 r.x + 8.0,
@@ -1835,9 +1955,9 @@ impl Win {
             };
             p.ios_badge_animated(badge, s.badge_color(), ic, effect, t, self.reduced_motion);
             let col = if selected {
-                Rgba::hex(0xFFFFFF, 1.0)
+                p.pal.text_primary
             } else {
-                Rgba::hex(0xD1D1D6, 1.0)
+                p.pal.text_secondary
             };
             p.text(
                 s.title(),
@@ -1852,9 +1972,9 @@ impl Win {
         if sb_content_h > list_vp.h && self.side_scroll + list_vp.h < sb_content_h - 1.0 {
             let fade_h = 18.0;
             let fade_col = if self.backdrop_active {
-                Rgba::hex(0x13141A, 0.84)
+                p.pal.sidebar_fade_glass
             } else {
-                SIDEBAR_OPAQUE_BG
+                p.pal.sidebar_bg
             };
             let stops = [
                 D2D1_GRADIENT_STOP { position: 0.0, color: fade_col.with_alpha(0.0).to_d2d() },
@@ -1888,18 +2008,17 @@ impl Win {
     }
 
     /// Sticky right-pane header (HEADER_H = 60) with Large Bold 26 px Page Title.
-    /// Shares the exact unified right-pane background (zero seam at scroll = 0) and draws a
-    /// soft 14 px bottom scroll-edge fade gradient only when scrolled (`self.scroll > 1.0`).
     fn draw_sticky_header(&self, p: &Painter) {
         let hx = L::SIDEBAR_W;
         let hw = L::WIN_W - L::SIDEBAR_W;
+        let fade_top = sections::scroll_view_top(self.is_searching());
 
         if self.scroll > 1.0 {
             let fade_h = 14.0;
             let base = if self.backdrop_active {
-                CANVAS_GLASS_BG
+                p.pal.canvas_glass_bg
             } else {
-                CANVAS_BG
+                p.pal.canvas_bg
             };
             let stops = [
                 D2D1_GRADIENT_STOP { position: 0.0, color: base.to_d2d() },
@@ -1913,11 +2032,11 @@ impl Win {
                     D2D1_EXTEND_MODE_CLAMP,
                 ) {
                     let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F { x: hx, y: L::HEADER_H },
-                        endPoint: D2D_POINT_2F { x: hx, y: L::HEADER_H + fade_h },
+                        startPoint: D2D_POINT_2F { x: hx, y: fade_top },
+                        endPoint: D2D_POINT_2F { x: hx, y: fade_top + fade_h },
                     };
                     if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                        p.ctx.FillRectangle(&Rect::new(hx, L::HEADER_H, hw, fade_h).to_d2d(), &grad);
+                        p.ctx.FillRectangle(&Rect::new(hx, fade_top, hw, fade_h).to_d2d(), &grad);
                     }
                 }
             }
@@ -1931,60 +2050,90 @@ impl Win {
         };
         let l = sections::inner_left();
         let r = sections::inner_right();
-        p.text(title, Rect::new(l, 14.0, r - l, 36.0), &p.f.title, L::TEXT);
+        p.text(title, Rect::new(l, 14.0, r - l, 36.0), &p.f.title, p.pal.text_primary);
 
         if !self.status.is_empty() {
             p.text(
                 &self.status,
                 Rect::new(l + 180.0, 18.0, r - l - 180.0, 28.0),
                 &p.f.small_right,
-                L::TEXT_DIM,
+                p.pal.text_dim,
             );
         }
     }
 
     fn render(&mut self) {
         self.step_anim();
+        let pal = if self.is_light_mode {
+            SettingsPalette::light()
+        } else {
+            SettingsPalette::dark()
+        };
         let p = Painter {
             ctx: &self.gfx.ctx,
             factory: &self.gfx.factory,
             brush: &self.gfx.brush,
             f: &self.gfx.fmts,
+            pal,
         };
         let clear_col = if self.backdrop_active {
             Rgba::new(0.0, 0.0, 0.0, 0.0)
         } else {
-            CANVAS_BG
+            pal.canvas_bg
         };
         unsafe {
             p.ctx.BeginDraw();
             p.ctx.Clear(Some(&clear_col.to_d2d()));
         }
 
-        // Full-window dark translucent canvas over live DWM Acrylic.
+        // Full-window translucent canvas over live DWM Acrylic.
         let canvas_bg = if self.backdrop_active {
-            CANVAS_GLASS_BG
+            pal.canvas_glass_bg
         } else {
-            CANVAS_BG
+            pal.canvas_bg
         };
         p.fill_rr(Rect::new(0.0, 0.0, L::WIN_W, L::WIN_H), 0.0, canvas_bg);
         if self.backdrop_active {
-            p.line(0.0, 0.5, L::WIN_W, 0.5, Rgba::hex(0xFFFFFF, 0.16), 1.0);
+            let top_rim = if pal.is_light { Rgba::hex(0x000000, 0.08) } else { Rgba::hex(0xFFFFFF, 0.16) };
+            p.line(0.0, 0.5, L::WIN_W, 0.5, top_rim, 1.0);
         }
 
         // Left: Floating Inset Liquid Glass Sidebar.
         self.draw_floating_sidebar(&p);
 
-        // Right: Scrolling Inset Grouped List content clipped cleanly below the sticky header.
-        let view = Rect::new(L::SIDEBAR_W, L::HEADER_H, L::WIN_W - L::SIDEBAR_W, L::WIN_H - L::HEADER_H);
+        // Right: Scrolling Inset Grouped List content clipped cleanly below the sticky hero card.
+        let searching = self.is_searching();
+        let scroll_top = sections::scroll_view_top(searching);
+        let view = Rect::new(L::SIDEBAR_W, scroll_top, L::WIN_W - L::SIDEBAR_W, L::WIN_H - scroll_top);
         unsafe {
             p.ctx.PushAxisAlignedClip(&view.to_d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            p.ctx.SetTransform(&Matrix3x2::translation(0.0, sections::CONTENT_TOP_OFFSET - self.scroll));
+            p.ctx.SetTransform(&Matrix3x2::translation(
+                0.0,
+                sections::content_top_offset(searching) - self.scroll,
+            ));
         }
         self.draw_content(&p);
         unsafe {
             p.ctx.SetTransform(&Matrix3x2::identity());
             p.ctx.PopAxisAlignedClip();
+        }
+
+        // Sticky Live Hero Preview Card pinned above the scrolled list on all 7 tabs.
+        if !searching {
+            let hero_ctx = hero_preview::HeroCtx {
+                json: &self.json,
+                mode_idx: self.active_hero_mode_idx(),
+                mode_pos: self.hero_mode_pos,
+                hover_seg: self.hover_hero,
+                notch_t: self.preview_t,
+                notch_w: self.preview_w,
+                notch_h: self.preview_h,
+                monitors_count: self.monitors.len(),
+                win_light: self.win_light_theme,
+                logo: self.gfx.logo.as_ref(),
+                update_status_label: &self.status,
+            };
+            hero_preview::draw_hero_card(&p, sections::hero_rect(), self.section, &hero_ctx);
         }
 
         // Sticky translucent right-pane header drawn over scrolled cards.
@@ -2003,307 +2152,6 @@ impl Win {
         }
     }
 
-    /// Enhanced Live Liquid Glass Preview Card: vibrant abstract gradient wallpaper backdrop
-    /// behind the morphing Notch / Pill squircle shell so toggling `Glass` and dragging `Glass tint`
-    /// visually demonstrates frosted glass transparency and the specular rim live.
-    fn draw_shape_preview(&self, p: &Painter, area: Rect) {
-        let rr = D2D1_ROUNDED_RECT {
-            rect: area.to_d2d(),
-            radiusX: sections::CARD_RADIUS,
-            radiusY: sections::CARD_RADIUS,
-        };
-        let mut clipped = false;
-        unsafe {
-            if let Ok(clip_geom) = p.factory.CreateRoundedRectangleGeometry(&rr) {
-                let geom: ID2D1Geometry = clip_geom.into();
-                let params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: area.to_d2d(),
-                    geometricMask: ManuallyDrop::new(Some(geom)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                };
-                p.ctx.PushLayer(&params, None);
-                let _ = ManuallyDrop::into_inner(params.geometricMask);
-                let _ = ManuallyDrop::into_inner(params.opacityBrush);
-                clipped = true;
-            }
-
-            // Base vibrant diagonal gradient wallpaper (indigo -> violet -> magenta -> coral).
-            let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x1E1B4B, 1.0).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.38, color: Rgba::hex(0x6D28D9, 1.0).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.72, color: Rgba::hex(0xDB2777, 1.0).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xF97316, 1.0).to_d2d() },
-            ];
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: D2D_POINT_2F { x: area.x, y: area.y },
-                    endPoint: D2D_POINT_2F { x: area.right(), y: area.bottom() },
-                };
-                if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                    p.ctx.FillRectangle(&area.to_d2d(), &grad);
-                }
-            } else {
-                p.fill_rr(area, sections::CARD_RADIUS, D4::PREVIEW_BACKDROP);
-            }
-
-            // Overlapping radial light orbs so glass transparency shows rich color refraction.
-            let orb1_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x22D3EE, 0.72).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0x22D3EE, 0.0).to_d2d() },
-            ];
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &orb1_stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: D2D_POINT_2F { x: area.x + area.w * 0.24, y: area.y + area.h * 0.25 },
-                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                    radiusX: area.w * 0.38,
-                    radiusY: area.h * 0.85,
-                };
-                if let Ok(rad) = p.ctx.CreateRadialGradientBrush(&props, None, &coll) {
-                    p.ctx.FillRectangle(&area.to_d2d(), &rad);
-                }
-            }
-            let orb2_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x38BDF8, 0.55).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0x38BDF8, 0.0).to_d2d() },
-            ];
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &orb2_stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: D2D_POINT_2F { x: area.x + area.w * 0.76, y: area.y + area.h * 0.72 },
-                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                    radiusX: area.w * 0.36,
-                    radiusY: area.h * 0.80,
-                };
-                if let Ok(rad) = p.ctx.CreateRadialGradientBrush(&props, None, &coll) {
-                    p.ctx.FillRectangle(&area.to_d2d(), &rad);
-                }
-            }
-        }
-
-        // Live Notch / Pill island shell floating over the gradient wallpaper.
-        let glass = flag_at(&self.json, "/appearance/glass");
-        let glass_style = GlassStyle::parse(
-            self.cur("/appearance/glassStyle")
-                .and_then(|v| v.as_str())
-                .unwrap_or("regular"),
-        );
-        let tint_pct = self.cur("/appearance/glassTint").and_then(|v| v.as_f64()).unwrap_or(85.0) as f32;
-        let tint_u8 = tint_pct.round().clamp(0.0, 100.0) as u8;
-        let cx = area.x + area.w * 0.5;
-        let (rect, radii, ears) = preview_shell(
-            self.preview_t,
-            cx,
-            area.y,
-            self.preview_w,
-            self.preview_h,
-            12.0,
-        );
-
-        // Soft drop shadow when Pill floats above the wallpaper.
-        if self.preview_t > 0.1 {
-            let shadow = (rect.0, rect.1 + 3.0, rect.2, rect.3 + 4.0);
-            p.squircle(shadow, radii, ears, Rgba::hex(0x000000, 0.32 * self.preview_t));
-        }
-
-        if glass {
-            let fill_alpha = glass_style.base_alpha(tint_u8);
-            p.squircle(rect, radii, ears, Rgba::hex(0x0A0A0D, fill_alpha));
-            // Top inner glass gloss reflects Regular vs Clear translucency.
-            let frost = (glass_style.gloss_top_alpha() * (1.15 - (tint_u8 as f32 / 100.0) * 0.45))
-                .clamp(0.04, 0.24);
-            p.squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, frost));
-            // Crisp Liquid Glass specular rim (brighter catch on Clear).
-            let (rim_top, _, _) = glass_style.rim_alphas();
-            p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, rim_top), 1.0);
-        } else {
-            p.squircle(rect, radii, ears, Rgba::hex(0x000000, 1.0));
-            p.stroke_squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, 0.10), 0.75);
-        }
-
-        // Live compact island contents matching the selected PreviewMode.
-        let cy = (rect.1 + rect.3) * 0.5;
-        let sh = rect.3 - rect.1;
-        match self.preview_mode {
-            PreviewMode::Idle => {
-                p.text("9:41", Rect::new(rect.0 + 13.0, rect.1, 48.0, sh), &p.f.small, L::TEXT);
-                p.fill_circle(rect.2 - 30.0, cy, 3.0, D4::TOGGLE_ON);
-                for (idx, h) in [6.0f32, 10.0, 7.0].iter().enumerate() {
-                    let bx = rect.2 - 20.0 + idx as f32 * 4.0;
-                    p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.0, *h), 1.0, Rgba::hex(0xFFFFFF, 0.78));
-                }
-            }
-            PreviewMode::Music => {
-                // Mini album art squircle on left + track title + pink equalizer bars on right.
-                let art = Rect::new(rect.0 + 10.0, cy - 9.0, 18.0, 18.0);
-                p.fill_rr(art, 5.0, Rgba::hex(0xFF375F, 0.92));
-                p.stroke_rr(art, 5.0, Rgba::hex(0xFFFFFF, 0.25), 0.75);
-                icons::draw_icon_on_ctx(
-                    p.ctx,
-                    p.factory,
-                    Icon::MusicNote,
-                    (art.x + art.w * 0.5, art.y + art.h * 0.5),
-                    9.5,
-                    Rgba::hex(0xFFFFFF, 1.0),
-                    1.0,
-                );
-                p.text(
-                    "Midnight City",
-                    Rect::new(art.right() + 7.0, rect.1, (rect.2 - art.right() - 40.0).max(20.0), sh),
-                    &p.f.small,
-                    L::TEXT,
-                );
-                for (idx, h) in [6.0f32, 12.0, 9.0, 5.0].iter().enumerate() {
-                    let bx = rect.2 - 26.0 + idx as f32 * 4.0;
-                    p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.2, *h), 1.1, Rgba::hex(0xFF375F, 0.95));
-                }
-            }
-            PreviewMode::Hud => {
-                // Volume icon + capsule progress track + percentage label.
-                icons::draw_icon_on_ctx(
-                    p.ctx,
-                    p.factory,
-                    Icon::Volume,
-                    (rect.0 + 18.0, cy),
-                    12.0,
-                    Rgba::hex(0xFFFFFF, 0.96),
-                    1.0,
-                );
-                let bar_l = rect.0 + 32.0;
-                let bar_r = rect.2 - 42.0;
-                let bar_w = (bar_r - bar_l).max(24.0);
-                p.fill_rr(Rect::new(bar_l, cy - 2.0, bar_w, 4.0), 2.0, Rgba::hex(0xFFFFFF, 0.22));
-                p.fill_rr(Rect::new(bar_l, cy - 2.0, bar_w * 0.68, 4.0), 2.0, Rgba::hex(0xFFFFFF, 0.95));
-                p.text(
-                    "68%",
-                    Rect::new(bar_r + 4.0, rect.1, 30.0, sh),
-                    &p.f.small_right,
-                    Rgba::hex(0xFFFFFF, 0.88),
-                );
-            }
-            PreviewMode::Popup => {
-                // Bluetooth device card: circular blue badge + two-line title/subtitle + battery.
-                let badge_cx = rect.0 + 21.0;
-                p.fill_circle(badge_cx, cy, 11.0, Rgba::hex(0x0A84FF, 0.92));
-                icons::draw_icon_on_ctx(
-                    p.ctx,
-                    p.factory,
-                    Icon::Bluetooth,
-                    (badge_cx, cy),
-                    11.0,
-                    Rgba::hex(0xFFFFFF, 1.0),
-                    1.0,
-                );
-                let tx = rect.0 + 38.0;
-                let tw = (rect.2 - tx - 38.0).max(40.0);
-                p.text("AirPods Pro", Rect::new(tx, rect.1 + 4.0, tw, 15.0), &p.f.small, L::TEXT);
-                p.text(
-                    "Connected \u{00B7} 92%",
-                    Rect::new(tx, rect.1 + 18.0, tw, 14.0),
-                    &p.f.small,
-                    Rgba::hex(0xFFFFFF, 0.62),
-                );
-                icons::draw_icon_on_ctx(
-                    p.ctx,
-                    p.factory,
-                    Icon::Battery(92),
-                    (rect.2 - 19.0, cy),
-                    13.0,
-                    D4::TOGGLE_ON,
-                    1.0,
-                );
-            }
-            PreviewMode::Activity => {
-                // Live download activity: cyan badge + filename + compact progress bar + percent.
-                let badge_cx = rect.0 + 18.0;
-                p.fill_circle(badge_cx, cy, 8.5, Rgba::hex(0x0A84FF, 0.28));
-                icons::draw_icon_on_ctx(
-                    p.ctx,
-                    p.factory,
-                    Icon::Folder,
-                    (badge_cx, cy),
-                    10.0,
-                    Rgba::hex(0x64D2FF, 1.0),
-                    1.0,
-                );
-                let tx = rect.0 + 32.0;
-                let bar_w = (rect.2 - tx - 44.0).max(40.0);
-                p.text(
-                    "neux-setup.exe",
-                    Rect::new(tx, rect.1 + 3.0, bar_w, 13.0),
-                    &p.f.small,
-                    L::TEXT,
-                );
-                p.fill_rr(Rect::new(tx, rect.3 - 8.0, bar_w, 3.0), 1.5, Rgba::hex(0xFFFFFF, 0.18));
-                p.fill_rr(Rect::new(tx, rect.3 - 8.0, bar_w * 0.74, 3.0), 1.5, Rgba::hex(0x64D2FF, 0.95));
-                p.text(
-                    "74%",
-                    Rect::new(rect.2 - 38.0, rect.1, 28.0, sh),
-                    &p.f.small_right,
-                    Rgba::hex(0x64D2FF, 0.96),
-                );
-            }
-        }
-
-        // Bottom-left caption badge over subtle dark scrim for WCAG contrast over wallpaper.
-        let shape_name = if self.preview_t > 0.5 { "Pill" } else { "Notch" };
-        let style_name = match glass_style {
-            GlassStyle::Regular => "Regular",
-            GlassStyle::Clear => "Clear",
-        };
-        let caption = if glass {
-            format!("{shape_name} \u{00B7} {style_name} Glass {}%", tint_u8)
-        } else {
-            format!("{shape_name} \u{00B7} Solid Obsidian")
-        };
-        let sw_rect = sections::preview_mode_switcher_rect(area);
-        let pill_w = (sw_rect.x - area.x - 22.0).clamp(130.0, 184.0);
-        let pill_badge = Rect::new(area.x + 12.0, sw_rect.y, pill_w, sw_rect.h);
-        p.fill_rr(pill_badge, pill_badge.h * 0.5, Rgba::hex(0x000000, 0.44));
-        p.text(
-            &caption,
-            Rect::new(pill_badge.x + 9.0, pill_badge.y, pill_badge.w - 18.0, pill_badge.h),
-            &p.f.small,
-            Rgba::hex(0xFFFFFF, 0.92),
-        );
-
-        // Bottom-right compact 5-mode switcher pill (Idle, Music, HUD, Popup, Activity).
-        let mode_labels: [&str; 5] = PREVIEW_MODES.map(PreviewMode::label);
-        let hover_mode = match self.hover {
-            Some(Hit::PreviewMode(m)) => Some(m),
-            _ => None,
-        };
-        p.preview_mode_switcher(
-            sw_rect,
-            &mode_labels,
-            self.preview_mode.index(),
-            self.preview_mode_pos,
-            hover_mode,
-        );
-
-        if clipped {
-            unsafe { p.ctx.PopLayer() };
-        }
-        p.stroke_rr(area, sections::CARD_RADIUS, Rgba::hex(0xFFFFFF, 0.07), 1.0);
-    }
-
     fn draw_content(&self, p: &Painter) {
         let l = sections::inner_left();
         let r = sections::inner_right();
@@ -2312,7 +2160,7 @@ impl Win {
 
         if self.is_searching() && self.rows.is_empty() {
             let msg = format!("No results for \"{}\"", self.search_query.trim());
-            p.text(&msg, Rect::new(l, L::HEADER_H + 24.0, r - l, 28.0), &p.f.label_center, L::TEXT_DIM);
+            p.text(&msg, Rect::new(l, L::HEADER_H + 24.0, r - l, 28.0), &p.f.label_center, p.pal.text_dim);
             return;
         }
 
@@ -2325,10 +2173,10 @@ impl Win {
                     &upper,
                     Rect::new(card.rect.x + sections::CARD_PAD_X, card.header_y, card.rect.w - sections::CARD_PAD_X, 16.0),
                     &p.f.group_header,
-                    GROUP_HEADER_COL,
+                    p.pal.text_dim,
                 );
             }
-            let card_fill = if self.backdrop_active { CARD_GLASS_BG } else { CARD_BG };
+            let card_fill = if self.backdrop_active { p.pal.card_glass_bg } else { p.pal.card_bg };
             p.fill_rr(card.rect, sections::CARD_RADIUS, card_fill);
             self.stroke_card_specular(p, card.rect, sections::CARD_RADIUS);
             // Inset horizontal dividers between rows inside the card (never below the last row).
@@ -2339,7 +2187,7 @@ impl Win {
                 } else {
                     sections::CARD_PAD_X
                 };
-                p.line(card.rect.x + indent, div_y, card.rect.right(), div_y, CARD_DIVIDER, 1.0);
+                p.line(card.rect.x + indent, div_y, card.rect.right(), div_y, p.pal.card_divider, 1.0);
             }
         }
 
@@ -2356,16 +2204,12 @@ impl Win {
             let label_rect = Rect::new(cl, lay.y, label_w, lay.h);
             match row.ctl {
                 Ctl::Info => {
-                    p.text(row.label, Rect::new(l + sections::CARD_PAD_X, lay.y, r - l - sections::CARD_PAD_X, lay.h), &p.f.small, GROUP_HEADER_COL);
+                    p.text(row.label, Rect::new(l + sections::CARD_PAD_X, lay.y, r - l - sections::CARD_PAD_X, lay.h), &p.f.small, p.pal.text_dim);
                     continue;
                 }
                 Ctl::Version => {
                     let v = format!("Neux v{} \u{00B7} by neuxie", env!("CARGO_PKG_VERSION"));
-                    p.text(&v, Rect::new(cl, lay.y, cr - cl, lay.h), &p.f.label, L::TEXT);
-                    continue;
-                }
-                Ctl::ShapePreview => {
-                    self.draw_shape_preview(p, Rect::new(l, lay.y, r - l, lay.h));
+                    p.text(&v, Rect::new(cl, lay.y, cr - cl, lay.h), &p.f.label, p.pal.text_primary);
                     continue;
                 }
                 Ctl::ThemeGrid(path) => {
@@ -2403,14 +2247,14 @@ impl Win {
                             sections::page_toggle_rect(pr),
                         );
                         if k + 1 < order.len() {
-                            p.line(pr.x + 38.0, pr.bottom(), pr.right(), pr.bottom(), CARD_DIVIDER, 1.0);
+                            p.line(pr.x + 38.0, pr.bottom(), pr.right(), pr.bottom(), p.pal.card_divider, 1.0);
                         }
                     }
                     continue;
                 }
                 Ctl::ApiKey => {
-                    p.text(row.label, Rect::new(cl, lay.y + 4.0, 220.0, 32.0), &p.f.label, L::TEXT);
-                    let (txt, col) = if self.key_saved { ("Saved", L::OK) } else { ("Not set", GROUP_HEADER_COL) };
+                    p.text(row.label, Rect::new(cl, lay.y + 4.0, 220.0, 32.0), &p.f.label, p.pal.text_primary);
+                    let (txt, col) = if self.key_saved { ("Saved", L::OK) } else { ("Not set", p.pal.text_dim) };
                     p.text(txt, Rect::new(cr - 120.0, lay.y + 4.0, 120.0, 32.0), &p.f.label_right, col);
                     let (field, save, remove) = sections::key_rects(lay);
                     let shown = mask(&self.key_buf);
@@ -2435,9 +2279,9 @@ impl Win {
                 p.ios_badge_animated(br, badge_col, badge_ic, eff, et, self.reduced_motion);
                 let text_x = cl + bsz + 10.0;
                 let badged_label_w = (rect.x - text_x - 12.0).max(80.0);
-                p.text(row.label, Rect::new(text_x, lay.y, badged_label_w, lay.h), &p.f.label, L::TEXT);
+                p.text(row.label, Rect::new(text_x, lay.y, badged_label_w, lay.h), &p.f.label, p.pal.text_primary);
             } else {
-                p.text(row.label, label_rect, &p.f.label, L::TEXT);
+                p.text(row.label, label_rect, &p.f.label, p.pal.text_primary);
             }
             match row.ctl {
                 Ctl::Toggle(path) => {
@@ -2514,13 +2358,16 @@ impl Win {
                             };
                             p.button(rect, &txt, hov, primary, false);
                         }
-                        Action::Preview(_) | Action::ResetWidgetOrder => {
+                        Action::Preview(_)
+                        | Action::ResetWidgetOrder
+                        | Action::ExportSettings
+                        | Action::ImportSettings => {
                             p.button(rect, label, hov, false, false);
                         }
                     }
                 }
                 Ctl::KeyValue(val) => {
-                    p.text(val, rect, &p.f.small_right, GROUP_HEADER_COL);
+                    p.text(val, rect, &p.f.small_right, p.pal.text_dim);
                 }
                 _ => {}
             }
@@ -2530,7 +2377,7 @@ impl Win {
         if let Some(i) = self.open_dd {
             let n = self.opts_len(i);
             let btn = sections::dropdown_rect(self.lay[i], self.dropdown_pill_w(i));
-            let popup = popup_rect(btn, n, self.scroll + sections::view_height());
+            let popup = popup_rect(btn, n, self.scroll + sections::scroll_view_height(self.is_searching()));
             let hov = match self.hover {
                 Some(Hit::DropOpt(h, o)) if h == i => Some(o),
                 _ => None,
@@ -2578,6 +2425,7 @@ struct OpenFileNameW {
 #[link(name = "comdlg32")]
 extern "system" {
     fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+    fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
 }
 
 /// Native Win32 file picker for PNG / JPG / GIF assets using `GetOpenFileNameW`.
@@ -2631,6 +2479,109 @@ pub(crate) fn pick_image_file(owner: HWND) -> Option<String> {
     } else {
         Some(path)
     }
+}
+
+/// Native Win32 save dialog for exporting Settings JSON (`GetSaveFileNameW`).
+pub(crate) fn pick_json_save_file(owner: HWND) -> Option<String> {
+    const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_EXPLORER: u32 = 0x0008_0000;
+
+    let filter: Vec<u16> = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Export Neux Settings\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 4096];
+    for (dst, src) in file_buf
+        .iter_mut()
+        .zip("neux-settings.json".encode_utf16())
+    {
+        *dst = src;
+    }
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner.0,
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..end]);
+    (!path.trim().is_empty()).then_some(path)
+}
+
+/// Native Win32 open dialog for importing Settings JSON (`GetOpenFileNameW`).
+pub(crate) fn pick_json_open_file(owner: HWND) -> Option<String> {
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+    const OFN_EXPLORER: u32 = 0x0008_0000;
+
+    let filter: Vec<u16> = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Import Neux Settings\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 4096];
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner.0,
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..end]);
+    (!path.trim().is_empty()).then_some(path)
 }
 
 fn clipboard_text() -> Option<String> {
@@ -2792,6 +2743,22 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
         let rows = sections::rows(section);
         let (lay, content_h) = sections::layout_rows(&rows);
         let json = serde_json::to_value(store.get()).unwrap_or(Value::Null);
+        let win_light_theme = windows_apps_use_light_theme();
+        let is_light_mode = resolve_light_mode(&json, win_light_theme);
+        let dark_mode: i32 = if is_light_mode { 0 } else { 1 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_mode as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border_col: u32 = if is_light_mode { 0x00D1D1D6 } else { 0x002E2E32 };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_col as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
         let reduced_motion = flag_at(&json, "/appearance/reducedMotion");
         let win = Win {
             hwnd,
@@ -2840,7 +2807,6 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             side_pos: 0.0,
             preview_t: 0.0,
             preview_mode: PreviewMode::Idle,
-            preview_mode_pos: 0.0,
             preview_w: PreviewMode::Idle.shell_size().0,
             preview_h: PreviewMode::Idle.shell_size().1,
             side_anim_at: [None; SECTIONS.len()],
@@ -2857,6 +2823,12 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
                     .unwrap_or(UpdateUiState::Idle),
             )),
             pending_browse: None,
+            pending_json_action: None,
+            hero_modes: [0; SECTIONS.len()],
+            hero_mode_pos: 0.0,
+            hover_hero: None,
+            is_light_mode,
+            win_light_theme,
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
@@ -2891,6 +2863,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     let mut release = false;
     let mut close = false;
     let mut browse_path: Option<&'static str> = None;
+    let mut json_action: Option<Action> = None;
 
     WIN.with(|cell| {
         // Win32 calls made while we are borrowed (SetWindowPos, SetCapture, ...) re-enter here.
@@ -2940,6 +2913,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 w.hover_search = false;
                 w.hover_search_clear = false;
                 w.hover_identity = false;
+                w.hover_hero = None;
                 w.invalidate();
                 result = Some(LRESULT(0));
             }
@@ -2948,6 +2922,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 capture = w.on_lbutton_down(x as f32 / s, y as f32 / s);
                 close = w.close_requested;
                 browse_path = w.pending_browse.take();
+                json_action = w.pending_json_action.take();
                 result = Some(LRESULT(0));
             }
             WM_LBUTTONUP => {
@@ -3029,6 +3004,45 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             });
         }
     }
+    if let Some(act) = json_action {
+        match act {
+            Action::ExportSettings => {
+                if let Some(dest) = pick_json_save_file(hwnd) {
+                    WIN.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(w) = borrow.as_mut() {
+                                match w.store.export_to_path(std::path::Path::new(&dest)) {
+                                    Ok(()) => w.status = "Settings exported".to_string(),
+                                    Err(e) => w.status = format!("Export failed: {e}"),
+                                }
+                                w.invalidate();
+                            }
+                        }
+                    });
+                }
+            }
+            Action::ImportSettings => {
+                if let Some(src) = pick_json_open_file(hwnd) {
+                    WIN.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(w) = borrow.as_mut() {
+                                match w.store.import_from_path(std::path::Path::new(&src)) {
+                                    Ok(_) => {
+                                        w.reload_json();
+                                        w.bus.emit(AppEvent::SettingsChanged);
+                                        w.status = "Settings imported".to_string();
+                                    }
+                                    Err(e) => w.status = format!("Import failed: {e}"),
+                                }
+                                w.invalidate();
+                            }
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
     if close {
         let _ = DestroyWindow(hwnd);
     }
@@ -3041,6 +3055,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sections::PREVIEW_MODES;
 
     #[test]
     fn hex_color_validation() {
@@ -3167,5 +3182,28 @@ mod tests {
         assert!(!animating, "smooth scroll should settle cleanly");
         assert_eq!(cur, target);
         assert!(frames > 10, "smooth scroll should take multiple frames to glide");
+    }
+
+    #[test]
+    fn resolve_light_mode_follows_windows_theme_and_frost() {
+        let dark_default = json!({
+            "general": { "followWindowsTheme": false },
+            "appearance": { "themeId": "obsidian" }
+        });
+        assert!(!resolve_light_mode(&dark_default, Some(true)));
+        assert!(!resolve_light_mode(&dark_default, Some(false)));
+
+        let follow_win = json!({
+            "general": { "followWindowsTheme": true },
+            "appearance": { "themeId": "obsidian" }
+        });
+        assert!(resolve_light_mode(&follow_win, Some(true)));
+        assert!(!resolve_light_mode(&follow_win, Some(false)));
+
+        let frost_theme = json!({
+            "general": { "followWindowsTheme": false },
+            "appearance": { "themeId": "frost" }
+        });
+        assert!(resolve_light_mode(&frost_theme, Some(false)));
     }
 }

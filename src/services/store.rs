@@ -94,6 +94,9 @@ pub struct GeneralSettings {
     pub launch_at_startup: bool,
     /// Show the top Dynamic Island notch overlay (independent of Neux Dock).
     pub island_enabled: bool,
+    /// Master switch for Notch alerts & reminders (Prayer, Water, To-Do/Meeting, Windows Toast, Focus Summary).
+    /// Hardware HUDs (Volume, Brightness, Caps Lock, Battery/Wi-Fi/BT) remain governed by `hud.*`.
+    pub notch_alerts: bool,
     pub language: String,
     /// "auto" | "100" | "115" | "130" | "150"
     pub size: String,
@@ -131,6 +134,18 @@ pub struct GeneralSettings {
     /// Whether the Dock Photo & GIF widget is enabled.
     #[serde(default)]
     pub photo_gif_enabled: bool,
+    /// Automatically sync Notch & Dock themes to Windows Light/Dark mode (`AppsUseLightTheme`).
+    #[serde(default)]
+    pub follow_windows_theme: bool,
+    /// Active smart scenario profile: "normal" | "work" | "gaming".
+    #[serde(default)]
+    pub scenario_profile: String,
+    /// Auto-switch to Gaming profile during fullscreen games and restore when exiting.
+    #[serde(default)]
+    pub auto_gaming_mode: bool,
+    /// Custom global hotkey for Spotlight: "ctrl_space" | "alt_space" | "ctrl_alt_l".
+    #[serde(default)]
+    pub spotlight_hotkey: String,
 }
 
 impl Default for GeneralSettings {
@@ -138,6 +153,7 @@ impl Default for GeneralSettings {
         Self {
             launch_at_startup: false,
             island_enabled: true,
+            notch_alerts: true,
             language: "en".to_string(),
             size: "auto".to_string(),
             minimal: true,
@@ -158,6 +174,10 @@ impl Default for GeneralSettings {
             profile_avatar_path: String::new(),
             photo_gif_path: String::new(),
             photo_gif_enabled: false,
+            follow_windows_theme: false,
+            scenario_profile: "normal".to_string(),
+            auto_gaming_mode: false,
+            spotlight_hotkey: "ctrl_space".to_string(),
         }
     }
 }
@@ -705,6 +725,15 @@ pub fn migrate_settings(mut raw: Value) -> SettingsState {
 
 fn sanitize_settings(state: &mut SettingsState) {
     state.schema_version = CURRENT_SCHEMA_VERSION;
+    if !matches!(state.general.scenario_profile.as_str(), "normal" | "work" | "gaming") {
+        state.general.scenario_profile = "normal".to_string();
+    }
+    if !matches!(
+        state.general.spotlight_hotkey.as_str(),
+        "ctrl_space" | "alt_space" | "ctrl_alt_l"
+    ) {
+        state.general.spotlight_hotkey = "ctrl_space".to_string();
+    }
     if !matches!(state.appearance.glass_style.as_str(), "regular" | "clear") {
         state.appearance.glass_style = "regular".to_string();
     }
@@ -847,6 +876,30 @@ impl SettingsStore {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Export the current settings snapshot as pretty-printed JSON to `dest`.
+    pub fn export_to_path(&self, dest: &Path) -> Result<(), String> {
+        let snapshot = self.get();
+        write_json_atomic(dest, &snapshot)
+    }
+
+    /// Import and migrate settings JSON from `src`, persisting atomically to this store.
+    pub fn import_from_path(&self, src: &Path) -> Result<SettingsState, String> {
+        let raw_text = fs::read_to_string(src).map_err(|e| format!("read import file failed: {e}"))?;
+        let val: Value =
+            serde_json::from_str(&raw_text).map_err(|e| format!("invalid JSON file: {e}"))?;
+        if !val.is_object() {
+            return Err("settings JSON root must be an object".to_string());
+        }
+        let next = migrate_settings(val);
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        write_json_atomic(&self.path, &next)?;
+        *guard = next.clone();
+        Ok(next)
     }
 }
 
@@ -993,6 +1046,73 @@ mod tests {
         assert_eq!(reset, SettingsState::default());
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn general_theme_profile_hotkey_defaults_and_sanitization() {
+        let s = SettingsState::default();
+        assert!(!s.general.follow_windows_theme);
+        assert_eq!(s.general.scenario_profile, "normal");
+        assert!(!s.general.auto_gaming_mode);
+        assert_eq!(s.general.spotlight_hotkey, "ctrl_space");
+
+        let migrated = migrate_settings(json!({
+            "general": {
+                "followWindowsTheme": true,
+                "scenarioProfile": "bogus",
+                "autoGamingMode": true,
+                "spotlightHotkey": "win_only"
+            }
+        }));
+        assert!(migrated.general.follow_windows_theme);
+        assert_eq!(migrated.general.scenario_profile, "normal");
+        assert!(migrated.general.auto_gaming_mode);
+        assert_eq!(migrated.general.spotlight_hotkey, "ctrl_space");
+
+        let valid = migrate_settings(json!({
+            "general": {
+                "scenarioProfile": "gaming",
+                "spotlightHotkey": "alt_space"
+            }
+        }));
+        assert_eq!(valid.general.scenario_profile, "gaming");
+        assert_eq!(valid.general.spotlight_hotkey, "alt_space");
+    }
+
+    #[test]
+    fn export_and_import_settings_json_roundtrip() {
+        let pid = std::process::id();
+        let store_path = std::env::temp_dir().join(format!("neux_exp_store_{pid}.json"));
+        let backup_path = std::env::temp_dir().join(format!("neux_exp_backup_{pid}.json"));
+        let _ = fs::remove_file(&store_path);
+        let _ = fs::remove_file(&backup_path);
+
+        let store = SettingsStore::open_at(store_path.clone());
+        store
+            .update_patch(json!({
+                "general": {
+                    "followWindowsTheme": true,
+                    "scenarioProfile": "work",
+                    "autoGamingMode": true,
+                    "spotlightHotkey": "ctrl_alt_l"
+                }
+            }))
+            .expect("patch");
+        store.export_to_path(&backup_path).expect("export");
+        assert!(backup_path.exists());
+
+        store.reset().expect("reset");
+        assert_eq!(store.get().general.scenario_profile, "normal");
+
+        let imported = store.import_from_path(&backup_path).expect("import");
+        assert!(imported.general.follow_windows_theme);
+        assert_eq!(imported.general.scenario_profile, "work");
+        assert!(imported.general.auto_gaming_mode);
+        assert_eq!(imported.general.spotlight_hotkey, "ctrl_alt_l");
+        assert_eq!(store.get(), imported);
+
+        let _ = fs::remove_file(&store_path);
+        let _ = fs::remove_file(&backup_path);
     }
 
     #[test]

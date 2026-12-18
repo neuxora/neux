@@ -168,6 +168,59 @@ pub fn live_icons() -> Vec<LiveTrayIcon> {
     guard.iter().filter(|i| !i.hidden).cloned().collect()
 }
 
+/// Return `true` when `(hwnd, callback_msg)` points to a live Win32 window that can receive
+/// native tray click notifications.
+pub fn can_send_click(hwnd: isize, callback_msg: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+        hwnd != 0
+            && callback_msg != 0
+            && unsafe { IsWindow(HWND(hwnd as *mut core::ffi::c_void)).as_bool() }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, callback_msg);
+        false
+    }
+}
+
+/// Grant foreground activation permission to the process owning `hwnd` (or `pid`) BEFORE closing
+/// our own popup window, so `SetForegroundWindow` + `TrackPopupMenu` succeed reliably.
+pub fn allow_foreground_for_hwnd(hwnd: isize, pid: u32) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            AllowSetForegroundWindow, GetWindowThreadProcessId, IsWindow, ASFW_ANY,
+        };
+        let mut actual_pid = 0u32;
+        if hwnd != 0 {
+            let target = HWND(hwnd as *mut core::ffi::c_void);
+            unsafe {
+                if IsWindow(target).as_bool() {
+                    GetWindowThreadProcessId(target, Some(&mut actual_pid));
+                }
+            }
+        }
+        let target_pid = if actual_pid != 0 {
+            actual_pid
+        } else if pid != 0 {
+            pid
+        } else {
+            ASFW_ANY
+        };
+        unsafe {
+            let _ = AllowSetForegroundWindow(target_pid);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, pid);
+    }
+}
+
 /// Forward a native Win32 tray click (`Left`, `Double`, or `Right`) at the current cursor position.
 pub fn send_click(
     hwnd: isize,
@@ -181,8 +234,8 @@ pub fn send_click(
     {
         use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, GetCursorPos, IsWindow, PostMessageW, SetForegroundWindow,
-            ASFW_ANY,
+            AllowSetForegroundWindow, GetAncestor, GetCursorPos, GetWindowThreadProcessId,
+            IsWindow, PostMessageW, SetForegroundWindow, ASFW_ANY, GA_ROOT,
         };
 
         if hwnd == 0 || callback_msg == 0 {
@@ -195,8 +248,22 @@ pub fn send_click(
                 return false;
             }
             let _ = GetCursorPos(&mut cursor);
-            let _ = AllowSetForegroundWindow(if pid != 0 { pid } else { ASFW_ANY });
-            let _ = SetForegroundWindow(target);
+            let mut actual_pid = 0u32;
+            GetWindowThreadProcessId(target, Some(&mut actual_pid));
+            let target_pid = if actual_pid != 0 {
+                actual_pid
+            } else if pid != 0 {
+                pid
+            } else {
+                ASFW_ANY
+            };
+            let _ = AllowSetForegroundWindow(target_pid);
+            if !SetForegroundWindow(target).as_bool() {
+                let root = GetAncestor(target, GA_ROOT);
+                if !root.0.is_null() && root != target {
+                    let _ = SetForegroundWindow(root);
+                }
+            }
         }
         let params = click_params(version, uid, click, cursor.x, cursor.y);
         let mut any_ok = false;
@@ -309,7 +376,7 @@ mod platform {
     }
 
     fn record_notify(n: ParsedNotify) {
-        let hwnd = n.hwnd as isize;
+        let hwnd = n.hwnd as i32 as isize;
         if hwnd == 0 {
             return;
         }
@@ -596,5 +663,11 @@ mod tests {
         let expected_wp = (200usize << 16) | 100usize;
         assert_eq!(v4_right[0].0, expected_wp);
         assert_eq!(v4_right[2].1, ((9u32 << 16) | WM_CONTEXTMENU_VAL) as isize);
+
+        // Negative multi-monitor coordinates encode as signed 16-bit values in MAKEWPARAM(x, y)
+        let neg = click_params(4, 3, TrayClick::Right, -120, -40);
+        let expected_neg_wp = (((-40i16 as u16) as usize) << 16) | ((-120i16 as u16) as usize);
+        assert_eq!(neg[0].0, expected_neg_wp);
+        assert!(!can_send_click(0, 0));
     }
 }

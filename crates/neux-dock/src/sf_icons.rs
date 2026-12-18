@@ -57,6 +57,14 @@ pub enum SfIconKind {
     Monitor = 35,
     PrayerMoon = 36,
     PrayerSunrise = 37,
+    Airplane = 38,
+    Hotspot = 39,
+    Mic = 40,
+    MicMuted = 41,
+    PowerPlan = 42,
+    Folder = 43,
+    WifiLow = 44,
+    WifiMedium = 45,
 }
 
 /// Ordered list of every `SfIconKind` variant (used by tests and diagnostics).
@@ -99,6 +107,14 @@ pub const ALL_SF_ICONS: &[SfIconKind] = &[
     SfIconKind::Monitor,
     SfIconKind::PrayerMoon,
     SfIconKind::PrayerSunrise,
+    SfIconKind::Airplane,
+    SfIconKind::Hotspot,
+    SfIconKind::Mic,
+    SfIconKind::MicMuted,
+    SfIconKind::PowerPlan,
+    SfIconKind::Folder,
+    SfIconKind::WifiLow,
+    SfIconKind::WifiMedium,
 ];
 
 /// Premultiplied BGRA8 rasterized SF-Symbol bitmap ready for `UiRenderer::upload_texture_bgra`.
@@ -1011,6 +1027,71 @@ mod platform {
                 c.line(12.0, 6.2, 12.0, 9.0, 1.8);
                 c.line(6.4, 8.6, 8.4, 10.6, 1.8);
                 c.line(17.6, 8.6, 15.6, 10.6, 1.8);
+            }
+            SfIconKind::Airplane => {
+                // Sleek SF-Symbol airplane silhouette (fuselage + swept wings + tail)
+                c.line(12.0, 3.8, 12.0, 20.2, 2.0);
+                c.stroke_polyline(&[(4.2, 13.4), (12.0, 8.4), (19.8, 13.4)], false, 2.0);
+                c.stroke_polyline(&[(8.8, 19.4), (12.0, 17.2), (15.2, 19.4)], false, 1.85);
+            }
+            SfIconKind::Hotspot => {
+                // Personal Hotspot: interlocking dual-ring broadcast glyph
+                c.rt.DrawEllipse(&c.circle(9.2, 12.0, 4.4), c.brush, 1.8 * c.scale, None);
+                c.rt.DrawEllipse(&c.circle(14.8, 12.0, 4.4), c.brush, 1.8 * c.scale, None);
+            }
+            SfIconKind::Mic => {
+                // SF-Symbol microphone capsule + cradle arc + stand
+                c.rt.FillRoundedRectangle(&c.rrect(9.2, 3.8, 14.8, 13.0, 2.8), c.brush);
+                c.draw_arc(12.0, 11.4, 5.2, 0.0, 180.0, 1.85);
+                c.line(12.0, 16.6, 12.0, 20.0, 1.85);
+                c.line(8.8, 20.0, 15.2, 20.0, 1.85);
+            }
+            SfIconKind::MicMuted => {
+                // SF-Symbol muted microphone with diagonal slash
+                c.rt.FillRoundedRectangle(&c.rrect(9.2, 3.8, 14.8, 13.0, 2.8), c.brush);
+                c.draw_arc(12.0, 11.4, 5.2, 0.0, 180.0, 1.85);
+                c.line(12.0, 16.6, 12.0, 20.0, 1.85);
+                c.line(8.8, 20.0, 15.2, 20.0, 1.85);
+                c.line(4.6, 4.6, 19.4, 19.4, 2.0);
+            }
+            SfIconKind::PowerPlan => {
+                // Crisp lightning bolt for Power Plan selector
+                c.fill_polygon(
+                    &[
+                        (13.6, 3.4),
+                        (6.4, 13.0),
+                        (11.6, 13.0),
+                        (10.4, 20.6),
+                        (17.6, 11.0),
+                        (12.4, 11.0),
+                    ],
+                    false,
+                );
+            }
+            SfIconKind::Folder => {
+                // macOS folder silhouette with top-left tab
+                c.rt.DrawRoundedRectangle(
+                    &c.rrect(3.6, 7.6, 20.4, 18.8, 2.2),
+                    c.brush,
+                    c.sw(1.85),
+                    Some(c.stroke),
+                );
+                c.stroke_polyline(
+                    &[(3.8, 8.8), (3.8, 5.8), (9.6, 5.8), (11.6, 7.6)],
+                    false,
+                    1.85,
+                );
+            }
+            SfIconKind::WifiLow => {
+                // 1-bar Wi-Fi signal strength
+                c.rt.FillEllipse(&c.circle(12.0, 18.4, 1.55), c.brush);
+                c.draw_arc(12.0, 18.4, 4.6, -135.0, -45.0, 1.85);
+            }
+            SfIconKind::WifiMedium => {
+                // 2-bar Wi-Fi signal strength
+                c.rt.FillEllipse(&c.circle(12.0, 18.4, 1.55), c.brush);
+                c.draw_arc(12.0, 18.4, 4.6, -135.0, -45.0, 1.85);
+                c.draw_arc(12.0, 18.4, 8.2, -135.0, -45.0, 1.85);
             }
         }
     }

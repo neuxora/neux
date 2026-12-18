@@ -348,7 +348,7 @@ mod win {
     use super::*;
     use crate::render::compositor::{rect, squircle_path, Align, LayerFx, NativeCompositor};
     use crate::render::icons::{self, Icon, SymbolEffect};
-    use crate::render::tokens::{colors, icon_size, TextStyle};
+    use crate::render::tokens::{colors, icon_size, NotchTheme, NotchThemeId, TextStyle};
     use crate::render::ui_expanded::HitRect;
     use windows::core::Interface;
     use windows::Foundation::Numerics::Matrix3x2;
@@ -389,6 +389,10 @@ mod win {
             return;
         }
         let alpha = vm.opacity.clamp(0.0, 1.0);
+        let theme = NotchTheme::resolve(
+            &vm.settings.appearance.theme_id,
+            &vm.settings.appearance.accent_color,
+        );
         let fx = vm.fx;
         let center = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
         // Cross-dissolve: opacity + scale 0.9 -> 1 about the shell center.
@@ -405,22 +409,22 @@ mod win {
 
         if fx.w_hud > 0.02 {
             if let Some(h) = LAST_HUD.with(|c| c.borrow().clone()) {
-                comp.with_layer(layer(fx.w_hud), |c| draw_hud(c, pill, vm, &h, alpha));
+                comp.with_layer(layer(fx.w_hud), |c| draw_hud(c, pill, vm, &theme, &h, alpha));
             }
         }
         if fx.w_popup > 0.02 {
             if let Some(p) = LAST_POPUP.with(|c| c.borrow().clone()) {
-                comp.with_layer(layer(fx.w_popup), |c| draw_popup(c, pill, vm, &p, alpha));
+                comp.with_layer(layer(fx.w_popup), |c| draw_popup(c, pill, vm, &theme, &p, alpha));
             }
         }
         if fx.w_music > 0.02 {
-            comp.with_layer(layer(fx.w_music), |c| draw_music(c, pill, vm, album_art, alpha));
+            comp.with_layer(layer(fx.w_music), |c| draw_music(c, pill, vm, &theme, album_art, alpha));
         }
         if fx.w_minimal > 0.02 {
-            comp.with_layer(layer(fx.w_minimal), |c| draw_minimal(c, pill, vm, alpha));
+            comp.with_layer(layer(fx.w_minimal), |c| draw_minimal(c, pill, vm, &theme, alpha));
         }
         if fx.w_idle > 0.02 {
-            comp.with_layer(layer(fx.w_idle), |c| draw_idle(c, pill, vm, alpha));
+            comp.with_layer(layer(fx.w_idle), |c| draw_idle(c, pill, vm, &theme, alpha));
         }
     }
 
@@ -514,7 +518,7 @@ mod win {
         comp.fill_squircle((cx - 2.0, cy - 2.0, cx + 2.0, cy + 2.0), 2.0, colors::ORANGE.fade(alpha));
     }
 
-    fn draw_idle(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, alpha: f32) {
+    fn draw_idle(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, theme: &NotchTheme, alpha: f32) {
         let cy = cy_of(pill);
         let right = pill.right() - cl::INSET;
         let g = &vm.settings.general;
@@ -529,7 +533,7 @@ mod win {
             icons::draw(comp, Icon::Timer, (x + icon_size::COMPACT * 0.5, cy), icon_size::COMPACT, colors::ORANGE, alpha);
             x += icon_size::COMPACT + cl::GAP;
             if g.show_clock {
-                put(comp, vm.clock_text, TextStyle::Compact, (x, x + 56.0), cy, colors::TEXT_SECONDARY, alpha, Align::Leading, true);
+                put(comp, vm.clock_text, TextStyle::Compact, (x, x + 56.0), cy, theme.text_secondary, alpha, Align::Leading, true);
             }
             put(comp, label, TextStyle::Compact, (x, right), cy, colors::ORANGE, alpha, Align::Trailing, true);
             return;
@@ -554,7 +558,7 @@ mod win {
         }
         if g.compact_sys_pulse {
             if let Some(tp) = vm.sys_pulse_text {
-                put(comp, tp, TextStyle::Caption, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Center, true);
+                put(comp, tp, TextStyle::Caption, (x, right), cy, theme.text_primary, alpha, Align::Center, true);
                 return;
             }
         }
@@ -567,29 +571,29 @@ mod win {
                 TextStyle::Compact,
                 (pill.left + pad, pill.right() - pad),
                 cy,
-                colors::TEXT_PRIMARY,
+                theme.text_primary,
                 alpha,
                 Align::Center,
                 true,
             );
             match vm.mood_w {
-                Some(w) => draw_mascot_moods(comp, right - 8.0, cy, vm.anim_time_secs, alpha, &w),
-                None => draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, alpha),
+                Some(w) => draw_mascot_moods(comp, right - 8.0, cy, vm.anim_time_secs, theme, alpha, &w),
+                None => draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, theme, alpha),
             }
         } else {
             let mut clock_end = x;
             if g.show_clock {
                 let w = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
-                put(comp, vm.clock_text, TextStyle::Compact, (x, x + w), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+                put(comp, vm.clock_text, TextStyle::Compact, (x, x + w), cy, theme.text_primary, alpha, Align::Leading, true);
                 clock_end = x + w + cl::GAP;
             }
             if g.mascot {
                 match vm.mood_w {
-                    Some(w) => draw_mascot_moods(comp, right - 8.0, cy, vm.anim_time_secs, alpha, &w),
-                    None => draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, alpha),
+                    Some(w) => draw_mascot_moods(comp, right - 8.0, cy, vm.anim_time_secs, theme, alpha, &w),
+                    None => draw_mascot(comp, right - 8.0, cy, vm.anim_time_secs, theme, alpha),
                 }
             } else if g.show_clock {
-                put(comp, vm.date_text, TextStyle::Compact, (clock_end, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
+                put(comp, vm.date_text, TextStyle::Compact, (clock_end, right), cy, theme.text_secondary, alpha, Align::Trailing, false);
             }
         }
     }
@@ -608,7 +612,7 @@ mod win {
         ((b.percent as f32 / 100.0).clamp(0.0, 1.0), col)
     }
 
-    fn draw_minimal(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, alpha: f32) {
+    fn draw_minimal(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, theme: &NotchTheme, alpha: f32) {
         let has_strip = vm.settings.appearance.idle_progress_strip && vm.idle_progress.is_some();
         let cy = cy_of(pill) - if has_strip { 1.0 } else { 0.0 };
         if vm.settings.general.compact_sys_pulse {
@@ -619,7 +623,7 @@ mod win {
                     TextStyle::Caption,
                     (pill.left + 8.0, pill.right() - 8.0),
                     cy,
-                    colors::TEXT_PRIMARY,
+                    theme.text_primary,
                     alpha,
                     Align::Center,
                     true,
@@ -629,18 +633,24 @@ mod win {
             let tw = comp.measure_text(vm.clock_text, TextStyle::Compact, true).ceil() + 2.0;
             let total = icon_size::INLINE + cl::GAP * 0.75 + tw;
             let x0 = pill.left + (pill.width - total) * 0.5;
-            icons::draw(comp, Icon::Clock, (x0 + icon_size::INLINE * 0.5, cy), icon_size::INLINE, colors::TEXT_TERTIARY, alpha);
+            let clock_ic_col = if theme.id == NotchThemeId::Custom {
+                theme.accent.with_alpha(0.92)
+            } else {
+                theme.text_tertiary
+            };
+            icons::draw(comp, Icon::Clock, (x0 + icon_size::INLINE * 0.5, cy), icon_size::INLINE, clock_ic_col, alpha);
             let tx = x0 + icon_size::INLINE + cl::GAP * 0.75;
-            put(comp, vm.clock_text, TextStyle::Compact, (tx, tx + tw), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
+            put(comp, vm.clock_text, TextStyle::Compact, (tx, tx + tw), cy, theme.text_primary, alpha, Align::Leading, true);
         }
         if let Some((frac, col)) = vm.idle_progress.filter(|_| vm.settings.appearance.idle_progress_strip) {
             let bar_l = pill.left + 10.0;
             let bar_r = pill.right() - 10.0;
             let bar_t = pill.bottom() - 3.0;
             if bar_r > bar_l + 4.0 {
-                comp.fill_squircle((bar_l, bar_t, bar_r, bar_t + 2.0), 1.0, colors::TRACK_BG.fade(alpha * 0.65));
+                comp.fill_squircle((bar_l, bar_t, bar_r, bar_t + 2.0), 1.0, theme.track_bg.fade(alpha * 0.65));
                 let fw = ((bar_r - bar_l) * frac.clamp(0.0, 1.0)).max(2.0);
-                comp.fill_squircle((bar_l, bar_t, bar_l + fw, bar_t + 2.0), 1.0, col.fade(alpha));
+                let strip_col = if theme.id == NotchThemeId::Custom { theme.accent } else { col };
+                comp.fill_squircle((bar_l, bar_t, bar_l + fw, bar_t + 2.0), 1.0, strip_col.fade(alpha));
             }
         }
         if vm.caffeine_active {
@@ -648,22 +658,22 @@ mod win {
         }
     }
 
-    /// Flat vector buddy: solid accent capsule with black eyes (no outline), gentle bob + blink.
-    fn draw_mascot(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, alpha: f32) {
+    /// Flat vector buddy: solid accent capsule with contrast eyes (no outline), gentle bob + blink.
+    fn draw_mascot(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, theme: &NotchTheme, alpha: f32) {
         let y = cy + (t * 2.4).sin() * 0.9;
-        comp.fill_squircle((cx - 8.0, y - 6.5, cx + 8.0, y + 6.5), 6.0, colors::BLUE.fade(0.95 * alpha));
+        comp.fill_squircle((cx - 8.0, y - 6.5, cx + 8.0, y + 6.5), 6.0, theme.accent.fade(0.95 * alpha));
         let eye_ry = if t % 4.5 > 4.35 { 0.45 } else { 1.5 };
         for dx in [-2.8_f32, 2.8] {
             comp.fill_squircle(
                 (cx + dx - 1.3, y - 0.5 - eye_ry, cx + dx + 1.3, y - 0.5 + eye_ry),
                 1.3,
-                colors::OBSIDIAN_SOLID.fade(alpha),
+                theme.on_accent.fade(alpha),
             );
         }
     }
 
     /// Mascot with per-mood expressions crossfaded by `w` (indexed like `Mood::ALL`).
-    fn draw_mascot_moods(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, alpha: f32, w: &[f32; 6]) {
+    fn draw_mascot_moods(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, theme: &NotchTheme, alpha: f32, w: &[f32; 6]) {
         let calm = comp.reduced_motion.get();
         let (w_idle, w_sleepy, w_focus, w_happy, w_thirsty, w_music) = (w[0], w[1], w[2], w[3], w[4], w[5]);
         let mut y = cy + (t * 2.4).sin() * 0.9;
@@ -671,8 +681,8 @@ mod win {
             y -= w_happy * (t * 9.0).sin().abs() * 2.4;
             y += w_music * (t * 6.0).sin() * 1.2;
         }
-        comp.fill_squircle((cx - 8.0, y - 6.5, cx + 8.0, y + 6.5), 6.0, colors::BLUE.fade(0.95 * alpha));
-        let ink = colors::OBSIDIAN_SOLID;
+        comp.fill_squircle((cx - 8.0, y - 6.5, cx + 8.0, y + 6.5), 6.0, theme.accent.fade(0.95 * alpha));
+        let ink = theme.on_accent;
         let eye = |ry: f32, rx: f32, dy: f32, a: f32, dx: f32| {
             if a > 0.01 {
                 comp.fill_squircle(
@@ -707,7 +717,7 @@ mod win {
             comp.stroke_polyline(
                 &[(zx - s, zy - s), (zx + s, zy - s), (zx - s, zy + s), (zx + s, zy + s)],
                 0.9,
-                colors::TEXT_PRIMARY.fade(alpha * a),
+                theme.text_primary.fade(alpha * a),
                 false,
             );
         }
@@ -728,6 +738,7 @@ mod win {
         comp: &NativeCompositor,
         pill: &PillRect,
         vm: &CompactViewModel<'_>,
+        theme: &NotchTheme,
         art: Option<&ID2D1Bitmap>,
         alpha: f32,
     ) {
@@ -739,7 +750,7 @@ mod win {
         match art {
             Some(bmp) => unsafe { draw_art(comp, bmp, box_, cl::ART_RADIUS, alpha) },
             None => {
-                comp.fill_squircle(box_, cl::ART_RADIUS, colors::FILL.fade(alpha));
+                comp.fill_squircle(box_, cl::ART_RADIUS, theme.fill.fade(alpha));
                 let eff = if vm.media.playing {
                     SymbolEffect::VariableWave
                 } else {
@@ -750,7 +761,7 @@ mod win {
                     Icon::MusicNote,
                     (left + cl::LEADING * 0.5, cy),
                     icon_size::INLINE,
-                    colors::TEXT_TERTIARY,
+                    theme.text_tertiary,
                     alpha,
                     eff,
                     vm.anim_time_secs,
@@ -759,10 +770,11 @@ mod win {
             }
         }
 
-        // Trailing equalizer tinted by the album accent (dimmed while paused).
+        // Trailing equalizer tinted by the Custom accent or album accent (dimmed while paused).
         let eq_w = 4.0 * 3.0 + 3.0 * 2.5;
         let eq_a = if vm.media.playing { 1.0 } else { 0.55 };
-        icons::equalizer(comp, (right - eq_w * 0.5, cy), cl::EQ_MAX_H, fx.eq, fx.accent, alpha * eq_a);
+        let eq_col = if theme.id == NotchThemeId::Custom { theme.accent } else { fx.accent };
+        icons::equalizer(comp, (right - eq_w * 0.5, cy), cl::EQ_MAX_H, fx.eq, eq_col, alpha * eq_a);
 
         // Normal compact music mode: album art + equalizer only.
         if !vm.settings.music.compact_lyrics {
@@ -774,7 +786,7 @@ mod win {
         let cur = vm.synced_lyric_line.unwrap_or(&vm.media.title);
         let t = fx.lyric_t;
         if t >= 0.999 || fx.lyric_prev.is_empty() {
-            put(comp, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Center, false);
+            put(comp, cur, TextStyle::Compact, span, cy, theme.text_primary, alpha, Align::Center, false);
         } else {
             let clip = rect(span.0, pill.top, span.1.max(span.0 + 2.0), pill.bottom());
             unsafe {
@@ -782,11 +794,11 @@ mod win {
             }
             let prev = LayerFx::new(cl::LYRIC_PREV_ALPHA * (1.0 - t), 1.0, (0.0, -cl::LYRIC_SLIDE * t), 0.0, (0.0, 0.0));
             comp.with_layer(prev, |c| {
-                put(c, &fx.lyric_prev, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Center, false)
+                put(c, &fx.lyric_prev, TextStyle::Compact, span, cy, theme.text_primary, alpha, Align::Center, false)
             });
             let next = LayerFx::new(t, 1.0, (0.0, cl::LYRIC_SLIDE * (1.0 - t)), 0.0, (0.0, 0.0));
             comp.with_layer(next, |c| {
-                put(c, cur, TextStyle::Compact, span, cy, colors::TEXT_PRIMARY, alpha, Align::Center, false)
+                put(c, cur, TextStyle::Compact, span, cy, theme.text_primary, alpha, Align::Center, false)
             });
             unsafe {
                 comp.d2d_ctx.PopAxisAlignedClip();
@@ -851,6 +863,7 @@ mod win {
         comp: &NativeCompositor,
         pill: &PillRect,
         vm: &CompactViewModel<'_>,
+        theme: &NotchTheme,
         hud: &HudEventPayload,
         alpha: f32,
     ) {
@@ -859,12 +872,12 @@ mod win {
         let right = pill.right() - cl::INSET;
         let muted = hud.kind == "volume" && (hud.muted == Some(true));
         let (icon, tint, fill) = match hud.kind.as_str() {
-            "volume" if muted || hud.value <= 0.001 => (Icon::VolumeMute, colors::RED, colors::TEXT_PRIMARY),
-            "volume" => (Icon::Volume, colors::TEXT_PRIMARY, colors::TEXT_PRIMARY),
+            "volume" if muted || hud.value <= 0.001 => (Icon::VolumeMute, colors::RED, theme.track_fill),
+            "volume" => (Icon::Volume, theme.text_primary, theme.track_fill),
             "brightness" => (Icon::Brightness, colors::YELLOW, colors::YELLOW),
             "caps_lock" if hud.active == Some(true) => (Icon::CapsLock, colors::GREEN, colors::GREEN),
-            "caps_lock" => (Icon::CapsLock, colors::TEXT_TERTIARY, colors::TEXT_TERTIARY),
-            _ => (Icon::Keyboard, colors::TEXT_PRIMARY, colors::TEXT_PRIMARY),
+            "caps_lock" => (Icon::CapsLock, theme.text_tertiary, theme.text_tertiary),
+            _ => (Icon::Keyboard, theme.text_primary, theme.text_primary),
         };
         let (hud_effect, hud_t) = match icon {
             Icon::Volume => (SymbolEffect::VariableWave, vm.anim_time_secs),
@@ -877,10 +890,10 @@ mod win {
         if hud.kind == "volume" || hud.kind == "brightness" {
             let label = if muted { "Muted".to_string() } else { hud.label.clone().unwrap_or_default() };
             let lw = comp.measure_text(&label, TextStyle::Compact, true).ceil().max(30.0) + 2.0;
-            put(comp, &label, TextStyle::Compact, (right - lw, right), cy, colors::TEXT_PRIMARY, alpha, Align::Trailing, true);
+            put(comp, &label, TextStyle::Compact, (right - lw, right), cy, theme.text_primary, alpha, Align::Trailing, true);
             let (bl, br) = (x, (right - lw - cl::GAP).max(x + 20.0));
             let h = cl::HUD_BAR_H;
-            comp.fill_squircle((bl, cy - h * 0.5, br, cy + h * 0.5), h * 0.5, colors::TRACK_BG.fade(alpha));
+            comp.fill_squircle((bl, cy - h * 0.5, br, cy + h * 0.5), h * 0.5, theme.track_bg.fade(alpha));
             let frac = if muted { 0.0 } else { (vm.hud_level_anim / 100.0).clamp(0.0, 1.0) };
             if frac > 0.01 {
                 let w = ((br - bl) * frac).max(h);
@@ -894,7 +907,7 @@ mod win {
                     String::new()
                 }
             });
-            put(comp, &label, TextStyle::Compact, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+            put(comp, &label, TextStyle::Compact, (x, right), cy, theme.text_primary, alpha, Align::Leading, false);
         }
     }
 
@@ -902,6 +915,7 @@ mod win {
         comp: &NativeCompositor,
         pill: &PillRect,
         vm: &CompactViewModel<'_>,
+        theme: &NotchTheme,
         p: &PopupEventPayload,
         alpha: f32,
     ) {
@@ -914,8 +928,8 @@ mod win {
             "critical" | "disconnected" => colors::RED,
             "charging" | "full" | "connected" | "cam" => colors::GREEN,
             "mic" => colors::ORANGE,
-            "caffeine_off" => colors::TEXT_SECONDARY,
-            _ => colors::BLUE,
+            "caffeine_off" => theme.text_secondary,
+            _ => theme.accent,
         };
         let icon = match p.kind.as_str() {
             "battery" => Icon::battery(p.level.unwrap_or(0), p.state == "charging"),
@@ -1030,12 +1044,12 @@ mod win {
                 let pb = cy + 11.0;
                 comp.fill_squircle((pl, pt, right, pb), 11.0, sky_a.with_alpha(0.28 * alpha));
                 comp.stroke_squircle((pl, pt, right, pb), 11.0, 1.0, sky_b.with_alpha(0.34 * alpha));
-                put(comp, time_hhmm, TextStyle::Compact, (pl, right), cy, colors::TEXT_PRIMARY, alpha, Align::Center, true);
+                put(comp, time_hhmm, TextStyle::Compact, (pl, right), cy, theme.text_primary, alpha, Align::Center, true);
                 r_edge = pl - cl::GAP;
             }
             let x = gc.0 + 18.0 + cl::GAP + 2.0;
-            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
-            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
+            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, theme.text_primary, alpha, Align::Leading, false);
+            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, theme.text_secondary, alpha, Align::Leading, false);
             return;
         }
         if crate::platform::system_hud::is_charging_card(p) {
@@ -1058,28 +1072,28 @@ mod win {
                 }
                 let t = format!("{b}%");
                 let w = comp.measure_text(&t, TextStyle::Compact, true).ceil() + 2.0;
-                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, colors::TEXT_PRIMARY, alpha, Align::Trailing, true);
+                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, theme.text_primary, alpha, Align::Trailing, true);
                 r_edge = right - rr * 2.0 - cl::GAP - w - cl::GAP;
             }
             let x = gc.0 + 18.0 + cl::GAP + 2.0;
             let title = if p.state == "full" { "Fully Charged" } else { &p.title };
-            put(comp, title, TextStyle::Compact, (x, r_edge), cy - 9.0, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
-            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
+            put(comp, title, TextStyle::Compact, (x, r_edge), cy - 9.0, theme.text_primary, alpha, Align::Leading, false);
+            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, theme.text_secondary, alpha, Align::Leading, false);
             return;
         }
         if p.kind == "color" {
-            // Color Picker swatch pill: 22x22 rounded color swatch + 1 px white border + HEX + copied RGB.
-            let swatch = parse_hex_rgba(&p.state).unwrap_or(colors::BLUE);
+            // Color Picker swatch pill: 22x22 rounded color swatch + 1 px contrast border + HEX + copied RGB.
+            let swatch = parse_hex_rgba(&p.state).unwrap_or(theme.accent);
             let sc = (left + 11.0, cy);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, sc), |cc| {
                 let box_rc = (sc.0 - 11.0, cy - 11.0, sc.0 + 11.0, cy + 11.0);
                 cc.fill_squircle(box_rc, 6.0, swatch.fade(alpha));
-                cc.stroke_squircle(box_rc, 6.0, 1.0, colors::TEXT_PRIMARY.with_alpha(0.88).fade(alpha));
+                cc.stroke_squircle(box_rc, 6.0, 1.0, theme.text_primary.with_alpha(0.88).fade(alpha));
             });
             let x = sc.0 + 11.0 + cl::GAP + 2.0;
             let split = pill.left + pill.width * 0.48;
-            put(comp, &p.title, TextStyle::Compact, (x, split), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, true);
-            put(comp, &p.subtitle, TextStyle::Caption, (split + 4.0, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, true);
+            put(comp, &p.title, TextStyle::Compact, (x, split), cy, theme.text_primary, alpha, Align::Leading, true);
+            put(comp, &p.subtitle, TextStyle::Caption, (split + 4.0, right), cy, theme.text_secondary, alpha, Align::Trailing, true);
             return;
         }
         if crate::platform::system_hud::is_bluetooth_card(p) {
@@ -1099,12 +1113,12 @@ mod win {
                 }
                 let t = format!("{b}%");
                 let w = comp.measure_text(&t, TextStyle::Compact, true).ceil() + 2.0;
-                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, colors::TEXT_PRIMARY, alpha, Align::Trailing, true);
+                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, theme.text_primary, alpha, Align::Trailing, true);
                 r_edge = right - rr * 2.0 - cl::GAP - w - cl::GAP;
             }
             let x = gc.0 + 18.0 + cl::GAP + 2.0;
-            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
-            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, colors::TEXT_SECONDARY, alpha, Align::Leading, false);
+            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, theme.text_primary, alpha, Align::Leading, false);
+            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, theme.text_secondary, alpha, Align::Leading, false);
             return;
         }
         let icon_center = (left + cl::LEADING * 0.5, cy);
@@ -1129,12 +1143,12 @@ mod win {
         }
         let x = left + cl::LEADING + cl::GAP;
         if p.subtitle.is_empty() {
-            put(comp, &p.title, TextStyle::Compact, (x, right), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
+            put(comp, &p.title, TextStyle::Compact, (x, right), cy, theme.text_primary, alpha, Align::Leading, false);
             return;
         }
         let split = pill.left + pill.width * 0.58;
-        put(comp, &p.title, TextStyle::Compact, (x, split), cy, colors::TEXT_PRIMARY, alpha, Align::Leading, false);
-        put(comp, &p.subtitle, TextStyle::Caption, (split + cl::GAP, right), cy, colors::TEXT_SECONDARY, alpha, Align::Trailing, false);
+        put(comp, &p.title, TextStyle::Compact, (x, split), cy, theme.text_primary, alpha, Align::Leading, false);
+        put(comp, &p.subtitle, TextStyle::Caption, (split + cl::GAP, right), cy, theme.text_secondary, alpha, Align::Trailing, false);
     }
 
     // ------------------------------------------------------------------ round controls

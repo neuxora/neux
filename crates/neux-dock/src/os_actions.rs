@@ -312,6 +312,820 @@ pub fn open_ms_settings(uri: &str) {
     }
 }
 
+/// Discovered Wi-Fi network entry for the Control Center Wi-Fi picker.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WifiNetworkInfo {
+    pub ssid: String,
+    pub signal_percent: u8,
+    pub secured: bool,
+    pub connected: bool,
+    pub saved: bool,
+}
+
+/// Complete Wi-Fi scan snapshot, including Windows 11 24H2 Location permission fallback status.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WifiScanResult {
+    pub connected_ssid: Option<String>,
+    pub networks: Vec<WifiNetworkInfo>,
+    pub location_permission_required: bool,
+}
+
+/// Paired or nearby Bluetooth device entry for the Control Center Bluetooth picker.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BluetoothDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub connected: bool,
+    pub paired: bool,
+    pub device_type: String,
+    #[serde(default)]
+    pub battery_percent: Option<u8>,
+}
+
+/// Windows Power Plan scheme selector for Control Center.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PowerPlanKind {
+    PowerSaver,
+    #[default]
+    Balanced,
+    Performance,
+}
+
+impl PowerPlanKind {
+    pub const ALL: [Self; 3] = [Self::PowerSaver, Self::Balanced, Self::Performance];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PowerSaver => "Saver",
+            Self::Balanced => "Balanced",
+            Self::Performance => "Perf",
+        }
+    }
+
+    pub const fn full_label(self) -> &'static str {
+        match self {
+            Self::PowerSaver => "Power Saver",
+            Self::Balanced => "Balanced",
+            Self::Performance => "Performance",
+        }
+    }
+
+    pub const fn windows_guid(self) -> &'static str {
+        match self {
+            Self::PowerSaver => "a1841308-3541-4fab-bc81-f71556f20b4a",
+            Self::Balanced => "381b4222-f694-41f0-9685-ff5bb260df2e",
+            Self::Performance => "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+        }
+    }
+}
+
+/// Parse the stdout of `powercfg /getactivescheme` into a [`PowerPlanKind`].
+pub fn parse_power_plan_output(output: &str) -> PowerPlanKind {
+    let lower = output.to_ascii_lowercase();
+    if lower.contains("a1841308-3541-4fab-bc81-f71556f20b4a")
+        || lower.contains("power saver")
+    {
+        PowerPlanKind::PowerSaver
+    } else if lower.contains("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")
+        || lower.contains("e9a42b02-d5df-448d-aa00-03f14749eb61")
+        || lower.contains("high performance")
+        || lower.contains("ultimate performance")
+    {
+        PowerPlanKind::Performance
+    } else {
+        PowerPlanKind::Balanced
+    }
+}
+
+/// Query the active Windows Power Plan via `powercfg /getactivescheme`.
+pub fn query_power_plan() -> PowerPlanKind {
+    #[cfg(windows)]
+    {
+        run_hidden_command_stdout("powercfg", &["/getactivescheme"])
+            .map(|out| parse_power_plan_output(&out))
+            .unwrap_or(PowerPlanKind::Balanced)
+    }
+    #[cfg(not(windows))]
+    {
+        PowerPlanKind::Balanced
+    }
+}
+
+/// Switch the active Windows Power Plan asynchronously via `powercfg /setactive <GUID>`.
+pub fn set_power_plan_async(plan: PowerPlanKind) {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(move || {
+            let _ = run_hidden_command_stdout("powercfg", &["/setactive", plan.windows_guid()]);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = plan;
+    }
+}
+
+/// Empty the Windows Recycle Bin asynchronously without confirmation dialog or sound.
+pub fn empty_recycle_bin_async() {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(|| {
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::Shell::{
+                SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
+            };
+            unsafe {
+                let _ = SHEmptyRecycleBinW(
+                    None,
+                    PCWSTR::null(),
+                    SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+                );
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+fn run_hidden_command_stdout(program: &str, args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Parse `netsh wlan show networks mode=bssid`, `show interfaces`, and `show profiles` outputs
+/// into a deduplicated, sorted list of Wi-Fi networks.
+///
+/// On Windows 11 24H2+, when Windows Location Services are off, `netsh wlan show networks` and
+/// `show interfaces` return a location-permission error while `show profiles` still works.
+/// In that case we fall back cleanly to `fallback_connected_ssid` + saved profiles and flag
+/// `location_permission_required = true` so Control Center can offer a 1-click Location Settings link.
+pub fn parse_netsh_wifi_networks(
+    networks_out: &str,
+    interfaces_out: &str,
+    profiles_out: &str,
+    fallback_connected_ssid: Option<&str>,
+) -> WifiScanResult {
+    use std::collections::{BTreeMap, HashSet};
+
+    let net_lower = networks_out.to_ascii_lowercase();
+    let iface_lower = interfaces_out.to_ascii_lowercase();
+    let location_permission_required = net_lower.contains("privacy-location")
+        || net_lower.contains("location permission")
+        || iface_lower.contains("privacy-location")
+        || iface_lower.contains("location permission");
+
+    // 1. Saved profiles from `netsh wlan show profiles` (preserve Windows priority order)
+    let mut saved_order: Vec<String> = Vec::new();
+    let mut saved_profiles: HashSet<String> = HashSet::new();
+    for line in profiles_out.lines() {
+        if let Some((left, v)) = line.split_once(':') {
+            let name = v.trim();
+            if !name.is_empty()
+                && !name.eq_ignore_ascii_case("<None>")
+                && left.to_ascii_lowercase().contains("profile")
+                && saved_profiles.insert(name.to_string())
+            {
+                saved_order.push(name.to_string());
+            }
+        }
+    }
+
+    // 2. Currently connected SSID from `netsh wlan show interfaces`
+    let mut connected_ssid: Option<String> = None;
+    let mut iface_connected = false;
+    for line in interfaces_out.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "state" {
+                iface_connected = val.eq_ignore_ascii_case("connected");
+            } else if key == "ssid" && !val.is_empty() && iface_connected {
+                connected_ssid = Some(val.to_string());
+                break;
+            }
+        }
+    }
+
+    // Fallback connected SSID (e.g. from Get-NetConnectionProfile on Windows 11 24H2 when Location is off).
+    // Windows sometimes suffixes connection profile names like "maruhitam 3"; match to the real saved profile if present.
+    if connected_ssid.is_none() {
+        if let Some(raw) = fallback_connected_ssid.map(str::trim).filter(|s| !s.is_empty()) {
+            let matched = saved_order
+                .iter()
+                .find(|p| p.eq_ignore_ascii_case(raw))
+                .or_else(|| {
+                    // Strip trailing " <digits>" suffix added by Windows Network List Manager
+                    let stripped = raw
+                        .rsplit_once(' ')
+                        .filter(|(_, num)| num.chars().all(|c| c.is_ascii_digit()))
+                        .map(|(base, _)| base.trim())
+                        .unwrap_or(raw);
+                    saved_order.iter().find(|p| p.eq_ignore_ascii_case(stripped))
+                });
+            connected_ssid = Some(matched.cloned().unwrap_or_else(|| raw.to_string()));
+        }
+    }
+
+    // 3. Visible networks from `netsh wlan show networks mode=bssid`
+    let mut by_ssid: BTreeMap<String, WifiNetworkInfo> = BTreeMap::new();
+    let mut cur_ssid: Option<String> = None;
+
+    for line in networks_out.lines() {
+        let trimmed = line.trim();
+        let Some((k, v)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+
+        if key.starts_with("ssid ") && !key.starts_with("bssid") {
+            let ssid = val.to_string();
+            if ssid.is_empty() {
+                cur_ssid = None;
+            } else {
+                let is_connected = connected_ssid
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(&ssid));
+                let is_saved = saved_profiles.contains(&ssid) || is_connected;
+                by_ssid.entry(ssid.clone()).or_insert(WifiNetworkInfo {
+                    ssid: ssid.clone(),
+                    signal_percent: 0,
+                    secured: true,
+                    connected: is_connected,
+                    saved: is_saved,
+                });
+                cur_ssid = Some(ssid);
+            }
+        } else if key == "authentication" {
+            let secured = !val.eq_ignore_ascii_case("open");
+            if let Some(ssid) = &cur_ssid {
+                if let Some(entry) = by_ssid.get_mut(ssid) {
+                    entry.secured = secured;
+                }
+            }
+        } else if key == "signal" {
+            if let Some(pct) = val.trim_end_matches('%').trim().parse::<u8>().ok() {
+                if let Some(ssid) = &cur_ssid {
+                    if let Some(entry) = by_ssid.get_mut(ssid) {
+                        entry.signal_percent = entry.signal_percent.max(pct.min(100));
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: if live scan returned nothing (e.g. Windows 11 24H2 Location Services off),
+    // populate with saved Wi-Fi profiles so users can still connect/switch with 1 click.
+    if by_ssid.is_empty() {
+        for ssid in &saved_order {
+            let is_connected = connected_ssid
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(ssid));
+            by_ssid.entry(ssid.clone()).or_insert(WifiNetworkInfo {
+                ssid: ssid.clone(),
+                signal_percent: 0,
+                secured: true,
+                connected: is_connected,
+                saved: true,
+            });
+        }
+    }
+
+    // Ensure connected SSID appears even if beacon scan missed it transiently
+    if let Some(ref c_ssid) = connected_ssid {
+        by_ssid.entry(c_ssid.clone()).or_insert(WifiNetworkInfo {
+            ssid: c_ssid.clone(),
+            signal_percent: if location_permission_required { 0 } else { 100 },
+            secured: true,
+            connected: true,
+            saved: true,
+        });
+    }
+
+    let mut list: Vec<WifiNetworkInfo> = by_ssid.into_values().collect();
+    if location_permission_required {
+        // Keep Windows' saved-profile recency order (connected first)
+        let order_idx = |ssid: &str| {
+            saved_order
+                .iter()
+                .position(|p| p.eq_ignore_ascii_case(ssid))
+                .unwrap_or(usize::MAX)
+        };
+        list.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| order_idx(&a.ssid).cmp(&order_idx(&b.ssid)))
+        });
+    } else {
+        list.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| b.saved.cmp(&a.saved))
+                .then_with(|| b.signal_percent.cmp(&a.signal_percent))
+                .then_with(|| a.ssid.to_ascii_lowercase().cmp(&b.ssid.to_ascii_lowercase()))
+        });
+    }
+
+    WifiScanResult {
+        connected_ssid,
+        networks: list,
+        location_permission_required,
+    }
+}
+
+#[cfg(windows)]
+fn query_active_wifi_connection_profile() -> Option<String> {
+    let script = r#"(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -like 'Wi-Fi*' -or $_.InterfaceAlias -like 'WLAN*' } | Select-Object -First 1 -ExpandProperty Name)"#;
+    run_hidden_command_stdout(
+        "powershell.exe",
+        &["-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+    )
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
+}
+
+/// Enumerate visible Wi-Fi networks, connected SSID, and saved profile status via `netsh wlan`,
+/// with automatic Windows 11 24H2 fallback to `Get-NetConnectionProfile` + saved profiles when
+/// Windows Location Services are disabled.
+pub fn list_wifi_networks() -> WifiScanResult {
+    #[cfg(windows)]
+    {
+        let networks = run_hidden_command_stdout("netsh", &["wlan", "show", "networks", "mode=bssid"])
+            .unwrap_or_default();
+        let interfaces =
+            run_hidden_command_stdout("netsh", &["wlan", "show", "interfaces"]).unwrap_or_default();
+        let profiles =
+            run_hidden_command_stdout("netsh", &["wlan", "show", "profiles"]).unwrap_or_default();
+        let needs_fallback = interfaces.to_ascii_lowercase().contains("location permission")
+            || interfaces.to_ascii_lowercase().contains("privacy-location");
+        let fallback_ssid = if needs_fallback {
+            query_active_wifi_connection_profile()
+        } else {
+            None
+        };
+        parse_netsh_wifi_networks(&networks, &interfaces, &profiles, fallback_ssid.as_deref())
+    }
+    #[cfg(not(windows))]
+    {
+        WifiScanResult::default()
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Connect to a Wi-Fi network asynchronously. When `password` is `Some`, creates a WPA2-PSK
+/// user profile temporarily and imports it before connecting.
+pub fn connect_wifi_network_async(ssid: String, password: Option<String>) {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(move || {
+            if let Some(pw) = password.filter(|p| !p.is_empty()) {
+                let ssid_xml = xml_escape(&ssid);
+                let pw_xml = xml_escape(&pw);
+                let profile_xml = format!(
+                    r#"<?xml version="1.0"?>
+<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+  <name>{ssid_xml}</name>
+  <SSIDConfig>
+    <SSID>
+      <name>{ssid_xml}</name>
+    </SSID>
+  </SSIDConfig>
+  <connectionType>ESS</connectionType>
+  <connectionMode>auto</connectionMode>
+  <MSM>
+    <security>
+      <authEncryption>
+        <authentication>WPA2PSK</authentication>
+        <encryption>AES</encryption>
+        <useOneX>false</useOneX>
+      </authEncryption>
+      <sharedKey>
+        <keyType>passPhrase</keyType>
+        <protected>false</protected>
+        <keyMaterial>{pw_xml}</keyMaterial>
+      </sharedKey>
+    </security>
+  </MSM>
+</WLANProfile>"#
+                );
+                let tmp_path = std::env::temp_dir().join(format!(
+                    "neux-wifi-{}.xml",
+                    std::process::id()
+                ));
+                if fs::write(&tmp_path, profile_xml).is_ok() {
+                    let arg = format!("filename={}", tmp_path.to_string_lossy());
+                    let _ = run_hidden_command_stdout(
+                        "netsh",
+                        &["wlan", "add", "profile", &arg, "user=current"],
+                    );
+                    let _ = fs::remove_file(&tmp_path);
+                }
+            }
+            let name_arg = format!("name={ssid}");
+            let _ = run_hidden_command_stdout("netsh", &["wlan", "connect", &name_arg]);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (ssid, password);
+    }
+}
+
+/// Disconnect from the current Wi-Fi network asynchronously.
+pub fn disconnect_wifi_async() {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(|| {
+            let _ = run_hidden_command_stdout("netsh", &["wlan", "disconnect"]);
+        });
+    }
+}
+
+/// Parse a single tab-delimited Bluetooth PnP query line (`InstanceId\tFriendlyName\tConnected\tBatteryPct`).
+pub fn parse_bluetooth_device_line(line: &str) -> Option<BluetoothDeviceInfo> {
+    let parts: Vec<&str> = line.split('\t').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let id = parts[0].trim().to_string();
+    let name = parts[1].trim().to_string();
+    let connected = parts[2].trim() == "1";
+    let battery_percent = parts
+        .get(3)
+        .and_then(|s| s.trim().parse::<u8>().ok())
+        .filter(|&b| b <= 100);
+    if name.is_empty() {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let device_type = if lower.contains("head")
+        || lower.contains("bud")
+        || lower.contains("pod")
+        || lower.contains("ear")
+        || lower.contains("speaker")
+        || lower.contains("audio")
+    {
+        "Audio"
+    } else if lower.contains("mouse")
+        || lower.contains("mx master")
+        || lower.contains("mx anywhere")
+        || lower.contains("trackpad")
+    {
+        "Mouse"
+    } else if lower.contains("keyb") {
+        "Keyboard"
+    } else if lower.contains("controller")
+        || lower.contains("xbox")
+        || lower.contains("dualsense")
+    {
+        "Controller"
+    } else {
+        "Device"
+    }
+    .to_string();
+
+    Some(BluetoothDeviceInfo {
+        id,
+        name,
+        connected,
+        paired: true,
+        device_type,
+        battery_percent,
+    })
+}
+
+/// Enumerate paired Bluetooth devices, their live connection status, and battery percentage
+/// (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`) via PowerShell PnP query.
+pub fn list_bluetooth_devices() -> Vec<BluetoothDeviceInfo> {
+    #[cfg(windows)]
+    {
+        let script = r#"
+$devs = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object {
+    $_.FriendlyName -and
+    ($_.InstanceId -like 'BTHENUM\DEV_*' -or $_.InstanceId -like 'BTHLE\DEV_*')
+}
+foreach ($d in $devs) {
+    $conn = ($d.Status -eq 'OK')
+    $prop = Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction SilentlyContinue
+    if ($prop -and $prop.Data -ne $null) { $conn = [bool]$prop.Data }
+    $bat = Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction SilentlyContinue
+    $batVal = ''
+    if ($bat -and $bat.Data -ne $null) { $batVal = [string]$bat.Data }
+    Write-Output ("{0}`t{1}`t{2}`t{3}" -f $d.InstanceId, $d.FriendlyName, $(if ($conn) { '1' } else { '0' }), $batVal)
+}
+"#;
+        let out = run_hidden_command_stdout(
+            "powershell.exe",
+            &["-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+        )
+        .unwrap_or_default();
+
+        let mut seen = std::collections::HashSet::new();
+        let mut list = Vec::new();
+        for line in out.lines() {
+            let Some(dev) = parse_bluetooth_device_line(line) else {
+                continue;
+            };
+            if !seen.insert(dev.name.to_ascii_lowercase()) {
+                continue;
+            }
+            list.push(dev);
+        }
+        list.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        list
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Trigger a connect/disconnect or device toggle for a paired Bluetooth device.
+/// Falls back to opening `ms-settings:bluetooth` if Windows requires user confirmation.
+pub fn toggle_bluetooth_device_async(device_id: String, connect: bool) {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(move || {
+            if device_id.is_empty() {
+                open_ms_settings("ms-settings:bluetooth");
+                return;
+            }
+            let escaped = device_id.replace('\'', "''");
+            let cmd = if connect {
+                format!("Enable-PnpDevice -InstanceId '{escaped}' -Confirm:$false -ErrorAction SilentlyContinue")
+            } else {
+                format!("Disable-PnpDevice -InstanceId '{escaped}' -Confirm:$false -ErrorAction SilentlyContinue")
+            };
+            let res = run_hidden_command_stdout(
+                "powershell.exe",
+                &["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd],
+            );
+            // If non-elevated PnP toggle couldn't change the connection, open Windows Bluetooth settings
+            // so the user is never left stuck.
+            if res.is_none() {
+                open_ms_settings("ms-settings:bluetooth");
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_id, connect);
+    }
+}
+
+#[cfg(windows)]
+const NIGHT_LIGHT_REG_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+
+/// Read whether Windows Night Light is currently enabled from the CloudStore registry state blob.
+pub fn query_night_light_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        let Some(data) = reg_binary_hkcu(NIGHT_LIGHT_REG_KEY, "Data") else {
+            return false;
+        };
+        data.len() > 18 && data[18] == 0x15
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Toggle Windows Night Light natively by updating the CloudStore state blob in HKCU.
+pub fn set_night_light_async(enabled: bool) {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(move || {
+            let Some(mut data) = reg_binary_hkcu(NIGHT_LIGHT_REG_KEY, "Data") else {
+                open_ms_settings("ms-settings:nightlight");
+                return;
+            };
+            if data.len() < 25 {
+                open_ms_settings("ms-settings:nightlight");
+                return;
+            }
+            let currently_on = data[18] == 0x15;
+            if currently_on == enabled {
+                return;
+            }
+            if enabled {
+                // Insert 0x10 0x00 at byte 23 and set state byte [18] = 0x15
+                data[18] = 0x15;
+                data.insert(23, 0x10);
+                data.insert(24, 0x00);
+            } else {
+                // Remove 2 bytes at [23..25] and set state byte [18] = 0x13
+                data[18] = 0x13;
+                if data.len() > 24 {
+                    data.drain(23..25);
+                }
+            }
+            // Increment header timestamp bytes [10..15] so Windows applies the change immediately
+            for b in data.iter_mut().skip(10).take(5) {
+                if *b < 0xFF {
+                    *b += 1;
+                    break;
+                }
+            }
+            let _ = reg_set_binary_hkcu(NIGHT_LIGHT_REG_KEY, "Data", &data);
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+}
+
+#[cfg(windows)]
+fn reg_set_binary_hkcu(subkey: &str, value: &str, data: &[u8]) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_BINARY,
+    };
+
+    let sub_u16: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let val_u16: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey = HKEY::default();
+    let open = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_u16.as_ptr()),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if open.is_err() {
+        return false;
+    }
+    let set = unsafe { RegSetValueExW(hkey, PCWSTR(val_u16.as_ptr()), 0, REG_BINARY, Some(data)) };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    set.is_ok()
+}
+
+/// Read Windows Airplane Mode state from `HKLM\SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState`.
+pub fn query_airplane_mode_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+
+        let sub_u16: Vec<u16> = r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut val = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let st = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(sub_u16.as_ptr()),
+                PCWSTR::null(),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut val as *mut u32 as *mut core::ffi::c_void),
+                Some(&mut size),
+            )
+        };
+        st.is_ok() && val == 1
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Toggle Airplane Mode by switching Wi-Fi and Bluetooth radios off/on together.
+pub fn set_airplane_mode_async(enabled: bool) {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(move || {
+            use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+            let Ok(op) = Radio::GetRadiosAsync() else {
+                open_ms_settings("ms-settings:network-airplanemode");
+                return;
+            };
+            let Ok(radios) = op.get() else {
+                open_ms_settings("ms-settings:network-airplanemode");
+                return;
+            };
+            let want = if enabled { RadioState::Off } else { RadioState::On };
+            let mut changed = false;
+            for radio in radios {
+                if let Ok(kind) = radio.Kind() {
+                    if kind == RadioKind::WiFi || kind == RadioKind::Bluetooth {
+                        if let Ok(set_op) = radio.SetStateAsync(want) {
+                            let _ = set_op.get();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                open_ms_settings("ms-settings:network-airplanemode");
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+}
+
+/// Query Windows Mobile Hotspot state via WinRT `NetworkOperatorTetheringManager`.
+pub fn query_hotspot_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        let script = r#"
+[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime] | Out-Null
+[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime] | Out-Null
+$p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+if ($p) {
+    $m = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($p)
+    Write-Output $m.TetheringOperationalState
+}
+"#;
+        let out = run_hidden_command_stdout(
+            "powershell.exe",
+            &["-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+        )
+        .unwrap_or_default();
+        out.trim().eq_ignore_ascii_case("On")
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Toggle Windows Mobile Hotspot asynchronously via WinRT `NetworkOperatorTetheringManager`.
+pub fn set_hotspot_async(enabled: bool) {
+    #[cfg(windows)]
+    {
+        std::thread::spawn(move || {
+            let method = if enabled {
+                "StartTetheringAsync"
+            } else {
+                "StopTetheringAsync"
+            };
+            let script = format!(
+                r#"
+[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime] | Out-Null
+[Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager,Windows.Networking.NetworkOperators,ContentType=WindowsRuntime] | Out-Null
+$p = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+if ($p) {{
+    $m = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]::CreateFromConnectionProfile($p)
+    $op = $m.{method}()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($op.Status -eq 0 -and $sw.ElapsedMilliseconds -lt 6000) {{ Start-Sleep -Milliseconds 100 }}
+}}
+"#
+            );
+            let _ = run_hidden_command_stdout(
+                "powershell.exe",
+                &["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script],
+            );
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+}
+
 /// Read current monitor brightness (`0..=100`) from DDC/CI external monitors.
 pub fn get_display_brightness() -> Option<u8> {
     #[cfg(windows)]
@@ -1815,5 +2629,99 @@ mod tests {
             }
         }
         let _ = (drives, procs);
+    }
+
+    #[test]
+    fn parses_netsh_wifi_networks_with_connected_and_saved_priority() {
+        let networks = r#"
+SSID 1 : CoffeeShop
+    Network type            : Infrastructure
+    Authentication          : Open
+    Encryption              : None
+    BSSID 1                 : aa:bb:cc:dd:ee:01
+         Signal             : 64%
+
+SSID 2 : HomeWiFi
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : aa:bb:cc:dd:ee:02
+         Signal             : 88%
+
+SSID 3 : Office5G
+    Network type            : Infrastructure
+    Authentication          : WPA2-Personal
+    Encryption              : CCMP
+    BSSID 1                 : aa:bb:cc:dd:ee:03
+         Signal             : 92%
+"#;
+        let interfaces = r#"
+    Name                   : Wi-Fi
+    State                  : connected
+    SSID                   : HomeWiFi
+"#;
+        let profiles = r#"
+    All User Profile     : HomeWiFi
+    All User Profile     : Office5G
+"#;
+        let res = parse_netsh_wifi_networks(networks, interfaces, profiles, None);
+        assert_eq!(res.connected_ssid.as_deref(), Some("HomeWiFi"));
+        assert!(!res.location_permission_required);
+        let list = res.networks;
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].ssid, "HomeWiFi");
+        assert!(list[0].connected && list[0].saved && list[0].secured);
+        assert_eq!(list[1].ssid, "Office5G");
+        assert!(!list[1].connected && list[1].saved && list[1].secured);
+        assert_eq!(list[2].ssid, "CoffeeShop");
+        assert!(!list[2].connected && !list[2].saved && !list[2].secured);
+        assert_eq!(list[2].signal_percent, 64);
+
+        // Windows 11 24H2 Location-blocked fallback uses saved profiles + NetConnectionProfile SSID
+        let blocked = "Network shell commands need location permission to access WLAN information. ms-settings:privacy-location";
+        let fb = parse_netsh_wifi_networks(blocked, blocked, profiles, Some("Office5G 2"));
+        assert!(fb.location_permission_required);
+        assert_eq!(fb.connected_ssid.as_deref(), Some("Office5G"));
+        assert_eq!(fb.networks.len(), 2);
+        assert_eq!(fb.networks[0].ssid, "Office5G");
+        assert!(fb.networks[0].connected && fb.networks[0].saved);
+    }
+
+    #[test]
+    fn parses_bluetooth_battery_and_power_plan_outputs() {
+        let dev = parse_bluetooth_device_line("BTHENUM\\DEV_AABB\tAirPods Pro\t1\t85")
+            .expect("bluetooth line");
+        assert_eq!(dev.name, "AirPods Pro");
+        assert!(dev.connected);
+        assert_eq!(dev.device_type, "Audio");
+        assert_eq!(dev.battery_percent, Some(85));
+
+        let dev_no_bat = parse_bluetooth_device_line("BTHLE\\DEV_CCDD\tMX Master 3S\t0\t")
+            .expect("bluetooth line without battery");
+        assert_eq!(dev_no_bat.device_type, "Mouse");
+        assert_eq!(dev_no_bat.battery_percent, None);
+
+        let dev_oob = parse_bluetooth_device_line("BTHLE\\DEV_EEFF\tKeyboard\t1\t255")
+            .expect("bluetooth line out of range battery");
+        assert_eq!(dev_oob.battery_percent, None);
+
+        assert_eq!(
+            parse_power_plan_output(
+                "Power Scheme GUID: a1841308-3541-4fab-bc81-f71556f20b4a  (Power saver)"
+            ),
+            PowerPlanKind::PowerSaver
+        );
+        assert_eq!(
+            parse_power_plan_output(
+                "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)"
+            ),
+            PowerPlanKind::Balanced
+        );
+        assert_eq!(
+            parse_power_plan_output(
+                "Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)"
+            ),
+            PowerPlanKind::Performance
+        );
     }
 }

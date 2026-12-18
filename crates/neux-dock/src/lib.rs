@@ -188,6 +188,8 @@ pub struct DockConfig {
     pub hover_live_previews: bool,
     pub pinned_apps: Vec<String>,
     pub launchpad_pinned: Option<Vec<String>>,
+    #[serde(default)]
+    pub launchpad_folders: Vec<crate::popups::launchpad::LaunchpadFolder>,
     pub widget_order: Vec<String>,
     pub item_order: Vec<String>,
     pub glass: DockGlassConfig,
@@ -214,6 +216,7 @@ impl Default for DockConfig {
             hover_live_previews: true,
             pinned_apps: Vec::new(),
             launchpad_pinned: None,
+            launchpad_folders: Vec::new(),
             widget_order: Vec::new(),
             item_order: Vec::new(),
             glass: DockGlassConfig::default(),
@@ -332,6 +335,8 @@ pub struct DockLiveData {
     pub user_profile_name: Option<String>,
     pub user_profile_avatar: Option<String>,
     pub photo_gif_path: Option<String>,
+    pub dnd_enabled: Option<bool>,
+    pub scenario_profile: Option<String>,
 }
 
 /// Host application callbacks invoked by the Dock runtime.
@@ -346,6 +351,10 @@ pub struct DockCallbacks {
     pub on_volume_changed: Option<Arc<dyn Fn(f32, bool) + Send + Sync>>,
     /// Fired when the user selects "Quit Neux" from the Dock right-click context menu.
     pub on_quit_app: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Fired when Control Center toggles Do Not Disturb / Focus so Notch Alerts stay in two-way sync.
+    pub on_dnd_changed: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    /// Fired when Control Center switches Scenario Profile (`"normal"`, `"work"`, `"gaming"`).
+    pub on_scenario_profile_changed: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 #[cfg(test)]
@@ -370,6 +379,7 @@ mod tests {
         assert!(!cfg.widgets.weather);
         assert!(!cfg.widgets.ask_neux);
         assert!(!cfg.widgets.workspaces);
+        assert!(cfg.launchpad_folders.is_empty());
 
         let serialized = serde_json::to_string(&cfg).expect("serializes");
         let parsed: DockConfig = serde_json::from_str(&serialized).expect("roundtrips");

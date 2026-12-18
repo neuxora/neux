@@ -51,6 +51,20 @@ impl PillGeometry {
             corner_radius,
         }
     }
+
+    /// Scale the pill's corner radius by `appearance.corner_radius_scale` (clamped safely to
+    /// `0.5..=1.5` and never exceeding half the pill height).
+    pub fn with_radius_scale(self, scale: f32) -> Self {
+        let s = if scale.is_finite() {
+            scale.clamp(0.5, 1.5)
+        } else {
+            1.0
+        };
+        Self {
+            corner_radius: (self.corner_radius * s).clamp(2.0, self.height * 0.5),
+            ..self
+        }
+    }
 }
 
 /// Compact island heights (logical px): Notch / Pill capsule.
@@ -355,7 +369,7 @@ pub mod shelf_layout {
 }
 
 /// RGBA color tuple in linear/sRGB 0.0..=1.0 range for Direct2D `D2D1_COLOR_F`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgba {
     pub r: f32,
     pub g: f32,
@@ -608,6 +622,298 @@ pub mod liquid_glass {
             base.with_alpha(style.base_alpha(tint_pct))
         } else {
             colors::ISLAND_BG
+        }
+    }
+
+    /// Theme-aware shell fill color for Obsidian / Frost / Midnight / Custom.
+    pub fn resolved_shell_fill_for_theme(
+        theme: &super::NotchTheme,
+        glass_active: bool,
+        style: GlassStyle,
+        tint_pct: u8,
+    ) -> Rgba {
+        if !glass_active {
+            return theme.solid_bg;
+        }
+        let t = (tint_pct.min(100) as f32) / 100.0;
+        let base = match style {
+            GlassStyle::Regular => theme.glass_regular_bg,
+            GlassStyle::Clear => theme.glass_clear_bg,
+        };
+        let alpha = if theme.is_light {
+            // Frost needs higher milk opacity so it reads unmistakably as frosted light silver-white
+            // glass even over dark wallpapers.
+            let (min_a, max_a) = match style {
+                GlassStyle::Regular => (0.64, 0.90),
+                GlassStyle::Clear => (0.44, 0.72),
+            };
+            min_a + (max_a - min_a) * t
+        } else {
+            let boost = match theme.id {
+                super::NotchThemeId::Midnight | super::NotchThemeId::Custom => 0.10,
+                _ => 0.0,
+            };
+            (style.base_alpha(tint_pct) + boost).clamp(0.12, 0.88)
+        };
+        base.with_alpha(alpha)
+    }
+}
+
+/// Live Notch theme identifier (`settings.appearance.theme_id`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotchThemeId {
+    Obsidian,
+    Frost,
+    Midnight,
+    Custom,
+}
+
+impl NotchThemeId {
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "frost" => Self::Frost,
+            "midnight" => Self::Midnight,
+            "custom" => Self::Custom,
+            _ => Self::Obsidian,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Obsidian => "obsidian",
+            Self::Frost => "frost",
+            Self::Midnight => "midnight",
+            Self::Custom => "custom",
+        }
+    }
+}
+
+/// Safely parse `#RRGGBB` or `RRGGBB` into an opaque `Rgba`.
+pub fn parse_hex_color(s: &str) -> Option<Rgba> {
+    let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    Some(Rgba::hex(rgb, 1.0))
+}
+
+/// Linearly interpolate between two `Rgba` colors.
+pub fn mix_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+/// WCAG 2.1 relative luminance for an sRGB `Rgba` color (`0.0..=1.0`).
+pub fn relative_luminance(c: Rgba) -> f32 {
+    let lin = |ch: f32| {
+        let v = ch.clamp(0.0, 1.0);
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// WCAG 2.1 contrast ratio between two opaque colors (`1.0..=21.0`).
+pub fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Adjust a user-supplied accent color so it always remains legible against dark or light surfaces,
+/// even for extreme values like `#000000` or `#FFFFFF`.
+pub fn ensure_accent_contrast(accent: Rgba, is_light_surface: bool) -> Rgba {
+    let lum = relative_luminance(accent);
+    if is_light_surface {
+        if lum > 0.42 {
+            // Darken very bright accents (like #FFFFFF or #FFFF80) for Frost light glass.
+            let t = ((lum - 0.30) / 0.70).clamp(0.35, 0.78);
+            mix_rgba(accent, Rgba::hex(0x1E293B, 1.0), t).with_alpha(1.0)
+        } else {
+            accent.with_alpha(1.0)
+        }
+    } else if lum < 0.14 {
+        // Lift very dark accents (like #000000 or #0A0A14) so rims/bars/equalizer stay crisp on dark glass.
+        let t = ((0.22 - lum) / 0.22).clamp(0.38, 0.72);
+        mix_rgba(accent, Rgba::hex(0x94A3B8, 1.0), t).with_alpha(1.0)
+    } else {
+        accent.with_alpha(1.0)
+    }
+}
+
+/// Resolved semantic color palette for the live Dynamic Island / Notch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NotchTheme {
+    pub id: NotchThemeId,
+    pub is_light: bool,
+    pub solid_bg: Rgba,
+    pub glass_regular_bg: Rgba,
+    pub glass_clear_bg: Rgba,
+    pub frost_tint: Rgba,
+    pub frost_alpha_regular: f32,
+    pub frost_alpha_clear: f32,
+    pub specular: Rgba,
+    pub rim_bounce: Rgba,
+    pub shell_wash: Rgba,
+    pub neutral_rim: Rgba,
+    pub text_primary: Rgba,
+    pub text_secondary: Rgba,
+    pub text_tertiary: Rgba,
+    pub fill: Rgba,
+    pub fill_hover: Rgba,
+    pub fill_pressed: Rgba,
+    pub separator: Rgba,
+    pub track_bg: Rgba,
+    pub track_fill: Rgba,
+    pub overlay_bg: Rgba,
+    pub accent: Rgba,
+    pub on_accent: Rgba,
+}
+
+impl NotchTheme {
+    /// Resolve a complete, contrast-safe palette from `appearance.theme_id` and `appearance.accent_color`.
+    pub fn resolve(theme_id: &str, accent_hex: &str) -> Self {
+        let id = NotchThemeId::parse(theme_id);
+        let raw_accent = parse_hex_color(accent_hex).unwrap_or(Rgba::hex(0x60A5FA, 1.0));
+        let is_light = id == NotchThemeId::Frost;
+        let accent = ensure_accent_contrast(raw_accent, is_light);
+        let on_accent = if relative_luminance(accent) > 0.36 {
+            Rgba::hex(0x0B0D12, 1.0)
+        } else {
+            Rgba::hex(0xFFFFFF, 1.0)
+        };
+
+        match id {
+            NotchThemeId::Obsidian => Self {
+                id,
+                is_light: false,
+                solid_bg: Rgba::hex(0x06070A, 1.0),
+                glass_regular_bg: Rgba::hex(0x0C0E14, 1.0),
+                glass_clear_bg: Rgba::hex(0x131722, 1.0),
+                frost_tint: Rgba::hex(0xFFFFFF, 1.0),
+                frost_alpha_regular: liquid_glass::FROST_LUMINANCE_REGULAR,
+                frost_alpha_clear: liquid_glass::FROST_LUMINANCE_CLEAR,
+                specular: colors::GLASS_SPECULAR,
+                rim_bounce: liquid_glass::RIM_BOUNCE_TINT,
+                shell_wash: Rgba::new(0.0, 0.0, 0.0, 0.0),
+                neutral_rim: Rgba::hex(0xFFFFFF, 0.16),
+                text_primary: Rgba::hex(0xFFFFFF, 1.0),
+                text_secondary: Rgba::hex(0xFFFFFF, 0.72),
+                text_tertiary: Rgba::hex(0xFFFFFF, 0.42),
+                fill: Rgba::hex(0xFFFFFF, 0.10),
+                fill_hover: Rgba::hex(0xFFFFFF, 0.16),
+                fill_pressed: Rgba::hex(0xFFFFFF, 0.22),
+                separator: Rgba::hex(0xFFFFFF, 0.10),
+                track_bg: Rgba::hex(0xFFFFFF, 0.18),
+                track_fill: Rgba::hex(0xFFFFFF, 0.95),
+                overlay_bg: Rgba::hex(0x0A0B0F, 0.96),
+                accent,
+                on_accent,
+            },
+            NotchThemeId::Frost => Self {
+                id,
+                is_light: true,
+                solid_bg: Rgba::hex(0xEEF2F7, 1.0),
+                glass_regular_bg: Rgba::hex(0xF2F6FB, 1.0),
+                glass_clear_bg: Rgba::hex(0xF7FAFE, 1.0),
+                frost_tint: Rgba::hex(0xFFFFFF, 1.0),
+                frost_alpha_regular: 0.22,
+                frost_alpha_clear: 0.15,
+                specular: Rgba::hex(0xFFFFFF, 1.0),
+                rim_bounce: Rgba::hex(0xB6C6DC, 1.0),
+                shell_wash: Rgba::hex(0xFFFFFF, 0.14),
+                neutral_rim: Rgba::hex(0x0F172A, 0.18),
+                text_primary: Rgba::hex(0x0F172A, 1.0),
+                text_secondary: Rgba::hex(0x334155, 0.88),
+                text_tertiary: Rgba::hex(0x475569, 0.70),
+                fill: Rgba::hex(0x0F172A, 0.08),
+                fill_hover: Rgba::hex(0x0F172A, 0.14),
+                fill_pressed: Rgba::hex(0x0F172A, 0.20),
+                separator: Rgba::hex(0x0F172A, 0.12),
+                track_bg: Rgba::hex(0x0F172A, 0.16),
+                track_fill: accent.with_alpha(0.95),
+                overlay_bg: Rgba::hex(0xF4F7FB, 0.96),
+                accent,
+                on_accent,
+            },
+            NotchThemeId::Midnight => Self {
+                id,
+                is_light: false,
+                solid_bg: Rgba::hex(0x0A1329, 1.0),
+                glass_regular_bg: Rgba::hex(0x0E1B3B, 1.0),
+                glass_clear_bg: Rgba::hex(0x162752, 1.0),
+                frost_tint: Rgba::hex(0x60A5FA, 1.0),
+                frost_alpha_regular: 0.085,
+                frost_alpha_clear: 0.14,
+                specular: Rgba::hex(0xDBEAFE, 1.0),
+                rim_bounce: Rgba::hex(0x60A5FA, 1.0),
+                shell_wash: Rgba::hex(0x2563EB, 0.20),
+                neutral_rim: Rgba::hex(0x60A5FA, 0.42),
+                text_primary: Rgba::hex(0xF8FAFC, 1.0),
+                text_secondary: Rgba::hex(0xCBD5E1, 0.84),
+                text_tertiary: Rgba::hex(0x94A3B8, 0.60),
+                fill: Rgba::hex(0x93C5FD, 0.13),
+                fill_hover: Rgba::hex(0x93C5FD, 0.20),
+                fill_pressed: Rgba::hex(0x93C5FD, 0.28),
+                separator: Rgba::hex(0x93C5FD, 0.16),
+                track_bg: Rgba::hex(0x93C5FD, 0.22),
+                track_fill: Rgba::hex(0x60A5FA, 0.96),
+                overlay_bg: Rgba::hex(0x0C1630, 0.96),
+                accent,
+                on_accent,
+            },
+            NotchThemeId::Custom => {
+                // Keep the custom shell dark enough that white text always clears WCAG AAA (>= 7:1)
+                // even when the user picks #FFFFFF, while visibly washing the glass with the accent.
+                let cap_dark = |c: Rgba, max_lum: f32| -> Rgba {
+                    let l = relative_luminance(c);
+                    if l > max_lum {
+                        let t = ((l - max_lum) / l).clamp(0.0, 0.72);
+                        mix_rgba(c, Rgba::hex(0x090B10, 1.0), t).with_alpha(1.0)
+                    } else {
+                        c.with_alpha(1.0)
+                    }
+                };
+                let solid_bg = cap_dark(mix_rgba(Rgba::hex(0x090B10, 1.0), raw_accent, 0.26), 0.11);
+                let glass_regular_bg = cap_dark(mix_rgba(Rgba::hex(0x0D1018, 1.0), raw_accent, 0.30), 0.13);
+                let glass_clear_bg = cap_dark(mix_rgba(Rgba::hex(0x131824, 1.0), raw_accent, 0.34), 0.15);
+                Self {
+                    id,
+                    is_light: false,
+                    solid_bg,
+                    glass_regular_bg,
+                    glass_clear_bg,
+                    frost_tint: accent,
+                    frost_alpha_regular: 0.10,
+                    frost_alpha_clear: 0.16,
+                    specular: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.35),
+                    rim_bounce: accent,
+                    shell_wash: accent.with_alpha(0.24),
+                    neutral_rim: accent.with_alpha(0.54),
+                    text_primary: Rgba::hex(0xFFFFFF, 1.0),
+                    text_secondary: Rgba::hex(0xFFFFFF, 0.76),
+                    text_tertiary: Rgba::hex(0xFFFFFF, 0.48),
+                    fill: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.28).with_alpha(0.13),
+                    fill_hover: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.32).with_alpha(0.21),
+                    fill_pressed: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.36).with_alpha(0.29),
+                    separator: accent.with_alpha(0.24),
+                    track_bg: accent.with_alpha(0.24),
+                    track_fill: accent.with_alpha(0.96),
+                    overlay_bg: solid_bg.with_alpha(0.96),
+                    accent,
+                    on_accent,
+                }
+            }
         }
     }
 }
@@ -1094,5 +1400,80 @@ mod tests {
 
         let glass_clr = liquid_glass::resolved_shell_fill(true, GlassStyle::Clear, 50);
         assert!(glass_clr.a < 0.25 && glass_clr.a > 0.10);
+    }
+
+    #[test]
+    fn notch_themes_resolve_distinct_high_contrast_palettes() {
+        let obs = NotchTheme::resolve("obsidian", "#60a5fa");
+        let frost = NotchTheme::resolve("frost", "#60a5fa");
+        let mid = NotchTheme::resolve("midnight", "#60a5fa");
+        let cust = NotchTheme::resolve("custom", "#ff375f");
+
+        assert_eq!(obs.id, NotchThemeId::Obsidian);
+        assert_eq!(frost.id, NotchThemeId::Frost);
+        assert_eq!(mid.id, NotchThemeId::Midnight);
+        assert_eq!(cust.id, NotchThemeId::Custom);
+
+        // Frost must be light frosted silver-white with dark ink; the others are dark with light ink.
+        assert!(frost.is_light);
+        assert!(!obs.is_light && !mid.is_light && !cust.is_light);
+        assert!(relative_luminance(frost.solid_bg) > 0.75);
+        assert!(relative_luminance(frost.text_primary) < 0.05);
+
+        // Midnight has clear blue dominance over Obsidian; Custom has clear red dominance for #ff375f.
+        assert!(mid.solid_bg.b > mid.solid_bg.r + 0.08);
+        assert!(mid.solid_bg != obs.solid_bg);
+        assert!(cust.solid_bg.r > cust.solid_bg.b + 0.05);
+        assert!(cust.neutral_rim.r > 0.8 && cust.neutral_rim.a >= 0.45);
+        assert_ne!(obs.glass_regular_bg, mid.glass_regular_bg);
+        assert_ne!(obs.glass_regular_bg, frost.glass_regular_bg);
+        assert_ne!(obs.glass_regular_bg, cust.glass_regular_bg);
+
+        // All 4 themes pass WCAG AAA (>= 7:1) for primary text on solid background.
+        for t in [obs, frost, mid, cust] {
+            let cr = contrast_ratio(t.text_primary, t.solid_bg);
+            assert!(cr >= 7.0, "theme {:?} primary text contrast too low: {cr:.2}", t.id);
+        }
+    }
+
+    #[test]
+    fn custom_theme_handles_extreme_and_invalid_hex_safely() {
+        let black = NotchTheme::resolve("custom", "#000000");
+        let white = NotchTheme::resolve("custom", "#FFFFFF");
+        let invalid = NotchTheme::resolve("custom", "not-a-hex");
+
+        // Primary text remains high-contrast even for #000000 and #FFFFFF custom accents.
+        assert!(contrast_ratio(black.text_primary, black.solid_bg) >= 7.0);
+        assert!(contrast_ratio(white.text_primary, white.solid_bg) >= 7.0);
+        // Accent itself stays legible on dark shell (never invisible black).
+        assert!(relative_luminance(black.accent) >= 0.14);
+        // Invalid hex falls back cleanly to default blue (#60a5fa).
+        assert!(invalid.accent.b > invalid.accent.r);
+
+        // Frost with #FFFFFF accent darkens accent so it stays legible on light glass.
+        let frost_white = NotchTheme::resolve("frost", "#FFFFFF");
+        assert!(relative_luminance(frost_white.accent) < 0.35);
+    }
+
+    #[test]
+    fn pill_corner_radius_scale_clamps_and_applies() {
+        let base = PILL_EXPANDED.for_style(true);
+        let sharper = base.with_radius_scale(0.5);
+        let rounder = base.with_radius_scale(1.5);
+        let nan_safe = base.with_radius_scale(f32::NAN);
+        assert!((sharper.corner_radius - base.corner_radius * 0.5).abs() < 0.01);
+        assert!((rounder.corner_radius - base.corner_radius * 1.5).abs() < 0.01);
+        assert!((nan_safe.corner_radius - base.corner_radius).abs() < 0.01);
+        assert!(base.with_radius_scale(10.0).corner_radius <= base.height * 0.5);
+    }
+
+    #[test]
+    fn resolved_shell_fill_for_theme_distinguishes_glass_and_solid() {
+        let frost = NotchTheme::resolve("frost", "#60a5fa");
+        let frost_glass = liquid_glass::resolved_shell_fill_for_theme(&frost, true, GlassStyle::Regular, 85);
+        let frost_solid = liquid_glass::resolved_shell_fill_for_theme(&frost, false, GlassStyle::Regular, 85);
+        assert!(frost_glass.a >= 0.75 && frost_glass.a < 1.0);
+        assert_eq!(frost_solid.a, 1.0);
+        assert!(relative_luminance(frost_glass) > 0.75);
     }
 }
