@@ -232,6 +232,13 @@ pub struct AppearanceSettings {
     pub day_tint: bool,
     /// Rim glow, shell breathe and equalizer follow the real audio level while music plays.
     pub music_pulse: bool,
+    /// Unified UI font preference across Notch, Dock, and Settings: "geist" | "sf_pro" | "segoe".
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+}
+
+fn default_font_family() -> String {
+    "geist".to_string()
 }
 
 impl Default for AppearanceSettings {
@@ -254,6 +261,7 @@ impl Default for AppearanceSettings {
             mascot_moods: true,
             day_tint: true,
             music_pulse: true,
+            font_family: default_font_family(),
         }
     }
 }
@@ -1326,5 +1334,20 @@ mod tests {
         }));
         assert_eq!(migrated.updates.skipped_version, "1.2.1");
         assert!(!migrated.updates.auto_install);
+    }
+
+    #[test]
+    fn appearance_font_family_defaults_to_geist_and_roundtrips() {
+        let def = AppearanceSettings::default();
+        assert_eq!(def.font_family, "geist");
+
+        let legacy = migrate_settings(json!({ "schemaVersion": 2, "appearance": {} }));
+        assert_eq!(legacy.appearance.font_family, "geist");
+
+        let custom = migrate_settings(json!({
+            "schemaVersion": 2,
+            "appearance": { "fontFamily": "sf_pro" }
+        }));
+        assert_eq!(custom.appearance.font_family, "sf_pro");
     }
 }

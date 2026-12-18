@@ -267,7 +267,9 @@ pub fn icon_bmp_to_pbgra(bmp: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(windows)]
 mod win_impl {
     use super::*;
-    use crate::render::fonts::{load_app_fonts, system_family_exists, ResolvedFonts};
+    use crate::render::fonts::{
+        load_app_fonts_with_pref, system_family_exists, FontPreference, ResolvedFonts,
+    };
     use crate::render::tokens::{liquid_glass, GlassStyle, NotchTheme, NotchThemeId, Rgba, TextStyle};
     use std::cell::{Cell, RefCell};
     use windows::core::{h, implement, Interface, GUID, HSTRING, PCWSTR};
@@ -413,8 +415,12 @@ mod win_impl {
 
     impl TextFormats {
         fn new(factory: &IDWriteFactory) -> Result<Self, String> {
+            Self::new_with_pref(factory, FontPreference::Geist)
+        }
+
+        fn new_with_pref(factory: &IDWriteFactory, pref: FontPreference) -> Result<Self, String> {
             use crate::render::tokens::{BODY, CAPTION, COMPACT, DISPLAY, TITLE};
-            let fonts = load_app_fonts(factory);
+            let fonts = load_app_fonts_with_pref(factory, pref);
             let make = |t: crate::render::tokens::TypeToken, align: DWRITE_TEXT_ALIGNMENT| {
                 fonts.create_text_format(factory, t.size, t.weight, align)
             };
@@ -1027,6 +1033,20 @@ mod win_impl {
                     shell_geom_cache: RefCell::new(None),
                     glass_stops_cache: RefCell::new(None),
                 })
+            }
+        }
+
+        /// Switch the live Notch DirectWrite font preference (`Geist` / `SF Pro (Auto)` / `Segoe UI`).
+        /// Returns `true` when the active font preference changed and formats were rebuilt.
+        pub fn set_font_preference(&mut self, pref: FontPreference) -> bool {
+            if self.formats.fonts.preference == pref {
+                return false;
+            }
+            if let Ok(next) = TextFormats::new_with_pref(&self._dwrite_factory, pref) {
+                self.formats = next;
+                true
+            } else {
+                false
             }
         }
 

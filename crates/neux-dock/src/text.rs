@@ -1,9 +1,9 @@
 //! DirectWrite + Direct2D/WIC premultiplied BGRA text rasterizer and LRU cache for Neux Dock.
 //!
-//! Font priority matches Neux's Apple HIG typography stack (`src/render/fonts.rs`):
-//! 1. Locally installed Apple SF Pro (`SF Pro Text` / `SF Pro Display` / `SF Pro Rounded`)
-//! 2. Bundled in-memory Inter static TTFs (loaded via `IDWriteFactory5`, zero disk writes)
-//! 3. Windows system `Segoe UI Variable` / `Segoe UI` fallback
+//! Unified font stack matching `src/render/fonts.rs`:
+//! - `FontPreference::Geist` (default): Bundled in-memory Geist static TTFs (SIL OFL 1.1, zero disk writes)
+//! - `FontPreference::SfProAuto`: Locally installed Apple SF Pro, falling back to bundled Geist
+//! - `FontPreference::SegoeUi`: Windows system `Segoe UI Variable` / `Segoe UI`
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 pub const SF_PRO_TEXT: &str = "SF Pro Text";
 pub const SF_PRO_DISPLAY: &str = "SF Pro Display";
 pub const SF_PRO_ROUNDED: &str = "SF Pro Rounded";
-pub const INTER_FAMILY: &str = "Inter";
+pub const GEIST_FAMILY: &str = "Geist";
 pub const SEGOE_VAR_TEXT: &str = "Segoe UI Variable Text";
 pub const SEGOE_VAR_DISPLAY: &str = "Segoe UI Variable Display";
 pub const SEGOE_UI: &str = "Segoe UI";
@@ -23,29 +23,59 @@ pub const DEFAULT_TEXT_CACHE_CAPACITY: usize = 256;
 /// app icons or SF-Symbol icon textures in `UiRenderer`.
 const TEXT_TEX_NAMESPACE: u64 = 0x5445_5854_0000_0000;
 
-/// Bundled static Inter weights (SIL OFL 1.1, v4.1): Regular 400, Medium 500, SemiBold 600, Bold 700.
+/// Bundled static Geist weights (SIL OFL 1.1): Regular 400, Medium 500, SemiBold 600, Bold 700.
 #[cfg(windows)]
-const INTER_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+const GEIST_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/Geist-Regular.ttf");
 #[cfg(windows)]
-const INTER_MEDIUM_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medium.ttf");
+const GEIST_MEDIUM_TTF: &[u8] = include_bytes!("../../../assets/fonts/Geist-Medium.ttf");
 #[cfg(windows)]
-const INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
+const GEIST_SEMIBOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Geist-SemiBold.ttf");
 #[cfg(windows)]
-const INTER_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Inter-Bold.ttf");
+const GEIST_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Geist-Bold.ttf");
 
 #[cfg(windows)]
-const BUNDLED_INTER_WEIGHTS: [&[u8]; 4] = [
-    INTER_REGULAR_TTF,
-    INTER_MEDIUM_TTF,
-    INTER_SEMIBOLD_TTF,
-    INTER_BOLD_TTF,
+const BUNDLED_GEIST_WEIGHTS: [&[u8]; 4] = [
+    GEIST_REGULAR_TTF,
+    GEIST_MEDIUM_TTF,
+    GEIST_SEMIBOLD_TTF,
+    GEIST_BOLD_TTF,
 ];
+
+/// User-selectable font preference matching `appearance.fontFamily`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontPreference {
+    /// Default: bundled Geist static TTFs so every Windows machine renders identically.
+    #[default]
+    Geist,
+    /// Use locally installed Apple SF Pro if available, otherwise bundled Geist.
+    SfProAuto,
+    /// Windows system Segoe UI Variable / Segoe UI.
+    SegoeUi,
+}
+
+impl FontPreference {
+    pub fn from_setting(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "sf_pro" => Self::SfProAuto,
+            "segoe" => Self::SegoeUi,
+            _ => Self::Geist,
+        }
+    }
+
+    const fn hash_tag(self) -> u8 {
+        match self {
+            Self::Geist => 0,
+            Self::SfProAuto => 1,
+            Self::SegoeUi => 2,
+        }
+    }
+}
 
 /// Which font tier was resolved for the Dock text rasterizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontSource {
+    BundledGeist,
     SfPro,
-    BundledInter,
     SystemFallback,
 }
 
@@ -192,16 +222,17 @@ impl FontPlan {
     }
 }
 
-/// Resolve the active font family names according to Neux's Apple HIG fallback chain.
-pub fn select_font_plan(
+/// Resolve the active font family names according to `pref` and available system/bundled fonts.
+pub fn select_font_plan_with_pref(
+    pref: FontPreference,
     has_sf_text: bool,
     has_sf_display: bool,
     has_sf_rounded: bool,
-    bundled_inter_family: Option<&str>,
+    bundled_geist_family: Option<&str>,
     has_segoe_var_text: bool,
     has_segoe_var_display: bool,
 ) -> FontPlan {
-    if has_sf_text || has_sf_display || has_sf_rounded {
+    if pref == FontPreference::SfProAuto && (has_sf_text || has_sf_display || has_sf_rounded) {
         let family_text = if has_sf_text {
             SF_PRO_TEXT
         } else if has_sf_display {
@@ -229,14 +260,16 @@ pub fn select_font_plan(
         };
     }
 
-    if let Some(inter_family) = bundled_inter_family.filter(|s| !s.trim().is_empty()) {
-        let fam = inter_family.to_string();
-        return FontPlan {
-            source: FontSource::BundledInter,
-            family_text: fam.clone(),
-            family_display: fam.clone(),
-            family_rounded: fam,
-        };
+    if matches!(pref, FontPreference::Geist | FontPreference::SfProAuto) {
+        if let Some(geist_family) = bundled_geist_family.filter(|s| !s.trim().is_empty()) {
+            let fam = geist_family.to_string();
+            return FontPlan {
+                source: FontSource::BundledGeist,
+                family_text: fam.clone(),
+                family_display: fam.clone(),
+                family_rounded: fam,
+            };
+        }
     }
 
     let family_text = if has_segoe_var_text {
@@ -257,8 +290,28 @@ pub fn select_font_plan(
     }
 }
 
-/// Compute a deterministic, collision-resistant texture ID for `(text, style)`.
-pub fn content_hash(text: &str, style: &TextStyle) -> u64 {
+/// Resolve the active font family names for the default `FontPreference::Geist` preference.
+pub fn select_font_plan(
+    has_sf_text: bool,
+    has_sf_display: bool,
+    has_sf_rounded: bool,
+    bundled_geist_family: Option<&str>,
+    has_segoe_var_text: bool,
+    has_segoe_var_display: bool,
+) -> FontPlan {
+    select_font_plan_with_pref(
+        FontPreference::Geist,
+        has_sf_text,
+        has_sf_display,
+        has_sf_rounded,
+        bundled_geist_family,
+        has_segoe_var_text,
+        has_segoe_var_display,
+    )
+}
+
+/// Compute a deterministic, collision-resistant texture ID for `(text, style, pref)`.
+pub fn content_hash_with_pref(text: &str, style: &TextStyle, pref: FontPreference) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mix = |hash: &mut u64, bytes: &[u8]| {
         for &b in bytes {
@@ -267,6 +320,7 @@ pub fn content_hash(text: &str, style: &TextStyle) -> u64 {
         }
     };
 
+    mix(&mut h, &[pref.hash_tag()]);
     mix(&mut h, text.as_bytes());
     mix(&mut h, &[0xFF]);
     let size_q = (style.font_size.clamp(6.0, 256.0) * 4.0).round() as u32;
@@ -294,6 +348,11 @@ pub fn content_hash(text: &str, style: &TextStyle) -> u64 {
     TEXT_TEX_NAMESPACE | ((h ^ (h >> 32)) & 0x0000_0000_FFFF_FFFF)
 }
 
+/// Compute a deterministic, collision-resistant texture ID for `(text, style)`.
+pub fn content_hash(text: &str, style: &TextStyle) -> u64 {
+    content_hash_with_pref(text, style, FontPreference::Geist)
+}
+
 struct CacheEntry {
     bitmap: Arc<TextBitmap>,
     last_used: u64,
@@ -304,29 +363,49 @@ struct CacheEntry {
 /// Steady-state frames hit the in-memory LRU cache with zero DirectWrite/WIC/D2D allocations.
 pub struct TextRasterizer {
     backend: platform::TextBackend,
+    preference: FontPreference,
     cache: HashMap<u64, CacheEntry>,
     max_entries: usize,
     tick: u64,
 }
 
 impl TextRasterizer {
-    /// Create a new `TextRasterizer` with the default 256-entry LRU cache.
+    /// Create a new `TextRasterizer` with the default 256-entry LRU cache and `FontPreference::Geist`.
     pub fn new() -> Result<Self, String> {
         Self::with_capacity(DEFAULT_TEXT_CACHE_CAPACITY)
     }
 
     /// Create a new `TextRasterizer` with a custom LRU cache capacity.
     pub fn with_capacity(max_entries: usize) -> Result<Self, String> {
-        let backend = platform::TextBackend::new()?;
+        let preference = FontPreference::default();
+        let backend = platform::TextBackend::new(preference)?;
         Ok(Self {
             backend,
+            preference,
             cache: HashMap::new(),
             max_entries: max_entries.max(16),
             tick: 0,
         })
     }
 
-    /// Which font tier (`SfPro`, `BundledInter`, or `SystemFallback`) is active.
+    /// Active font preference.
+    pub fn font_preference(&self) -> FontPreference {
+        self.preference
+    }
+
+    /// Switch font preference live. Clears the LRU text bitmap cache and returns `true`
+    /// if the preference changed.
+    pub fn set_font_preference(&mut self, pref: FontPreference) -> bool {
+        if self.preference == pref {
+            return false;
+        }
+        self.preference = pref;
+        self.backend.set_preference(pref);
+        self.cache.clear();
+        true
+    }
+
+    /// Which font tier (`BundledGeist`, `SfPro`, or `SystemFallback`) is active.
     pub fn font_source(&self) -> FontSource {
         self.backend.font_source()
     }
@@ -346,7 +425,7 @@ impl TextRasterizer {
         if text.is_empty() {
             return (0.0, 0.0);
         }
-        let tex_id = content_hash(text, style);
+        let tex_id = content_hash_with_pref(text, style, self.preference);
         if let Some(entry) = self.cache.get_mut(&tex_id) {
             self.tick = self.tick.wrapping_add(1);
             entry.last_used = self.tick;
@@ -362,7 +441,7 @@ impl TextRasterizer {
         if text.is_empty() {
             return None;
         }
-        let tex_id = content_hash(text, style);
+        let tex_id = content_hash_with_pref(text, style, self.preference);
         self.tick = self.tick.wrapping_add(1);
         let now = self.tick;
 
@@ -437,12 +516,14 @@ mod platform {
         d2d_factory: ID2D1Factory,
         dwrite_factory: IDWriteFactory,
         plan: FontPlan,
-        collection: Option<IDWriteFontCollection>,
+        use_bundled_collection: bool,
+        bundled_collection: Option<IDWriteFontCollection>,
+        bundled_family: Option<String>,
         _loader: Option<IDWriteInMemoryFontFileLoader>,
     }
 
     impl TextBackend {
-        pub fn new() -> Result<Self, String> {
+        pub fn new(pref: FontPreference) -> Result<Self, String> {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 let wic_factory: IWICImagingFactory =
@@ -455,16 +536,42 @@ mod platform {
                     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                         .map_err(|e| format!("DirectWrite factory creation failed: {e}"))?;
 
-                let (plan, collection, loader) = resolve_fonts(&dwrite_factory);
+                let (bundled_collection, loader, bundled_family) =
+                    match load_bundled_geist(&dwrite_factory) {
+                        Ok((coll1, loader, fam)) => match coll1.cast::<IDWriteFontCollection>() {
+                            Ok(coll) => (Some(coll), Some(loader), Some(fam)),
+                            Err(_) => (None, None, None),
+                        },
+                        Err(_) => (None, None, None),
+                    };
+
+                let plan = resolve_fonts(
+                    &dwrite_factory,
+                    pref,
+                    bundled_family.as_deref(),
+                );
+                let use_bundled_collection = plan.source == FontSource::BundledGeist;
+
                 Ok(Self {
                     wic_factory,
                     d2d_factory,
                     dwrite_factory,
                     plan,
-                    collection,
+                    use_bundled_collection,
+                    bundled_collection,
+                    bundled_family,
                     _loader: loader,
                 })
             }
+        }
+
+        pub fn set_preference(&mut self, pref: FontPreference) {
+            self.plan = resolve_fonts(
+                &self.dwrite_factory,
+                pref,
+                self.bundled_family.as_deref(),
+            );
+            self.use_bundled_collection = self.plan.source == FontSource::BundledGeist;
         }
 
         pub fn font_source(&self) -> FontSource {
@@ -487,11 +594,16 @@ mod platform {
             };
 
             unsafe {
+                let active_collection = if self.use_bundled_collection {
+                    self.bundled_collection.as_ref()
+                } else {
+                    None
+                };
                 let format: IDWriteTextFormat = self
                     .dwrite_factory
                     .CreateTextFormat(
                         PCWSTR(family_w.as_ptr()),
-                        self.collection.as_ref(),
+                        active_collection,
                         DWRITE_FONT_WEIGHT(style.weight.dwrite_weight()),
                         DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
@@ -683,7 +795,7 @@ mod platform {
         }
     }
 
-    fn load_bundled_inter(
+    fn load_bundled_geist(
         factory: &IDWriteFactory,
     ) -> Result<(IDWriteFontCollection1, IDWriteInMemoryFontFileLoader, String), String> {
         unsafe {
@@ -701,7 +813,7 @@ mod platform {
                 .CreateFontSetBuilder()
                 .map_err(|e| format!("CreateFontSetBuilder failed: {e}"))?;
 
-            for bytes in BUNDLED_INTER_WEIGHTS {
+            for bytes in BUNDLED_GEIST_WEIGHTS {
                 let font_file = loader
                     .CreateInMemoryFontFileReference(
                         factory,
@@ -722,7 +834,7 @@ mod platform {
                 .CreateFontCollectionFromFontSet(&font_set)
                 .map_err(|e| format!("CreateFontCollectionFromFontSet failed: {e}"))?;
 
-            let family_name = first_family_name(&collection1).unwrap_or_else(|| INTER_FAMILY.to_string());
+            let family_name = first_family_name(&collection1).unwrap_or_else(|| GEIST_FAMILY.to_string());
             Ok((collection1, loader, family_name))
         }
     }
@@ -749,38 +861,29 @@ mod platform {
 
     fn resolve_fonts(
         factory: &IDWriteFactory,
-    ) -> (
-        FontPlan,
-        Option<IDWriteFontCollection>,
-        Option<IDWriteInMemoryFontFileLoader>,
-    ) {
-        let has_sf_text = system_family_exists(factory, SF_PRO_TEXT);
-        let has_sf_display = system_family_exists(factory, SF_PRO_DISPLAY);
-        let has_sf_rounded = system_family_exists(factory, SF_PRO_ROUNDED);
-
-        if has_sf_text || has_sf_display || has_sf_rounded {
-            let plan = select_font_plan(has_sf_text, has_sf_display, has_sf_rounded, None, false, false);
-            return (plan, None, None);
-        }
-
-        if let Ok((coll1, loader, inter_fam)) = load_bundled_inter(factory) {
-            if let Ok(coll) = coll1.cast::<IDWriteFontCollection>() {
-                let plan = select_font_plan(false, false, false, Some(&inter_fam), false, false);
-                return (plan, Some(coll), Some(loader));
-            }
-        }
-
+        pref: FontPreference,
+        bundled_geist_family: Option<&str>,
+    ) -> FontPlan {
+        let (has_sf_text, has_sf_display, has_sf_rounded) = if pref == FontPreference::SfProAuto {
+            (
+                system_family_exists(factory, SF_PRO_TEXT),
+                system_family_exists(factory, SF_PRO_DISPLAY),
+                system_family_exists(factory, SF_PRO_ROUNDED),
+            )
+        } else {
+            (false, false, false)
+        };
         let has_segoe_var_text = system_family_exists(factory, SEGOE_VAR_TEXT);
         let has_segoe_var_display = system_family_exists(factory, SEGOE_VAR_DISPLAY);
-        let plan = select_font_plan(
-            false,
-            false,
-            false,
-            None,
+        select_font_plan_with_pref(
+            pref,
+            has_sf_text,
+            has_sf_display,
+            has_sf_rounded,
+            bundled_geist_family,
             has_segoe_var_text,
             has_segoe_var_display,
-        );
-        (plan, None, None)
+        )
     }
 }
 
@@ -791,9 +894,11 @@ mod platform {
     pub struct TextBackend;
 
     impl TextBackend {
-        pub fn new() -> Result<Self, String> {
+        pub fn new(_pref: FontPreference) -> Result<Self, String> {
             Ok(Self)
         }
+
+        pub fn set_preference(&mut self, _pref: FontPreference) {}
 
         pub fn font_source(&self) -> FontSource {
             FontSource::SystemFallback
@@ -837,21 +942,85 @@ mod tests {
     use super::*;
 
     #[test]
-    fn font_plan_prioritizes_sf_pro_then_inter_then_segoe() {
-        let sf = select_font_plan(true, true, true, Some("Inter"), true, true);
+    fn font_plan_respects_geist_default_sf_pro_auto_and_segoe_preferences() {
+        // Default Geist preference always picks bundled Geist even if SF Pro is installed.
+        let geist_default = select_font_plan_with_pref(
+            FontPreference::Geist,
+            true,
+            true,
+            true,
+            Some(GEIST_FAMILY),
+            true,
+            true,
+        );
+        assert_eq!(geist_default.source, FontSource::BundledGeist);
+        assert_eq!(geist_default.family_for_size(14.0, false), GEIST_FAMILY);
+
+        // SfProAuto prefers SF Pro when installed, else falls back to bundled Geist.
+        let sf = select_font_plan_with_pref(
+            FontPreference::SfProAuto,
+            true,
+            true,
+            true,
+            Some(GEIST_FAMILY),
+            true,
+            true,
+        );
         assert_eq!(sf.source, FontSource::SfPro);
         assert_eq!(sf.family_for_size(14.0, false), SF_PRO_TEXT);
         assert_eq!(sf.family_for_size(24.0, false), SF_PRO_DISPLAY);
         assert_eq!(sf.family_for_size(16.0, true), SF_PRO_ROUNDED);
 
-        let inter = select_font_plan(false, false, false, Some("Inter"), true, true);
-        assert_eq!(inter.source, FontSource::BundledInter);
-        assert_eq!(inter.family_for_size(14.0, false), "Inter");
+        let sf_fallback = select_font_plan_with_pref(
+            FontPreference::SfProAuto,
+            false,
+            false,
+            false,
+            Some(GEIST_FAMILY),
+            true,
+            true,
+        );
+        assert_eq!(sf_fallback.source, FontSource::BundledGeist);
+        assert_eq!(sf_fallback.family_for_size(14.0, false), GEIST_FAMILY);
 
-        let segoe = select_font_plan(false, false, false, None, true, true);
+        // SegoeUi forces Windows system Segoe UI Variable / Segoe UI.
+        let segoe = select_font_plan_with_pref(
+            FontPreference::SegoeUi,
+            true,
+            true,
+            true,
+            Some(GEIST_FAMILY),
+            true,
+            true,
+        );
         assert_eq!(segoe.source, FontSource::SystemFallback);
         assert_eq!(segoe.family_for_size(14.0, false), SEGOE_VAR_TEXT);
         assert_eq!(segoe.family_for_size(24.0, false), SEGOE_VAR_DISPLAY);
+
+        assert_eq!(FontPreference::from_setting("geist"), FontPreference::Geist);
+        assert_eq!(FontPreference::from_setting("sf_pro"), FontPreference::SfProAuto);
+        assert_eq!(FontPreference::from_setting("segoe"), FontPreference::SegoeUi);
+        assert_eq!(FontPreference::from_setting("unknown"), FontPreference::Geist);
+    }
+
+    #[test]
+    fn set_font_preference_switches_source_and_clears_cache() {
+        let mut r = TextRasterizer::new().expect("TextRasterizer init");
+        #[cfg(windows)]
+        assert_eq!(r.font_source(), FontSource::BundledGeist);
+        assert_eq!(r.font_preference(), FontPreference::Geist);
+
+        let _ = r.rasterize("Neux", &TextStyle::new(14.0));
+        assert!(r.cache_len() >= 1);
+
+        assert!(!r.set_font_preference(FontPreference::Geist));
+        assert!(r.set_font_preference(FontPreference::SegoeUi));
+        assert_eq!(r.cache_len(), 0);
+        assert_eq!(r.font_source(), FontSource::SystemFallback);
+
+        assert!(r.set_font_preference(FontPreference::Geist));
+        #[cfg(windows)]
+        assert_eq!(r.font_source(), FontSource::BundledGeist);
     }
 
     #[test]

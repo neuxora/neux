@@ -48,7 +48,7 @@ use crate::preview::{
 use crate::sf_icons::{SfIconKind, SfIconRasterizer};
 use crate::shell::{self, MonitorDescriptor, TaskbarShellGuard};
 use crate::switcher::{SwitcherAction, SwitcherHit, WindowSwitcher};
-use crate::text::{FontWeight, TextAlign, TextRasterizer, TextStyle};
+use crate::text::{FontPreference, FontWeight, TextAlign, TextRasterizer, TextStyle};
 use crate::themes;
 use crate::widgets::{
     extract_ambient_palette, AmbientPalette, WeatherCondition, WidgetAction, WidgetCommand,
@@ -542,7 +542,11 @@ impl DockApp {
         let _ = app_tracker.install_win_event_hooks();
         let _ = app_tracker.refresh();
 
-        let text_rasterizer = TextRasterizer::new().ok();
+        let mut text_rasterizer = TextRasterizer::new().ok();
+        if let Some(tr) = text_rasterizer.as_mut() {
+            let pref = FontPreference::from_setting(&initial_cfg.font_family);
+            tr.set_font_preference(pref);
+        }
         let icon_rasterizer = SfIconRasterizer::new().ok();
 
         let genie_enabled = initial_cfg.genie_minimize;
@@ -1233,6 +1237,23 @@ impl DockApp {
         if !next.alt_tab_switcher && self.switcher.is_visible() {
             self.switcher.cancel();
             self.switcher_window = None;
+        }
+        let font_pref = FontPreference::from_setting(&next.font_family);
+        if let Some(tr) = self.text_rasterizer.as_mut() {
+            if tr.set_font_preference(font_pref) {
+                for ms in self.surfaces.values_mut() {
+                    ms.ui.clear_textures();
+                }
+                if let Some(pw) = self.popup_window.as_mut() {
+                    pw.ui.clear_textures();
+                }
+                if let Some(dm) = self.detached_media.as_mut() {
+                    dm.ui.clear_textures();
+                }
+                if let Some(sw) = self.switcher_window.as_mut() {
+                    sw.ui.clear_textures();
+                }
+            }
         }
         self.config = next;
         self.popup_dirty = true;

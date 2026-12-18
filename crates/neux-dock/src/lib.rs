@@ -167,6 +167,10 @@ impl Default for DockWidgetsConfig {
     }
 }
 
+fn default_font_family() -> String {
+    "geist".to_string()
+}
+
 /// Complete Neux Dock configuration covering the Dock, Dock Glass, and Dock Widgets tabs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -192,6 +196,8 @@ pub struct DockConfig {
     pub launchpad_folders: Vec<crate::popups::launchpad::LaunchpadFolder>,
     pub widget_order: Vec<String>,
     pub item_order: Vec<String>,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
     pub glass: DockGlassConfig,
     pub widgets: DockWidgetsConfig,
 }
@@ -219,6 +225,7 @@ impl Default for DockConfig {
             launchpad_folders: Vec::new(),
             widget_order: Vec::new(),
             item_order: Vec::new(),
+            font_family: default_font_family(),
             glass: DockGlassConfig::default(),
             widgets: DockWidgetsConfig::default(),
         }
@@ -380,6 +387,7 @@ mod tests {
         assert!(!cfg.widgets.ask_neux);
         assert!(!cfg.widgets.workspaces);
         assert!(cfg.launchpad_folders.is_empty());
+        assert_eq!(cfg.font_family, "geist");
 
         let serialized = serde_json::to_string(&cfg).expect("serializes");
         let parsed: DockConfig = serde_json::from_str(&serialized).expect("roundtrips");

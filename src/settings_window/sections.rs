@@ -403,6 +403,11 @@ const SPOTLIGHT_HOTKEY_OPTS: Opts = &[
     ("Alt + Space", "alt_space"),
     ("Ctrl + Alt + L", "ctrl_alt_l"),
 ];
+const FONT_OPTS: Opts = &[
+    ("Geist", "geist"),
+    ("SF Pro (Auto)", "sf_pro"),
+    ("Segoe UI", "segoe"),
+];
 const SHORTCUT_OPTS: Opts = &[
     ("Ask Neux", "ask"),
     ("Smart OCR", "ocr"),
@@ -441,6 +446,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             toggle("Hide in full screen", "/general/hideFullscreen"),
             toggle("Hide from screenshots", "/general/hideFromCapture"),
             badged_toggle(Some("THEME & PROFILES"), "Follow Windows theme", "/general/followWindowsTheme", Icon::Sun, Rgba::hex(0xFFD60A, 1.0)),
+            badged_row(None, "App font", Ctl::Seg("/appearance/fontFamily", FONT_OPTS), Icon::Document, Rgba::hex(0x0A84FF, 1.0)),
             badged_row(None, "Scenario profile", Ctl::Seg("/general/scenarioProfile", SCENARIO_OPTS), Icon::Grid, Rgba::hex(0x30D158, 1.0)),
             toggle("Auto Gaming Mode in fullscreen", "/general/autoGamingMode"),
             badged_row(Some("BACKUP & RESTORE"), "Export settings (.json)", Ctl::Button("Export", Action::ExportSettings), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
@@ -1502,5 +1508,26 @@ mod tests {
             hit_test(&rs, &lay, &n, None, grid.x + 12.0, grid.y + 12.0, 2000.0),
             Some(Hit::ThemeSwatch(grid_idx, 0))
         );
+    }
+
+    #[test]
+    fn general_section_exposes_app_font_selector() {
+        let rs = rows(Section::General);
+        let font_row = rs
+            .iter()
+            .find(|r| matches!(r.ctl, Ctl::Seg("/appearance/fontFamily", _)))
+            .expect("missing App font selector in General");
+        assert_eq!(font_row.label, "App font");
+        assert!(font_row.badge.is_some());
+        if let Ctl::Seg(_, opts) = font_row.ctl {
+            assert_eq!(
+                opts,
+                &[
+                    ("Geist", "geist"),
+                    ("SF Pro (Auto)", "sf_pro"),
+                    ("Segoe UI", "segoe"),
+                ]
+            );
+        }
     }
 }

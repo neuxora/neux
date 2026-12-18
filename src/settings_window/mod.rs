@@ -192,7 +192,7 @@ struct Gfx {
     factory: ID2D1Factory1,
     dw: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
-    _fonts: ResolvedFonts,
+    fonts: ResolvedFonts,
     fmts: Fmts,
     logo: Option<ID2D1Bitmap>,
     w_px: u32,
@@ -221,8 +221,28 @@ unsafe fn create_target_bitmap(
         .map_err(|e| format!("CreateBitmapFromDxgiSurface failed: {e}"))
 }
 
+fn build_fmts(fonts: &ResolvedFonts, dw: &IDWriteFactory) -> Result<Fmts, String> {
+    Ok(Fmts {
+        label: fonts.create_text_format(dw, L::FONT_BODY, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+        label_bold: fonts.create_text_format(dw, L::FONT_BODY, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+        label_right: fonts.create_text_format(dw, L::FONT_BODY, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+        label_center: fonts.create_text_format(dw, L::FONT_BODY, 500, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+        small: fonts.create_text_format(dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+        small_right: fonts.create_text_format(dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+        small_center: fonts.create_text_format(dw, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+        group_header: fonts.create_text_format(dw, 11.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+        title: fonts.create_text_format(dw, L::FONT_TITLE, 700, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+    })
+}
+
 impl Gfx {
-    fn new(hwnd: HWND, w_px: u32, h_px: u32, scale: f32) -> Result<Self, String> {
+    fn new(
+        hwnd: HWND,
+        w_px: u32,
+        h_px: u32,
+        scale: f32,
+        font_pref: fonts::FontPreference,
+    ) -> Result<Self, String> {
         unsafe {
             let (w, h) = (w_px.max(1), h_px.max(1));
             let mut dev: Option<ID3D11Device> = None;
@@ -292,18 +312,8 @@ impl Gfx {
 
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
-            let fonts = fonts::load_app_fonts(&dw);
-            let fmts = Fmts {
-                label: fonts.create_text_format(&dw, L::FONT_BODY, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                label_bold: fonts.create_text_format(&dw, L::FONT_BODY, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                label_right: fonts.create_text_format(&dw, L::FONT_BODY, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-                label_center: fonts.create_text_format(&dw, L::FONT_BODY, 500, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                small: fonts.create_text_format(&dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                small_right: fonts.create_text_format(&dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-                small_center: fonts.create_text_format(&dw, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                group_header: fonts.create_text_format(&dw, 11.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                title: fonts.create_text_format(&dw, L::FONT_TITLE, 700, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-            };
+            let fonts = fonts::load_app_fonts_with_pref(&dw, font_pref);
+            let fmts = build_fmts(&fonts, &dw)?;
 
             let dcomp: IDCompositionDevice =
                 DCompositionCreateDevice(&dxgi).map_err(|e| format!("DCompositionCreateDevice: {e}"))?;
@@ -328,13 +338,23 @@ impl Gfx {
                 factory: d2d_factory,
                 dw,
                 brush,
-                _fonts: fonts,
+                fonts,
                 fmts,
                 logo,
                 w_px: w,
                 h_px: h,
             })
         }
+    }
+
+    fn set_font_preference(&mut self, pref: fonts::FontPreference) -> bool {
+        if self.fonts.set_preference(&self.dw, pref) {
+            if let Ok(fmts) = build_fmts(&self.fonts, &self.dw) {
+                self.fmts = fmts;
+                return true;
+            }
+        }
+        false
     }
 
     fn measure_text(&self, s: &str, fmt: &IDWriteTextFormat) -> f32 {
@@ -885,6 +905,13 @@ impl Win {
     fn reload_json(&mut self) {
         self.json = serde_json::to_value(self.store.get()).unwrap_or(Value::Null);
         self.sync_window_theme();
+        let font_id = self
+            .cur("/appearance/fontFamily")
+            .and_then(|v| v.as_str())
+            .unwrap_or("geist");
+        let _ = self
+            .gfx
+            .set_font_preference(fonts::FontPreference::from_setting(font_id));
     }
 
     fn sync_window_theme(&mut self) {
@@ -2742,7 +2769,9 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
         let x = work.left + ((work.right - work.left) - w_px).max(0) / 2;
         let y = work.top + ((work.bottom - work.top) - h_px).max(0) / 2;
         let _ = SetWindowPos(hwnd, None, x, y, w_px, h_px, SWP_NOZORDER | SWP_NOACTIVATE);
-        let gfx = match Gfx::new(hwnd, w_px as u32, h_px as u32, scale) {
+        let initial_font_pref =
+            fonts::FontPreference::from_setting(&store.get().appearance.font_family);
+        let gfx = match Gfx::new(hwnd, w_px as u32, h_px as u32, scale, initial_font_pref) {
             Ok(g) => g,
             Err(e) => {
                 let _ = DestroyWindow(hwnd);

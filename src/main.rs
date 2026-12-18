@@ -2815,6 +2815,11 @@ mod win_app {
                             self.hwnd.0 as isize,
                             self.settings.general.hide_from_capture,
                         );
+                        self.compositor.set_font_preference(
+                            crate::render::fonts::FontPreference::from_setting(
+                                &self.settings.appearance.font_family,
+                            ),
+                        );
                         self.sync_dock_runtime();
                         self.push_dock_prayer();
                         self.sync_island_visibility();
@@ -3373,6 +3378,7 @@ mod win_app {
                 let mut cfg = self.settings.dock.clone();
                 cfg.hide_from_capture = self.settings.general.hide_from_capture;
                 cfg.widgets.photo_gif = self.settings.general.photo_gif_enabled;
+                cfg.font_family = self.settings.appearance.font_family.clone();
                 if let Some(dock) = &self.dock {
                     dock.update_config(cfg);
                     dock.update_live_data(neux_dock::DockLiveData {
@@ -4168,12 +4174,17 @@ mod win_app {
             overlay_state.set_hwnd(hwnd.0 as isize);
             bus.attach_hwnd(hwnd.0 as isize);
 
-            let compositor = NativeCompositor::new(
+            let mut compositor = NativeCompositor::new(
                 hwnd,
                 geom.width.max(1) as u32,
                 geom.height.max(1) as u32,
                 geom.effective_scale as f32,
             )?;
+            compositor.set_font_preference(
+                crate::render::fonts::FontPreference::from_setting(
+                    &settings.appearance.font_family,
+                ),
+            );
             let _ = neux_dock::set_window_exclude_from_capture(
                 hwnd.0 as isize,
                 settings.general.hide_from_capture,
