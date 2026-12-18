@@ -12,6 +12,7 @@ pub const SF_PRO_TEXT: &str = "SF Pro Text";
 pub const SF_PRO_DISPLAY: &str = "SF Pro Display";
 pub const SF_PRO_ROUNDED: &str = "SF Pro Rounded";
 pub const GEIST_FAMILY: &str = "Geist";
+pub const JAKARTA_FAMILY: &str = "Plus Jakarta Sans";
 pub const SEGOE_VAR_TEXT: &str = "Segoe UI Variable Text";
 pub const SEGOE_VAR_DISPLAY: &str = "Segoe UI Variable Display";
 pub const SEGOE_UI: &str = "Segoe UI";
@@ -33,12 +34,26 @@ const GEIST_SEMIBOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Geist-Se
 #[cfg(windows)]
 const GEIST_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/Geist-Bold.ttf");
 
+/// Bundled static Plus Jakarta Sans weights (SIL OFL 1.1): Regular 400, Medium 500, SemiBold 600, Bold 700.
 #[cfg(windows)]
-const BUNDLED_GEIST_WEIGHTS: [&[u8]; 4] = [
+const JAKARTA_REGULAR_TTF: &[u8] = include_bytes!("../../../assets/fonts/PlusJakartaSans-Regular.ttf");
+#[cfg(windows)]
+const JAKARTA_MEDIUM_TTF: &[u8] = include_bytes!("../../../assets/fonts/PlusJakartaSans-Medium.ttf");
+#[cfg(windows)]
+const JAKARTA_SEMIBOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+#[cfg(windows)]
+const JAKARTA_BOLD_TTF: &[u8] = include_bytes!("../../../assets/fonts/PlusJakartaSans-Bold.ttf");
+
+#[cfg(windows)]
+const BUNDLED_FONT_WEIGHTS: [&[u8]; 8] = [
     GEIST_REGULAR_TTF,
     GEIST_MEDIUM_TTF,
     GEIST_SEMIBOLD_TTF,
     GEIST_BOLD_TTF,
+    JAKARTA_REGULAR_TTF,
+    JAKARTA_MEDIUM_TTF,
+    JAKARTA_SEMIBOLD_TTF,
+    JAKARTA_BOLD_TTF,
 ];
 
 /// User-selectable font preference matching `appearance.fontFamily`.
@@ -47,6 +62,8 @@ pub enum FontPreference {
     /// Default: bundled Geist static TTFs so every Windows machine renders identically.
     #[default]
     Geist,
+    /// Bundled Plus Jakarta Sans static TTFs.
+    PlusJakartaSans,
     /// Use locally installed Apple SF Pro if available, otherwise bundled Geist.
     SfProAuto,
     /// Windows system Segoe UI Variable / Segoe UI.
@@ -56,6 +73,7 @@ pub enum FontPreference {
 impl FontPreference {
     pub fn from_setting(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
+            "jakarta" | "plus_jakarta_sans" => Self::PlusJakartaSans,
             "sf_pro" => Self::SfProAuto,
             "segoe" => Self::SegoeUi,
             _ => Self::Geist,
@@ -65,8 +83,9 @@ impl FontPreference {
     const fn hash_tag(self) -> u8 {
         match self {
             Self::Geist => 0,
-            Self::SfProAuto => 1,
-            Self::SegoeUi => 2,
+            Self::PlusJakartaSans => 1,
+            Self::SfProAuto => 2,
+            Self::SegoeUi => 3,
         }
     }
 }
@@ -75,6 +94,7 @@ impl FontPreference {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontSource {
     BundledGeist,
+    BundledJakarta,
     SfPro,
     SystemFallback,
 }
@@ -229,9 +249,22 @@ pub fn select_font_plan_with_pref(
     has_sf_display: bool,
     has_sf_rounded: bool,
     bundled_geist_family: Option<&str>,
+    bundled_jakarta_family: Option<&str>,
     has_segoe_var_text: bool,
     has_segoe_var_display: bool,
 ) -> FontPlan {
+    if pref == FontPreference::PlusJakartaSans {
+        if let Some(jakarta_family) = bundled_jakarta_family.filter(|s| !s.trim().is_empty()) {
+            let fam = jakarta_family.to_string();
+            return FontPlan {
+                source: FontSource::BundledJakarta,
+                family_text: fam.clone(),
+                family_display: fam.clone(),
+                family_rounded: fam,
+            };
+        }
+    }
+
     if pref == FontPreference::SfProAuto && (has_sf_text || has_sf_display || has_sf_rounded) {
         let family_text = if has_sf_text {
             SF_PRO_TEXT
@@ -260,7 +293,10 @@ pub fn select_font_plan_with_pref(
         };
     }
 
-    if matches!(pref, FontPreference::Geist | FontPreference::SfProAuto) {
+    if matches!(
+        pref,
+        FontPreference::Geist | FontPreference::PlusJakartaSans | FontPreference::SfProAuto
+    ) {
         if let Some(geist_family) = bundled_geist_family.filter(|s| !s.trim().is_empty()) {
             let fam = geist_family.to_string();
             return FontPlan {
@@ -305,6 +341,7 @@ pub fn select_font_plan(
         has_sf_display,
         has_sf_rounded,
         bundled_geist_family,
+        None,
         has_segoe_var_text,
         has_segoe_var_display,
     )
@@ -518,7 +555,8 @@ mod platform {
         plan: FontPlan,
         use_bundled_collection: bool,
         bundled_collection: Option<IDWriteFontCollection>,
-        bundled_family: Option<String>,
+        bundled_geist_family: Option<String>,
+        bundled_jakarta_family: Option<String>,
         _loader: Option<IDWriteInMemoryFontFileLoader>,
     }
 
@@ -536,21 +574,27 @@ mod platform {
                     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                         .map_err(|e| format!("DirectWrite factory creation failed: {e}"))?;
 
-                let (bundled_collection, loader, bundled_family) =
-                    match load_bundled_geist(&dwrite_factory) {
-                        Ok((coll1, loader, fam)) => match coll1.cast::<IDWriteFontCollection>() {
-                            Ok(coll) => (Some(coll), Some(loader), Some(fam)),
-                            Err(_) => (None, None, None),
-                        },
-                        Err(_) => (None, None, None),
+                let (bundled_collection, loader, bundled_geist_family, bundled_jakarta_family) =
+                    match load_bundled_fonts(&dwrite_factory) {
+                        Ok((coll1, loader, geist_fam, jakarta_fam)) => {
+                            match coll1.cast::<IDWriteFontCollection>() {
+                                Ok(coll) => (Some(coll), Some(loader), geist_fam, jakarta_fam),
+                                Err(_) => (None, None, None, None),
+                            }
+                        }
+                        Err(_) => (None, None, None, None),
                     };
 
                 let plan = resolve_fonts(
                     &dwrite_factory,
                     pref,
-                    bundled_family.as_deref(),
+                    bundled_geist_family.as_deref(),
+                    bundled_jakarta_family.as_deref(),
                 );
-                let use_bundled_collection = plan.source == FontSource::BundledGeist;
+                let use_bundled_collection = matches!(
+                    plan.source,
+                    FontSource::BundledGeist | FontSource::BundledJakarta
+                );
 
                 Ok(Self {
                     wic_factory,
@@ -559,7 +603,8 @@ mod platform {
                     plan,
                     use_bundled_collection,
                     bundled_collection,
-                    bundled_family,
+                    bundled_geist_family,
+                    bundled_jakarta_family,
                     _loader: loader,
                 })
             }
@@ -569,9 +614,13 @@ mod platform {
             self.plan = resolve_fonts(
                 &self.dwrite_factory,
                 pref,
-                self.bundled_family.as_deref(),
+                self.bundled_geist_family.as_deref(),
+                self.bundled_jakarta_family.as_deref(),
             );
-            self.use_bundled_collection = self.plan.source == FontSource::BundledGeist;
+            self.use_bundled_collection = matches!(
+                self.plan.source,
+                FontSource::BundledGeist | FontSource::BundledJakarta
+            );
         }
 
         pub fn font_source(&self) -> FontSource {
@@ -795,9 +844,17 @@ mod platform {
         }
     }
 
-    fn load_bundled_geist(
+    fn load_bundled_fonts(
         factory: &IDWriteFactory,
-    ) -> Result<(IDWriteFontCollection1, IDWriteInMemoryFontFileLoader, String), String> {
+    ) -> Result<
+        (
+            IDWriteFontCollection1,
+            IDWriteInMemoryFontFileLoader,
+            Option<String>,
+            Option<String>,
+        ),
+        String,
+    > {
         unsafe {
             let factory5: IDWriteFactory5 = factory
                 .cast()
@@ -813,7 +870,7 @@ mod platform {
                 .CreateFontSetBuilder()
                 .map_err(|e| format!("CreateFontSetBuilder failed: {e}"))?;
 
-            for bytes in BUNDLED_GEIST_WEIGHTS {
+            for bytes in BUNDLED_FONT_WEIGHTS {
                 let font_file = loader
                     .CreateInMemoryFontFileReference(
                         factory,
@@ -834,35 +891,53 @@ mod platform {
                 .CreateFontCollectionFromFontSet(&font_set)
                 .map_err(|e| format!("CreateFontCollectionFromFontSet failed: {e}"))?;
 
-            let family_name = first_family_name(&collection1).unwrap_or_else(|| GEIST_FAMILY.to_string());
-            Ok((collection1, loader, family_name))
+            let names = all_family_names(&collection1);
+            let geist_family = names
+                .iter()
+                .find(|n| n.to_ascii_lowercase().contains("geist"))
+                .cloned()
+                .or_else(|| Some(GEIST_FAMILY.to_string()));
+            let jakarta_family = names
+                .iter()
+                .find(|n| n.to_ascii_lowercase().contains("jakarta"))
+                .cloned()
+                .or_else(|| Some(JAKARTA_FAMILY.to_string()));
+            Ok((collection1, loader, geist_family, jakarta_family))
         }
     }
 
-    fn first_family_name(collection: &IDWriteFontCollection1) -> Option<String> {
+    fn all_family_names(collection: &IDWriteFontCollection1) -> Vec<String> {
+        let mut out = Vec::new();
         unsafe {
-            if collection.GetFontFamilyCount() == 0 {
-                return None;
-            }
-            let family = collection.GetFontFamily(0).ok()?;
-            let names = family.GetFamilyNames().ok()?;
-            let len = names.GetStringLength(0).ok()? as usize;
-            let mut buf = vec![0u16; len + 1];
-            names.GetString(0, &mut buf).ok()?;
-            let trimmed = buf.split(|&c| c == 0).next().unwrap_or(&[]);
-            let s = String::from_utf16_lossy(trimmed);
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
+            let count = collection.GetFontFamilyCount();
+            for i in 0..count {
+                let Ok(family) = collection.GetFontFamily(i) else {
+                    continue;
+                };
+                let Ok(names) = family.GetFamilyNames() else {
+                    continue;
+                };
+                let Ok(len) = names.GetStringLength(0) else {
+                    continue;
+                };
+                let mut buf = vec![0u16; len as usize + 1];
+                if names.GetString(0, &mut buf).is_ok() {
+                    let trimmed = buf.split(|&c| c == 0).next().unwrap_or(&[]);
+                    let s = String::from_utf16_lossy(trimmed);
+                    if !s.is_empty() {
+                        out.push(s);
+                    }
+                }
             }
         }
+        out
     }
 
     fn resolve_fonts(
         factory: &IDWriteFactory,
         pref: FontPreference,
         bundled_geist_family: Option<&str>,
+        bundled_jakarta_family: Option<&str>,
     ) -> FontPlan {
         let (has_sf_text, has_sf_display, has_sf_rounded) = if pref == FontPreference::SfProAuto {
             (
@@ -881,6 +956,7 @@ mod platform {
             has_sf_display,
             has_sf_rounded,
             bundled_geist_family,
+            bundled_jakarta_family,
             has_segoe_var_text,
             has_segoe_var_display,
         )
@@ -942,7 +1018,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn font_plan_respects_geist_default_sf_pro_auto_and_segoe_preferences() {
+    fn font_plan_respects_geist_default_jakarta_sf_pro_auto_and_segoe_preferences() {
         // Default Geist preference always picks bundled Geist even if SF Pro is installed.
         let geist_default = select_font_plan_with_pref(
             FontPreference::Geist,
@@ -950,11 +1026,26 @@ mod tests {
             true,
             true,
             Some(GEIST_FAMILY),
+            Some(JAKARTA_FAMILY),
             true,
             true,
         );
         assert_eq!(geist_default.source, FontSource::BundledGeist);
         assert_eq!(geist_default.family_for_size(14.0, false), GEIST_FAMILY);
+
+        // PlusJakartaSans picks bundled Plus Jakarta Sans.
+        let jakarta = select_font_plan_with_pref(
+            FontPreference::PlusJakartaSans,
+            true,
+            true,
+            true,
+            Some(GEIST_FAMILY),
+            Some(JAKARTA_FAMILY),
+            true,
+            true,
+        );
+        assert_eq!(jakarta.source, FontSource::BundledJakarta);
+        assert_eq!(jakarta.family_for_size(14.0, false), JAKARTA_FAMILY);
 
         // SfProAuto prefers SF Pro when installed, else falls back to bundled Geist.
         let sf = select_font_plan_with_pref(
@@ -963,6 +1054,7 @@ mod tests {
             true,
             true,
             Some(GEIST_FAMILY),
+            Some(JAKARTA_FAMILY),
             true,
             true,
         );
@@ -977,6 +1069,7 @@ mod tests {
             false,
             false,
             Some(GEIST_FAMILY),
+            Some(JAKARTA_FAMILY),
             true,
             true,
         );
@@ -990,6 +1083,7 @@ mod tests {
             true,
             true,
             Some(GEIST_FAMILY),
+            Some(JAKARTA_FAMILY),
             true,
             true,
         );
@@ -998,6 +1092,14 @@ mod tests {
         assert_eq!(segoe.family_for_size(24.0, false), SEGOE_VAR_DISPLAY);
 
         assert_eq!(FontPreference::from_setting("geist"), FontPreference::Geist);
+        assert_eq!(
+            FontPreference::from_setting("jakarta"),
+            FontPreference::PlusJakartaSans
+        );
+        assert_eq!(
+            FontPreference::from_setting("plus_jakarta_sans"),
+            FontPreference::PlusJakartaSans
+        );
         assert_eq!(FontPreference::from_setting("sf_pro"), FontPreference::SfProAuto);
         assert_eq!(FontPreference::from_setting("segoe"), FontPreference::SegoeUi);
         assert_eq!(FontPreference::from_setting("unknown"), FontPreference::Geist);
@@ -1014,6 +1116,15 @@ mod tests {
         assert!(r.cache_len() >= 1);
 
         assert!(!r.set_font_preference(FontPreference::Geist));
+        assert!(r.set_font_preference(FontPreference::PlusJakartaSans));
+        assert_eq!(r.cache_len(), 0);
+        #[cfg(windows)]
+        assert_eq!(r.font_source(), FontSource::BundledJakarta);
+        let j_bmp = r
+            .rasterize("Neux Jakarta", &TextStyle::new(14.0))
+            .expect("jakarta bitmap");
+        assert!(j_bmp.pixels_bgra.chunks_exact(4).any(|px| px[3] > 0));
+
         assert!(r.set_font_preference(FontPreference::SegoeUi));
         assert_eq!(r.cache_len(), 0);
         assert_eq!(r.font_source(), FontSource::SystemFallback);

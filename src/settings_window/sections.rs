@@ -405,7 +405,8 @@ const SPOTLIGHT_HOTKEY_OPTS: Opts = &[
 ];
 const FONT_OPTS: Opts = &[
     ("Geist", "geist"),
-    ("SF Pro (Auto)", "sf_pro"),
+    ("Jakarta", "jakarta"),
+    ("SF Pro", "sf_pro"),
     ("Segoe UI", "segoe"),
 ];
 const SHORTCUT_OPTS: Opts = &[
@@ -1524,7 +1525,8 @@ mod tests {
                 opts,
                 &[
                     ("Geist", "geist"),
-                    ("SF Pro (Auto)", "sf_pro"),
+                    ("Jakarta", "jakarta"),
+                    ("SF Pro", "sf_pro"),
                     ("Segoe UI", "segoe"),
                 ]
             );
