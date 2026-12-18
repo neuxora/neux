@@ -485,6 +485,10 @@ struct Win {
     is_light_mode: bool,
     /// Cached Windows `AppsUseLightTheme` value.
     win_light_theme: Option<bool>,
+    /// True when the user triggered a manual Check Updates click (opens Update Popup on hit).
+    manual_update_check: bool,
+    /// Deferred Update Popup open request (executed outside `WIN` borrow).
+    pending_update_popup: Option<ReleaseInfo>,
 }
 
 thread_local! {
@@ -709,6 +713,7 @@ impl Win {
                 self.status = check_for_updates();
             }
             UpdateUiState::UpToDate(cur) => {
+                self.manual_update_check = false;
                 self.status = format!("Neux v{cur} is up to date");
             }
             UpdateUiState::Available(info) => {
@@ -717,6 +722,10 @@ impl Win {
                     "Update available: v{}{badge} — click Install update",
                     info.version
                 );
+                if self.manual_update_check {
+                    self.manual_update_check = false;
+                    self.pending_update_popup = Some(info);
+                }
             }
             UpdateUiState::Downloading(ver) => {
                 self.status = format!("Downloading v{ver}...");
@@ -727,6 +736,7 @@ impl Win {
                 self.bus.emit(AppEvent::RequestExit);
             }
             UpdateUiState::Error(err) => {
+                self.manual_update_check = false;
                 self.status = format!("Update failed: {err}");
             }
         }
@@ -742,6 +752,7 @@ impl Win {
         if let Ok(mut guard) = self.update_state.lock() {
             *guard = UpdateUiState::Checking;
         }
+        self.manual_update_check = true;
         self.status = check_for_updates();
         let channel = updater::UpdateChannel::from_setting(&self.store.get().updates.channel);
         let state = Arc::clone(&self.update_state);
@@ -2829,6 +2840,8 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             hover_hero: None,
             is_light_mode,
             win_light_theme,
+            manual_update_check: false,
+            pending_update_popup: None,
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
@@ -2864,6 +2877,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     let mut close = false;
     let mut browse_path: Option<&'static str> = None;
     let mut json_action: Option<Action> = None;
+    let mut popup_req: Option<(ReleaseInfo, Arc<SettingsStore>, EventBus)> = None;
 
     WIN.with(|cell| {
         // Win32 calls made while we are borrowed (SetWindowPos, SetCapture, ...) re-enter here.
@@ -2956,6 +2970,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             WM_APP_UPDATE_STATE => {
                 w.sync_update_state();
+                if let Some(info) = w.pending_update_popup.take() {
+                    popup_req = Some((info, Arc::clone(&w.store), w.bus.clone()));
+                }
                 close = w.close_requested;
                 w.invalidate();
                 result = Some(LRESULT(0));
@@ -3042,6 +3059,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             }
             _ => {}
         }
+    }
+    if let Some((info, store, bus)) = popup_req {
+        crate::update_popup::open_or_focus(info, store, bus);
     }
     if close {
         let _ = DestroyWindow(hwnd);

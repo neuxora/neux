@@ -552,14 +552,17 @@ pub struct UpdatesSettings {
     pub auto_check: bool,
     pub auto_install: bool,
     pub channel: String,
+    #[serde(default)]
+    pub skipped_version: String,
 }
 
 impl Default for UpdatesSettings {
     fn default() -> Self {
         Self {
             auto_check: true,
-            auto_install: true,
+            auto_install: false,
             channel: "stable".to_string(),
+            skipped_version: String::new(),
         }
     }
 }
@@ -1305,5 +1308,23 @@ mod tests {
         assert_eq!(populated.general.profile_avatar_path, "C:\\Users\\Alex\\avatar.png");
         assert_eq!(populated.general.photo_gif_path, "C:\\Users\\Alex\\cat.gif");
         assert!(populated.general.photo_gif_enabled);
+    }
+
+    #[test]
+    fn updates_settings_defaults_to_popup_and_persists_skipped_version() {
+        let def = UpdatesSettings::default();
+        assert!(def.auto_check);
+        assert!(!def.auto_install);
+        assert_eq!(def.channel, "stable");
+        assert_eq!(def.skipped_version, "");
+
+        let migrated = migrate_settings(json!({
+            "schemaVersion": 2,
+            "updates": {
+                "skippedVersion": "1.2.1"
+            }
+        }));
+        assert_eq!(migrated.updates.skipped_version, "1.2.1");
+        assert!(!migrated.updates.auto_install);
     }
 }

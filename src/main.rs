@@ -5,6 +5,8 @@ pub mod render;
 pub mod services;
 #[cfg(windows)]
 mod settings_window;
+#[cfg(windows)]
+mod update_popup;
 
 #[cfg(windows)]
 fn main() {
@@ -3014,6 +3016,13 @@ mod win_app {
                             }
                         }
                     }
+                    AppEvent::UpdateAvailable(info) => {
+                        crate::update_popup::open_or_focus(
+                            info,
+                            Arc::clone(&self.settings_store),
+                            self.bus.clone(),
+                        );
+                    }
                     AppEvent::RequestExit => unsafe {
                         self.shutdown_dock_and_restore_shell();
                         let _ = DestroyWindow(self.hwnd);
@@ -4373,45 +4382,65 @@ mod win_app {
             }
             service_registry.sync_with_settings(&bus, &settings);
 
-            if settings.updates.auto_check {
+            {
                 let update_bus = bus.clone();
-                let auto_install = settings.updates.auto_install;
-                let channel =
-                    crate::services::updater::UpdateChannel::from_setting(&settings.updates.channel);
+                let update_store = Arc::clone(&settings_store);
                 rt_handle.spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-                    if let Ok(crate::services::updater::UpdateStatus::Available(info)) =
-                        crate::services::updater::check_latest_release_for_channel_async(channel)
-                            .await
-                    {
-                        let badge = if info.prerelease { " (Beta)" } else { "" };
-                        let can_auto_install = auto_install
-                            && std::env::current_exe()
-                                .map(|p| !crate::services::updater::is_dev_build_path(&p))
-                                .unwrap_or(false);
-                        if can_auto_install {
-                            update_bus.emit(AppEvent::Popup(PopupEventPayload {
-                                kind: "update".to_string(),
-                                title: format!("Updating to Neux v{}{badge}", info.version),
-                                subtitle: "Downloading update automatically...".to_string(),
-                                level: None,
-                                state: info.tag_name.clone(),
-                            }));
-                            if crate::services::updater::download_and_apply_update_async(&info)
+                    loop {
+                        let s = update_store.get();
+                        if s.updates.auto_check {
+                            let channel = crate::services::updater::UpdateChannel::from_setting(
+                                &s.updates.channel,
+                            );
+                            if let Ok(crate::services::updater::UpdateStatus::Available(info)) =
+                                crate::services::updater::check_latest_release_for_channel_async(
+                                    channel,
+                                )
                                 .await
-                                .is_ok()
                             {
-                                update_bus.emit(AppEvent::TrayAction(TrayCommand::Exit));
-                                return;
+                                let skipped = !s.updates.skipped_version.trim().is_empty()
+                                    && s.updates
+                                        .skipped_version
+                                        .trim()
+                                        .eq_ignore_ascii_case(info.version.trim());
+                                if !skipped {
+                                    let badge = if info.prerelease { " (Beta)" } else { "" };
+                                    let can_auto_install = s.updates.auto_install
+                                        && std::env::current_exe()
+                                            .map(|p| {
+                                                !crate::services::updater::is_dev_build_path(&p)
+                                            })
+                                            .unwrap_or(false);
+                                    if can_auto_install {
+                                        update_bus.emit(AppEvent::Popup(PopupEventPayload {
+                                            kind: "update".to_string(),
+                                            title: format!(
+                                                "Updating to Neux v{}{badge}",
+                                                info.version
+                                            ),
+                                            subtitle: "Downloading update automatically..."
+                                                .to_string(),
+                                            level: None,
+                                            state: info.tag_name.clone(),
+                                        }));
+                                        if crate::services::updater::download_and_apply_update_async(
+                                            &info,
+                                        )
+                                        .await
+                                        .is_ok()
+                                        {
+                                            update_bus.emit(AppEvent::TrayAction(
+                                                TrayCommand::Exit,
+                                            ));
+                                            return;
+                                        }
+                                    }
+                                    update_bus.emit(AppEvent::UpdateAvailable(info));
+                                }
                             }
                         }
-                        update_bus.emit(AppEvent::Popup(PopupEventPayload {
-                            kind: "update".to_string(),
-                            title: format!("Neux v{}{badge} available", info.version),
-                            subtitle: "Open Settings → About to update".to_string(),
-                            level: None,
-                            state: info.tag_name,
-                        }));
+                        tokio::time::sleep(std::time::Duration::from_secs(4 * 3600)).await;
                     }
                 });
             }

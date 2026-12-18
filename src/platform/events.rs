@@ -145,6 +145,8 @@ pub enum AppEvent {
     DockEmergencyRestore,
     /// Global `Ctrl+Space` shortcut to toggle Spotlight Search.
     ToggleDockSpotlight,
+    /// Newer GitHub Release discovered by startup/periodic updater check.
+    UpdateAvailable(crate::services::updater::ReleaseInfo),
     RequestExit,
 }
 

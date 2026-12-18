@@ -63,6 +63,8 @@ pub struct ReleaseInfo {
     pub portable_url: Option<String>,
     /// True when the release is marked as a GitHub pre-release or carries a SemVer pre-release suffix.
     pub prerelease: bool,
+    /// Trimmed release notes summary from GitHub Release `body`.
+    pub body: String,
 }
 
 /// Result of checking GitHub Releases against the running Neux version.
@@ -81,6 +83,8 @@ struct GitHubReleasePayload {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     assets: Vec<GitHubAssetPayload>,
 }
@@ -293,6 +297,7 @@ fn release_info_from_payload(payload: GitHubReleasePayload) -> Result<ReleaseInf
     }
 
     let prerelease = payload.prerelease || !parsed.pre.is_empty();
+    let body = payload.body.unwrap_or_default().trim().to_string();
 
     Ok(ReleaseInfo {
         version,
@@ -301,6 +306,7 @@ fn release_info_from_payload(payload: GitHubReleasePayload) -> Result<ReleaseInf
         installer_url,
         portable_url,
         prerelease,
+        body,
     })
 }
 
@@ -438,9 +444,16 @@ pub fn check_latest_release() -> Result<UpdateStatus, String> {
     check_latest_release_for_channel(UpdateChannel::Stable)
 }
 
-/// Download the selected release asset to `%TEMP%\neux-update-<version>.exe`, validate its HTTP
-/// status, size, and PE magic bytes, and spawn a hidden detached updater helper.
-pub async fn download_and_apply_update_async(info: &ReleaseInfo) -> Result<(), String> {
+/// Download the selected release asset to `%TEMP%\neux-update-<version>.exe` while streaming
+/// chunk progress (`0.0..=1.0`) to `on_progress`, validate its HTTP status, size, and PE magic
+/// bytes, and spawn a hidden detached updater helper.
+pub async fn download_and_apply_update_with_progress_async<F>(
+    info: &ReleaseInfo,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: Fn(f32) + Send + Sync,
+{
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot resolve current executable: {e}"))?;
     let installed = is_installed_mode(&current_exe);
@@ -448,7 +461,7 @@ pub async fn download_and_apply_update_async(info: &ReleaseInfo) -> Result<(), S
         .ok_or_else(|| "Release contains no downloadable Windows executable asset".to_string())?;
 
     let client = build_http_client(DOWNLOAD_TIMEOUT_SECS)?;
-    let resp = client
+    let mut resp = client
         .get(url)
         .header("Accept", "application/octet-stream")
         .send()
@@ -459,10 +472,26 @@ pub async fn download_and_apply_update_async(info: &ReleaseInfo) -> Result<(), S
         return Err(format!("Download returned HTTP {}", resp.status().as_u16()));
     }
 
-    let bytes = resp
-        .bytes()
+    let total_len = resp.content_length();
+    let cap = total_len
+        .map(|n| (n as usize).min(64 * 1024 * 1024))
+        .unwrap_or(512 * 1024);
+    let mut bytes = Vec::with_capacity(cap);
+    on_progress(0.0);
+
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("Failed to read download stream: {e}"))?;
+        .map_err(|e| format!("Failed to read download stream: {e}"))?
+    {
+        bytes.extend_from_slice(&chunk);
+        let progress = match total_len {
+            Some(total) if total > 0 => (bytes.len() as f32 / total as f32).clamp(0.0, 0.99),
+            _ => (bytes.len() as f32 / (8.0 * 1024.0 * 1024.0)).clamp(0.0, 0.95),
+        };
+        on_progress(progress);
+    }
+    on_progress(1.0);
     validate_pe_payload(&bytes)?;
 
     let safe_ver = sanitize_version_for_filename(&info.version);
@@ -471,6 +500,12 @@ pub async fn download_and_apply_update_async(info: &ReleaseInfo) -> Result<(), S
         .map_err(|e| format!("Failed to write update file: {e}"))?;
 
     spawn_apply_helper(&temp_path, &current_exe, is_installer)
+}
+
+/// Download the selected release asset to `%TEMP%\neux-update-<version>.exe`, validate its HTTP
+/// status, size, and PE magic bytes, and spawn a hidden detached updater helper.
+pub async fn download_and_apply_update_async(info: &ReleaseInfo) -> Result<(), String> {
+    download_and_apply_update_with_progress_async(info, |_| {}).await
 }
 
 /// Blocking wrapper for [`download_and_apply_update_async`] suitable for calling on a background thread.
@@ -489,6 +524,93 @@ fn ps_quote(path: &Path) -> String {
 }
 
 #[cfg(windows)]
+fn build_apply_script(
+    pid: u32,
+    downloaded_exe: &Path,
+    current_exe: &Path,
+    is_installer: bool,
+    log_path: &Path,
+) -> String {
+    let dl = ps_quote(downloaded_exe);
+    let log = ps_quote(log_path);
+    let header = format!(
+        "$log = {log}\r\n\
+         function Write-Log([string]$msg) {{\r\n\
+           $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'\r\n\
+           Add-Content -LiteralPath $log -Value \"$ts $msg\" -ErrorAction SilentlyContinue\r\n\
+         }}\r\n\
+         Write-Log \"Updater helper started (old PID {pid}, installer={is_installer})\"\r\n\
+         $pidToWait = {pid}\r\n\
+         for ($i = 0; $i -lt 60; $i++) {{\r\n\
+           if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}\r\n\
+           Start-Sleep -Milliseconds 250\r\n\
+         }}\r\n\
+         Start-Sleep -Milliseconds 400\r\n\
+         Write-Log \"Old process exited and single-instance mutex released\"\r\n"
+    );
+
+    if is_installer {
+        let install_dir_path = current_exe
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let install_dir = ps_quote(&install_dir_path);
+        let primary_exe = ps_quote(&install_dir_path.join("neux.exe"));
+        format!(
+            "{header}\
+             $dl = {dl}\r\n\
+             $installDir = {install_dir}\r\n\
+             $primaryExe = {primary_exe}\r\n\
+             $fallbackExe = Join-Path $env:LOCALAPPDATA 'Programs\\Neux\\neux.exe'\r\n\
+             try {{\r\n\
+               Write-Log \"Running installer $dl with /DIR=$installDir\"\r\n\
+               $p = Start-Process -FilePath $dl -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS',\"/DIR=$installDir\" -Wait -PassThru\r\n\
+               Write-Log \"Installer finished with exit code $($p.ExitCode)\"\r\n\
+             }} catch {{\r\n\
+               Write-Log \"Installer invocation error: $_\"\r\n\
+             }}\r\n\
+             Start-Sleep -Milliseconds 300\r\n\
+             $relaunch = $null\r\n\
+             if (Test-Path -LiteralPath $primaryExe) {{ $relaunch = $primaryExe }}\r\n\
+             elseif (Test-Path -LiteralPath $fallbackExe) {{ $relaunch = $fallbackExe }}\r\n\
+             if ($relaunch) {{\r\n\
+               Write-Log \"Relaunching Neux: $relaunch\"\r\n\
+               Start-Process -FilePath $relaunch -ErrorAction SilentlyContinue\r\n\
+             }} else {{\r\n\
+               Write-Log \"ERROR: Could not find neux.exe to relaunch\"\r\n\
+             }}\r\n\
+             Remove-Item -LiteralPath $dl -Force -ErrorAction SilentlyContinue\r\n\
+             Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
+        )
+    } else {
+        let target = ps_quote(current_exe);
+        format!(
+            "{header}\
+             $dl = {dl}\r\n\
+             $target = {target}\r\n\
+             $moved = $false\r\n\
+             for ($j = 0; $j -lt 15; $j++) {{\r\n\
+               try {{\r\n\
+                 Move-Item -LiteralPath $dl -Destination $target -Force\r\n\
+                 $moved = $true\r\n\
+                 Write-Log \"Replaced portable binary at $target\"\r\n\
+                 break\r\n\
+               }} catch {{\r\n\
+                 Start-Sleep -Milliseconds 300\r\n\
+               }}\r\n\
+             }}\r\n\
+             if (-not $moved) {{ Write-Log \"WARNING: Failed to replace portable binary; relaunching existing target\" }}\r\n\
+             if (Test-Path -LiteralPath $target) {{\r\n\
+               Write-Log \"Relaunching portable Neux: $target\"\r\n\
+               Start-Process -FilePath $target -ErrorAction SilentlyContinue\r\n\
+             }}\r\n\
+             Remove-Item -LiteralPath $dl -Force -ErrorAction SilentlyContinue\r\n\
+             Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
+        )
+    }
+}
+
+#[cfg(windows)]
 fn spawn_apply_helper(
     downloaded_exe: &Path,
     current_exe: &Path,
@@ -497,32 +619,22 @@ fn spawn_apply_helper(
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
 
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-    let dl = ps_quote(downloaded_exe);
-    let pid = std::process::id();
-    let script = if is_installer {
-        let relaunch_exe = current_exe
-            .parent()
-            .map(|d| d.join("neux.exe"))
-            .unwrap_or_else(|| current_exe.to_path_buf());
-        let relaunch = ps_quote(&relaunch_exe);
-        format!(
-            "$pidToWait = {pid}; \
-             for ($i = 0; $i -lt 40; $i++) {{ if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 250 }}; \
-             $p = Start-Process -FilePath {dl} -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS' -Wait -PassThru; \
-             if ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath {relaunch})) {{ Remove-Item -LiteralPath {dl} -Force -ErrorAction SilentlyContinue; Start-Process -FilePath {relaunch} }}"
-        )
-    } else {
-        let target = ps_quote(current_exe);
-        format!(
-            "$pidToWait = {pid}; \
-             for ($i = 0; $i -lt 60; $i++) {{ if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) {{ break }}; Start-Sleep -Milliseconds 250 }}; \
-             for ($j = 0; $j -lt 10; $j++) {{ try {{ Move-Item -LiteralPath {dl} -Destination {target} -Force; break }} catch {{ Start-Sleep -Milliseconds 300 }} }}; \
-             if (Test-Path -LiteralPath {target}) {{ Start-Process -FilePath {target} }}"
-        )
-    };
+    let temp_dir = std::env::temp_dir();
+    let script_path = temp_dir.join("neux-apply-update.ps1");
+    let log_path = temp_dir.join("neux-updater.log");
+    let script = build_apply_script(
+        std::process::id(),
+        downloaded_exe,
+        current_exe,
+        is_installer,
+        &log_path,
+    );
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("Failed to write update helper script: {e}"))?;
 
     Command::new("powershell.exe")
         .args([
@@ -530,13 +642,15 @@ fn spawn_apply_helper(
             "-NonInteractive",
             "-WindowStyle",
             "Hidden",
-            "-Command",
-            &script,
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
         ])
+        .arg(&script_path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map_err(|e| format!("Failed to launch update helper: {e}"))?;
 
@@ -608,6 +722,7 @@ mod tests {
             installer_url: Some("https://example.com/Neux-Setup-1.0.2.exe".into()),
             portable_url: Some("https://example.com/neux.exe".into()),
             prerelease: false,
+            body: String::new(),
         };
         assert_eq!(
             select_asset_url(&both, true),
@@ -754,5 +869,44 @@ mod tests {
             .expect("stable channel should ignore prereleases and drafts");
         assert_eq!(stable.version, "1.0.6");
         assert!(!stable.prerelease);
+    }
+
+    #[test]
+    fn parse_github_release_json_extracts_trimmed_body_and_handles_null() {
+        let with_body = r#"{
+            "tag_name": "v1.2.1",
+            "html_url": "https://github.com/neuxora/neux/releases/tag/v1.2.1",
+            "body": "  - Bulletproof auto-updater relaunch\n- Native Update Popup  ",
+            "assets": []
+        }"#;
+        let info = parse_github_release_json(with_body).expect("parse with body");
+        assert_eq!(info.body, "- Bulletproof auto-updater relaunch\n- Native Update Popup");
+
+        let null_body = r#"{
+            "tag_name": "v1.2.1",
+            "html_url": "https://github.com/neuxora/neux/releases/tag/v1.2.1",
+            "body": null,
+            "assets": []
+        }"#;
+        let info_null = parse_github_release_json(null_body).expect("parse with null body");
+        assert_eq!(info_null.body, "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn build_apply_script_includes_dir_logging_and_unconditional_relaunch() {
+        let script = build_apply_script(
+            4242,
+            Path::new(r"C:\Temp\neux-update-1.2.1.exe"),
+            Path::new(r"C:\Users\Alex\AppData\Local\Programs\Neux\neux.exe"),
+            true,
+            Path::new(r"C:\Temp\neux-updater.log"),
+        );
+        assert!(script.contains("$pidToWait = 4242"));
+        assert!(script.contains("Start-Sleep -Milliseconds 400"));
+        assert!(script.contains("/DIR=$installDir"));
+        assert!(script.contains("neux-updater.log"));
+        assert!(script.contains("Start-Process -FilePath $relaunch"));
+        assert!(script.contains("$fallbackExe"));
     }
 }
