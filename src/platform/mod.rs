@@ -19,3 +19,4 @@ pub mod shelf;
 pub mod system_hud;
 pub mod tray;
 pub mod webcam;
+pub mod windows_osd;

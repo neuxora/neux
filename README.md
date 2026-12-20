@@ -8,15 +8,15 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Stable Release](https://img.shields.io/badge/Release-v1.1.0-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
-[![Portable Size](https://img.shields.io/badge/Portable-7.46%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
-[![Installer Size](https://img.shields.io/badge/Installer-4.83%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.1.0.exe)
+[![Stable Release](https://img.shields.io/badge/Release-v1.2.5-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Portable Size](https://img.shields.io/badge/Portable-7.13%20MB-5E5CE6?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)
+[![Installer Size](https://img.shields.io/badge/Installer-4.78%20MB-0A84FF?style=flat-square)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.2.5.exe)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-427%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-470%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.1.0 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.1.0.exe)**
+**[Download Windows Installer (v1.2.5 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.2.5.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -28,9 +28,12 @@
 
 ---
 
-## What's New in v1.1.0
+## What's New in v1.2.5
 
-**Neux v1.1.0** graduates the pure native Rust **macOS Sequoia Liquid Glass Dock** to Stable alongside the Dynamic Island Notch — still compiled into a single native executable with **zero Electron, zero WebView2, zero Tauri**, **0 MB extra RAM** when the Dock is disabled, and **0% GPU/DXGI** when auto-hidden or in fullscreen games.
+- **Full Mascot Idle Dynamic Island:** Pure expressive glowing squircle eyes filling the idle Dynamic Island capsule with natural double-blinking, cursor gaze tracking, joyful hover arcs (`^ ^`), Focus & Sleepy moods, and live Sparkle (charger/notifications/Bluetooth) & Surprised (0%/100% volume/brightness) reactions.
+- **Ask Neuxie Animated Mascot Avatar:** A mini dark Liquid Glass mascot capsule sits inside the Ask Neux input field and reacts live to Ready, Typing, Thinking/Translating, Reply, and Error states.
+- **Hybrid Windows Volume & Brightness OSD Suppression:** Zero-flicker WASAPI volume key interception with configurable `2% / 4% / 5%` steps, external volume change detection (headset wheels / mouse buttons via `IAudioEndpointVolumeCallback`), native Windows 10/11 brightness & fallback OSD hiding via `SetWinEventHook`, and brief fullscreen HUD peeks even when *Hide in Fullscreen* is active.
+- **6-Mode Live Notch Hero Preview & Plus Jakarta Sans:** Preview all 6 mascot expressions live inside **Settings → Notch** (`Idle`, `Mascot`, `Music`, `HUD`, `Popup`, `Activity`), alongside bundled **Plus Jakarta Sans** typography and refined Launchpad selection highlights.
 
 ## Neux Liquid Glass Dock
 
@@ -72,14 +75,14 @@ The compact island sits cleanly at the top center of your display and adapts aut
 - **Minimal Idle Strip & Adaptive 2 px Micro-Progress Strip:** Shrinks down to a sleek minimal bar when idle, with an optional 2 px bottom micro-progress strip that surfaces live progress from Pomodoro, Music playback, or daily Water intake.
 - **Context Rim Glow & Day Tint:** Subtle 1 px context-colored rim stroke around the island squircle, plus optional Day Tint that gently washes the rim and glass tint across the day (synced to prayer anchors when enabled, or fixed daylight phases).
 - **Music Pulse:** WASAPI loopback audio-level thread (active only while compact, playing, and not in reduced motion) drives a subtle shell breathe, rim glow modulation, and real-time equalizer amplitude.
-- **Mascot Moods:** Original vector Neux mascot displayed in the idle layout with 6 reactive moods prioritized as **Happy → Sleepy → Focus → Thirsty → Music → Idle**.
+- **Full Mascot Idle & Moods:** Original vector Neux mascot with a dedicated **Full Mascot Idle** glowing-eyes Dynamic Island mode (cursor tracking, hover joy, Sparkle & Surprised reactions) and 6 reactive moods prioritized as **Happy → Sleepy → Focus → Thirsty → Music → Idle**.
 - **Compact Synced Lyrics:** Displays live time-synced lyrics right inside the compact pill with smooth slide-up crossfades and instrumental `♪` gaps, synchronized with the expanded Music page toggle.
 - **Live Activities Pill:** Shows deterministic progress rings (`0–100%`), indeterminate spinners, countdown timers (`m:ss`), `+N` overflow counts, and 4-second Done/Failed states from scripts, downloads, or quick timers.
 - **Downloads Activity:** Watches your Downloads folder via `ReadDirectoryChangesW` and turns active downloads into clickable Live Activities that open the file on click.
 - **Mic & Camera Privacy Dots:** Monitors Windows ConsentStore for active microphone (orange dot) and webcam (green dot) usage with a brief 2.5 s popup alert.
 - **Screenshot Pill:** Detects copied screenshots (`ClipboardImage`) and offers instant **Shelf** (save PNG directly to File Shelf) and **Text** (run WinRT offline OCR) chips.
 - **Smart Clipboard Pill:** Automatically classifies copied text — math expressions, currency amounts (with live conversion), URLs, and `@HH:MM` timed to-dos — and surfaces one-click action chips.
-- **System HUDs & Status Cards:** Volume, Brightness, Caps Lock, and Input Language HUDs with rubber-band bounce at 0% / 100%, plus an **iOS MagSafe Charging Card**, **Bluetooth Device Battery Card** (friendly name + battery via `CM_Get_DevNode_PropertyW`), and **Wi-Fi Status Popup**.
+- **System HUDs, Windows OSD Replacement & Status Cards:** Volume (with zero-flicker WASAPI interception, `2% / 4% / 5%` steps, and headset/wheel callback detection), Brightness (with native Windows 10/11 OSD suppression and fullscreen HUD peek), Caps Lock, and Input Language HUDs with rubber-band bounce at 0% / 100%, plus an **iOS MagSafe Charging Card**, **Bluetooth Device Battery Card** (friendly name + battery via `CM_Get_DevNode_PropertyW`), and **Wi-Fi Status Popup**.
 - **Celestial Liquid Glass Prayer Time Card:** A 6-second prayer alert card featuring 5 time-of-day sky themes (Subuh dawn, Dzuhur sky, Ashar amber, Maghrib sunset, Isya starry indigo), dual expanding aura ripple rings, animated crescent/sun and starlight, chime sound, and optional SMTC media auto-pause.
 
 ---
@@ -152,7 +155,7 @@ At rest, the bottom page indicator stays completely unobtrusive as pure minimali
 
 Open Settings from the system tray or the Shortcuts page to access a native Direct2D iPadOS 26 / macOS Tahoe-inspired interface across **17 organized sections**:
 
-- **Dedicated Preview Tab:** Includes a 5-mode **Live Island Studio** (`Idle`, `Music`, `HUD`, `Popup`, `Activity`) plus **10 live feature preview triggers** grouped into *HUD & System* (Volume HUD, Bluetooth Card, MagSafe Charging Card, Download Activity), *Alerts & Prayer* (Prayer Time Card, Notification Banner, Focus Summary Peek), and *Quick Tools* (Color Picker, Quick Mirror, Caffeine).
+- **Dedicated Live Hero Preview & Studio:** Includes a 6-mode **Live Notch Hero Card** (`Idle`, `Mascot`, `Music`, `HUD`, `Popup`, `Activity`) with animated mascot expressions plus **10 live feature preview triggers** grouped into *HUD & System* (Volume HUD, Bluetooth Card, MagSafe Charging Card, Download Activity), *Alerts & Prayer* (Prayer Time Card, Notification Banner, Focus Summary Peek), and *Quick Tools* (Color Picker, Quick Mirror, Caffeine).
 - **Multi-Monitor & Auto-Scale:** Pin the island to your **Main display**, **Follow cursor** (250 ms hysteresis), or a **Specific monitor**, with automatic scale adaptation (`Auto`, `100%`, `115%`, `130%`, `150%`) and automatic hide in fullscreen apps/games (`QUNS_RUNNING_D3D_FULL_SCREEN` + foreground occlusion check).
 - **GitHub Releases Auto-Updater:** Checks GitHub Releases (`neuxora/neux`) automatically on startup (15-second non-blocking delay, toggleable in *Settings → About*) or on demand via **Check now**, validates downloaded PE headers before applying, and supports silent upgrades for both Inno Setup installations and portable `neux.exe` builds.
 

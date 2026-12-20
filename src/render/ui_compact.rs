@@ -284,6 +284,15 @@ impl CompactFx {
     }
 }
 
+/// Transient high-energy mascot reactions triggered by system events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MascotReaction {
+    /// Wide sparkling eyes (charger connected, notification, Bluetooth connected).
+    Sparkle,
+    /// Wide cute asymmetrical surprised eyes (volume/brightness hit 0% or 100%).
+    Surprised,
+}
+
 /// Snapshot of state needed to render the compact pill.
 pub struct CompactViewModel<'a> {
     pub settings: &'a SettingsState,
@@ -309,6 +318,14 @@ pub struct CompactViewModel<'a> {
     pub mood_w: Option<[f32; 6]>,
     /// True when Caffeine keep-awake mode is active (draws subtle amber indicator dot on idle).
     pub caffeine_active: bool,
+    /// True when Full Mascot Idle mode is active (pure glowing Cozmo/Emo face filling the capsule).
+    pub mascot_idle: bool,
+    /// True when cursor is hovering over the compact island (triggers Happy `^ ^` eyes).
+    pub pointer_inside: bool,
+    /// Normalized cursor gaze `(-1..=1, -1..=1)` when cursor is near the Notch.
+    pub mascot_gaze: (f32, f32),
+    /// Active transient mascot reaction and its normalized intensity `0..=1`.
+    pub mascot_reaction: Option<(MascotReaction, f32)>,
     pub fx: &'a CompactFx,
 }
 
@@ -519,6 +536,10 @@ mod win {
     }
 
     fn draw_idle(comp: &NativeCompositor, pill: &PillRect, vm: &CompactViewModel<'_>, theme: &NotchTheme, alpha: f32) {
+        if vm.mascot_idle {
+            draw_full_mascot_idle(comp, pill, vm, theme, alpha);
+            return;
+        }
         let cy = cy_of(pill);
         let right = pill.right() - cl::INSET;
         let g = &vm.settings.general;
@@ -655,6 +676,252 @@ mod win {
         }
         if vm.caffeine_active {
             draw_caffeine_dot(comp, pill, alpha);
+        }
+    }
+
+    /// Smooth cubic step for autonomous eye glances.
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Autonomous organic glance `(gx, gy)` in `-1..=1` when cursor is not nearby.
+    fn auto_glance(t: f32) -> (f32, f32) {
+        let cycle = t % 12.0;
+        let gx = if cycle < 2.4 {
+            0.0
+        } else if cycle < 3.0 {
+            smoothstep(2.4, 3.0, cycle) * 0.78
+        } else if cycle < 4.6 {
+            0.78
+        } else if cycle < 5.2 {
+            (1.0 - smoothstep(4.6, 5.2, cycle)) * 0.78
+        } else if cycle < 7.6 {
+            0.0
+        } else if cycle < 8.2 {
+            -smoothstep(7.6, 8.2, cycle) * 0.72
+        } else if cycle < 9.6 {
+            -0.72
+        } else if cycle < 10.2 {
+            -(1.0 - smoothstep(9.6, 10.2, cycle)) * 0.72
+        } else {
+            0.0
+        };
+        let gy = (t * 0.55).sin() * 0.14;
+        (gx, gy)
+    }
+
+    /// Natural non-robotic blink openness in `0.10..=1.0` (periodic blink + occasional double-blink).
+    fn natural_blink(t: f32) -> f32 {
+        let pulse = |phase: f32, dur: f32| -> f32 {
+            if phase < dur {
+                let u = phase / dur;
+                1.0 - 0.90 * (u * std::f32::consts::PI).sin()
+            } else {
+                1.0
+            }
+        };
+        let b1 = pulse(t % 3.7, 0.16);
+        let b2 = pulse((t + 0.24) % 11.1, 0.14);
+        b1.min(b2)
+    }
+
+    /// Draw a luminous glowing squircle eye with layered ambient halo and crisp specular inner core.
+    fn draw_glow_eye(
+        comp: &NativeCompositor,
+        cx: f32,
+        cy: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        col: Rgba,
+        alpha: f32,
+    ) {
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+        let r = radius.min(hw).min(hh).max(1.0);
+        // 3-pass soft ambient glow (no heavy shader needed, pure D2D vector bloom).
+        for (pad, ga) in [(9.0_f32, 0.06_f32), (5.0, 0.13), (2.2, 0.24)] {
+            comp.fill_squircle(
+                (cx - hw - pad, cy - hh - pad * 0.8, cx + hw + pad, cy + hh + pad * 0.8),
+                (r + pad * 0.7).min(hw + pad).min(hh + pad * 0.8),
+                col.fade(alpha * ga),
+            );
+        }
+        // Main luminous eye body.
+        comp.fill_squircle((cx - hw, cy - hh, cx + hw, cy + hh), r, col.fade(alpha * 0.96));
+        // Subtle bright inner core highlight near the top for OLED/Liquid Glass depth.
+        if h >= 6.0 && w >= 10.0 {
+            let iw = (w - 6.0).max(4.0);
+            let ih = (h * 0.36).clamp(2.0, 6.0);
+            let iy = cy - hh + 2.2 + ih * 0.5;
+            comp.fill_squircle(
+                (cx - iw * 0.5, iy - ih * 0.5, cx + iw * 0.5, iy + ih * 0.5),
+                (ih * 0.5).min(iw * 0.5),
+                Rgba::new(1.0, 1.0, 1.0, 0.30 * alpha),
+            );
+        }
+    }
+
+    /// Draw a 4-point twinkling star sparkle inside an excited eye.
+    fn draw_star_sparkle(comp: &NativeCompositor, cx: f32, cy: f32, r: f32, alpha: f32) {
+        if r <= 0.8 || alpha <= 0.02 {
+            return;
+        }
+        let inner = r * 0.28;
+        let pts = [
+            (cx, cy - r),
+            (cx + inner, cy - inner),
+            (cx + r, cy),
+            (cx + inner, cy + inner),
+            (cx, cy + r),
+            (cx - inner, cy + inner),
+            (cx - r, cy),
+            (cx - inner, cy - inner),
+        ];
+        comp.fill_polygon(&pts, Rgba::new(1.0, 1.0, 1.0, 0.92 * alpha), 1.0);
+    }
+
+    /// Full Mascot Idle Dynamic Island: pure glowing Emo/Cozmo-style expressive eyes filling
+    /// the normal Dynamic Island capsule with natural blinking, gaze tracking, hover joy,
+    /// focus/sleepy moods, and sparkle/surprised reactions.
+    fn draw_full_mascot_idle(
+        comp: &NativeCompositor,
+        pill: &PillRect,
+        vm: &CompactViewModel<'_>,
+        theme: &NotchTheme,
+        alpha: f32,
+    ) {
+        let calm = comp.reduced_motion.get();
+        let t = if calm { 0.0 } else { vm.anim_time_secs };
+        let cx = pill.left + pill.width * 0.5;
+        let cy = cy_of(pill);
+
+        // Resolve mood weights (Idle, Sleepy, Focus, Happy, Thirsty, Music).
+        let (w_sleepy, w_focus, w_happy_mood) = match vm.mood_w {
+            Some(w) => (w[1], w[2], w[3]),
+            None => (0.0, 0.0, 0.0),
+        };
+        let reaction = vm.mascot_reaction;
+        let is_sparkle = matches!(reaction, Some((MascotReaction::Sparkle, s)) if s > 0.05);
+        let is_surprised = matches!(reaction, Some((MascotReaction::Surprised, s)) if s > 0.05);
+        let is_happy = !is_sparkle && !is_surprised && (vm.pointer_inside || w_happy_mood > 0.55);
+        let is_sleepy = !is_sparkle && !is_surprised && !is_happy && w_sleepy > 0.45;
+        let is_focus = !is_sparkle && !is_surprised && !is_happy && !is_sleepy && w_focus > 0.45;
+
+        // Luminous eye accent color per expression.
+        let base_col = if theme.id == NotchThemeId::Custom {
+            theme.accent
+        } else {
+            Rgba::hex(0x38BDF8, 1.0)
+        };
+        let col = if is_sparkle {
+            Rgba::hex(0x34D399, 1.0)
+        } else if is_surprised {
+            Rgba::hex(0x7DD3FC, 1.0)
+        } else if is_happy {
+            Rgba::hex(0x67E8F9, 1.0)
+        } else if is_focus {
+            Rgba::hex(0x818CF8, 1.0)
+        } else {
+            base_col
+        };
+
+        // Cursor gaze takes priority when cursor is near; otherwise gentle autonomous glances.
+        let (auto_gx, auto_gy) = if calm || is_sleepy { (0.0, 0.0) } else { auto_glance(t) };
+        let cursor_mag = (vm.mascot_gaze.0 * vm.mascot_gaze.0 + vm.mascot_gaze.1 * vm.mascot_gaze.1).sqrt();
+        let (gx, gy) = if cursor_mag > 0.04 && !is_sleepy {
+            vm.mascot_gaze
+        } else {
+            (auto_gx, auto_gy)
+        };
+        let ox = gx * 8.5;
+        let oy = gy * 2.4;
+        let breathe = if calm { 0.0 } else { (t * 2.1).sin() * 0.65 };
+        let eye_sep = 23.0;
+
+        // 1. Happy (Hover) -> joyful glowing upward arcs (^ ^) with soft bounce.
+        if is_happy {
+            let bounce = if calm { 0.0 } else { -(t * 7.2).sin().abs() * 1.4 };
+            let y_base = cy + bounce + 2.5;
+            for side in [-1.0_f32, 1.0] {
+                let ex = cx + side * eye_sep + ox * 0.35;
+                let mut pts = [(0.0_f32, 0.0_f32); 9];
+                for (i, p) in pts.iter_mut().enumerate() {
+                    let u = (i as f32 / 8.0) * 2.0 - 1.0; // -1..1
+                    let px = ex + u * 10.5;
+                    let py = y_base - (1.0 - u * u) * 7.5;
+                    *p = (px, py);
+                }
+                // Soft ambient glow behind the arc.
+                comp.stroke_polyline(&pts, 11.0, col.fade(alpha * 0.14), false);
+                comp.stroke_polyline(&pts, 6.5, col.fade(alpha * 0.28), false);
+                comp.stroke_polyline(&pts, 3.6, col.fade(alpha * 0.96), false);
+                comp.stroke_polyline(&pts, 1.4, Rgba::new(1.0, 1.0, 1.0, 0.45 * alpha), false);
+            }
+            return;
+        }
+
+        // 2. Sleepy -> half-closed drooping glowing eyes + floating soft "z".
+        if is_sleepy {
+            let slow_bob = if calm { 0.0 } else { (t * 1.2).sin() * 0.7 };
+            let ey = cy + 1.8 + slow_bob;
+            for side in [-1.0_f32, 1.0] {
+                let ex = cx + side * eye_sep;
+                draw_glow_eye(comp, ex, ey, 21.5, 6.2, 3.1, col, alpha * 0.80);
+            }
+            // Soft floating "z" drifting up-right.
+            let p = if calm { 0.45 } else { (t * 0.42) % 1.0 };
+            let za = alpha * (p * std::f32::consts::PI).sin() * 0.85;
+            let zx = cx + eye_sep + 15.0 + p * 5.0;
+            let zy = cy - 4.0 - p * 6.5;
+            let s = 2.0 + p * 1.1;
+            comp.stroke_polyline(
+                &[(zx - s, zy - s), (zx + s, zy - s), (zx - s, zy + s), (zx + s, zy + s)],
+                1.2,
+                col.fade(za),
+                false,
+            );
+            return;
+        }
+
+        // 3. Sparkle (Charger / Notification / BT Connect) -> wide bright eyes with twinkling stars.
+        if is_sparkle {
+            let pulse = if calm { 1.0 } else { 1.0 + (t * 9.0).sin() * 0.05 };
+            let ey = cy + oy * 0.4;
+            for side in [-1.0_f32, 1.0] {
+                let ex = cx + side * eye_sep + ox * 0.5;
+                draw_glow_eye(comp, ex, ey, 22.5 * pulse, 18.0 * pulse, 6.5, col, alpha);
+                let star_r = 4.2 + if calm { 0.0 } else { (t * 11.0 + side).sin() * 0.9 };
+                draw_star_sparkle(comp, ex - 2.5, ey - 2.0, star_r, alpha);
+                draw_star_sparkle(comp, ex + 4.5, ey + 3.2, star_r * 0.48, alpha * 0.85);
+            }
+            return;
+        }
+
+        // 4. Surprised (Volume / Brightness bound) -> cute asymmetrical wide eyes.
+        if is_surprised {
+            let pop = if calm { 1.0 } else { 1.0 + (t * 14.0).sin() * 0.04 };
+            let ey = cy - 0.5;
+            draw_glow_eye(comp, cx - eye_sep + ox * 0.3, ey, 22.0 * pop, 19.0 * pop, 7.0, col, alpha);
+            draw_glow_eye(comp, cx + eye_sep + ox * 0.3, ey + 0.6, 17.5 * pop, 14.5 * pop, 5.8, col, alpha);
+            return;
+        }
+
+        // 5. Focus (Pomodoro) & Default Idle/Glance -> expressive blinking squircle eyes.
+        let blink = if calm { 1.0 } else { natural_blink(t) };
+        let base_w = if is_focus { 22.5 } else { 21.0 };
+        let base_h = if is_focus { 11.0 } else { 16.5 };
+        let base_r = if is_focus { 4.2 } else { 6.2 };
+
+        for side in [-1.0_f32, 1.0] {
+            // Subtle perspective scale: the eye toward the gaze direction grows slightly.
+            let persp = 1.0 + (gx * side) * 0.06;
+            let w = base_w * persp;
+            let h = (base_h * persp * blink).max(2.2);
+            let ex = cx + side * eye_sep + ox;
+            let ey = cy + oy + breathe;
+            draw_glow_eye(comp, ex, ey, w, h, base_r, col, alpha);
         }
     }
 

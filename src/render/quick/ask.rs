@@ -348,6 +348,8 @@ pub unsafe fn draw(
     input_focused: bool,
     ui: &Ui<'_>,
     alpha: f32,
+    anim_secs: f32,
+    accent: Rgba,
 ) -> AskHits {
     comp.fill_squircle(
         (pill.left + 1.0, pill.top + 1.0, pill.right() - 1.0, pill.bottom() - 1.0),
@@ -357,7 +359,7 @@ pub unsafe fn draw(
     let e = alpha.clamp(0.0, 1.0);
     let pivot = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
     let fx = LayerFx::new(e, 0.97 + 0.03 * e, (0.0, -6.0 * (1.0 - e)), 0.0, pivot);
-    comp.with_layer(fx, |c| draw_body(c, pill, ask, input_focused, ui))
+    comp.with_layer(fx, |c| draw_body(c, pill, ask, input_focused, ui, anim_secs, accent))
 }
 
 /// Segment / chip / round-control fill: FILL -> FILL_HOVER by hover amount `t` (spring).
@@ -372,12 +374,149 @@ fn press_fx(ui: &Ui<'_>, key: &str, r: HitRect) -> LayerFx {
     LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5))
 }
 
+fn ask_blink(t: f32) -> f32 {
+    let pulse = |phase: f32, dur: f32| -> f32 {
+        if phase < dur {
+            1.0 - 0.88 * ((phase / dur) * std::f32::consts::PI).sin()
+        } else {
+            1.0
+        }
+    };
+    pulse(t % 3.6, 0.16).min(pulse((t + 0.24) % 10.8, 0.14))
+}
+
+fn draw_mini_glow_eye(comp: &NativeCompositor, cx: f32, cy: f32, w: f32, h: f32, col: Rgba) {
+    let hw = w * 0.5;
+    let hh = h * 0.5;
+    let r = (hw.min(hh) * 0.72).max(0.8);
+    // 2-pass soft ambient glow + solid core + tiny top specular glint.
+    for (pad, ga) in [(3.2_f32, 0.14_f32), (1.4, 0.28)] {
+        comp.fill_squircle(
+            (cx - hw - pad, cy - hh - pad * 0.85, cx + hw + pad, cy + hh + pad * 0.85),
+            (r + pad * 0.6).min(hw + pad).min(hh + pad * 0.85),
+            col.fade(ga),
+        );
+    }
+    comp.fill_squircle((cx - hw, cy - hh, cx + hw, cy + hh), r, col.fade(0.96));
+    if h >= 3.2 && w >= 3.6 {
+        let iw = (w - 2.2).max(1.4);
+        let ih = (h * 0.34).clamp(1.0, 2.2);
+        let iy = cy - hh + 1.0 + ih * 0.5;
+        comp.fill_squircle(
+            (cx - iw * 0.5, iy - ih * 0.5, cx + iw * 0.5, iy + ih * 0.5),
+            (ih * 0.5).min(iw * 0.5),
+            Rgba::new(1.0, 1.0, 1.0, 0.34),
+        );
+    }
+}
+
+/// Mini dark Liquid Glass capsule avatar on the left of the Ask Neuxie input field,
+/// matching the idle Dynamic Island's expressive glowing squircle eyes.
+fn draw_ask_mascot_avatar(
+    comp: &NativeCompositor,
+    cx: f32,
+    cy: f32,
+    ask: &AskUi,
+    anim_secs: f32,
+    base_accent: Rgba,
+) {
+    let calm = comp.reduced_motion.get();
+    let t = if calm { 0.0 } else { anim_secs };
+    let (cw, ch) = (32.0_f32, 24.0_f32);
+    let (l, top, r, bot) = (cx - cw * 0.5, cy - ch * 0.5, cx + cw * 0.5, cy + ch * 0.5);
+
+    let eye_col = match ask.status {
+        Status::Busy => Rgba::hex(0x818CF8, 1.0),
+        Status::Reply(_) => Rgba::hex(0x34D399, 1.0),
+        Status::Failed(_) => Rgba::hex(0xFF453A, 1.0),
+        Status::Idle => base_accent,
+    };
+
+    // Dark Liquid Glass mini capsule + subtle expression-tinted specular rim.
+    comp.fill_squircle((l, top, r, bot), ch * 0.5, Rgba::new(0.05, 0.06, 0.09, 0.95));
+    comp.stroke_squircle((l, top, r, bot), ch * 0.5, 1.0, eye_col.fade(0.26));
+    comp.stroke_squircle(
+        (l + 0.5, top + 0.5, r - 0.5, bot - 0.5),
+        ch * 0.5 - 0.5,
+        0.75,
+        colors::GLASS_SPECULAR.with_alpha(0.16),
+    );
+
+    let eye_sep = 5.6_f32;
+    match ask.status {
+        Status::Busy => {
+            // Thinking / Translating: violet-blue pulsing eyes glancing upward.
+            let pulse = if calm { 1.0 } else { 1.0 + (t * 6.5).sin() * 0.08 };
+            let ox = if calm { 0.0 } else { (t * 2.5).sin() * 2.4 };
+            let oy = -1.6 + if calm { 0.0 } else { (t * 5.0).cos() * 0.45 };
+            for side in [-1.0_f32, 1.0] {
+                draw_mini_glow_eye(
+                    comp,
+                    cx + side * eye_sep + ox,
+                    cy + oy,
+                    5.4 * pulse,
+                    4.4 * pulse,
+                    eye_col,
+                );
+            }
+        }
+        Status::Reply(_) => {
+            // Answer ready: joyful glowing upward arcs (^ ^) with emerald-cyan glow.
+            let bounce = if calm { 0.0 } else { -(t * 6.2).sin().abs() * 0.8 };
+            let yb = cy + 1.2 + bounce;
+            for side in [-1.0_f32, 1.0] {
+                let ex = cx + side * eye_sep;
+                let mut pts = [(0.0_f32, 0.0_f32); 7];
+                for (i, p) in pts.iter_mut().enumerate() {
+                    let u = (i as f32 / 6.0) * 2.0 - 1.0;
+                    *p = (ex + u * 3.1, yb - (1.0 - u * u) * 2.6);
+                }
+                comp.stroke_polyline(&pts, 4.4, eye_col.fade(0.20), false);
+                comp.stroke_polyline(&pts, 1.9, eye_col.fade(0.96), false);
+                comp.stroke_polyline(&pts, 0.8, Rgba::new(1.0, 1.0, 1.0, 0.45), false);
+            }
+        }
+        Status::Failed(_) => {
+            // Error: cute asymmetrical surprised red eyes.
+            let shiver = if calm { 0.0 } else { (t * 16.0).sin() * 0.35 };
+            draw_mini_glow_eye(comp, cx - eye_sep + shiver, cy - 0.2, 6.0, 6.4, eye_col);
+            draw_mini_glow_eye(comp, cx + eye_sep + shiver, cy + 0.3, 4.6, 4.4, eye_col);
+        }
+        Status::Idle => {
+            let blink = if calm { 1.0 } else { ask_blink(t) };
+            let typing = !ask.input.is_empty();
+            let ox = if typing {
+                2.5
+            } else if calm {
+                0.0
+            } else {
+                (t * 0.8).sin() * 1.1
+            };
+            let oy = if typing {
+                ((ask.input.text().len() as f32) * 0.85).sin() * 0.55
+            } else if calm {
+                0.0
+            } else {
+                (t * 2.1).sin() * 0.4
+            };
+            for side in [-1.0_f32, 1.0] {
+                let persp = 1.0 + (ox / 3.0) * side * 0.06;
+                let w = 5.6 * persp;
+                let h = (5.4 * persp * blink).max(1.2);
+                draw_mini_glow_eye(comp, cx + side * eye_sep + ox, cy + oy, w, h, eye_col);
+            }
+        }
+    }
+}
+
 fn draw_body(
     comp: &NativeCompositor,
     pill: &PillRect,
     ask: &AskUi,
     input_focused: bool,
     ui: &Ui<'_>,
+    anim_secs: f32,
+    accent: Rgba,
 ) -> AskHits {
     let left = pill.left + dl::INSET;
     let right = pill.right() - dl::INSET;
@@ -431,8 +570,8 @@ fn draw_body(
         fill_t(ui.hover_t("ask.field", f).max(input_focused as u8 as f32)),
     );
     let cy = fy + dl::ASK_FIELD_H * 0.5;
-    icons::draw(comp, Icon::Search, (f.left + 20.0, cy), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
-    let (il, ir) = (f.left + 38.0, f.right - 16.0);
+    draw_ask_mascot_avatar(comp, f.left + 22.0, cy, ask, anim_secs, accent);
+    let (il, ir) = (f.left + 46.0, f.right - 16.0);
     let placeholder = if ask.translate {
         "Type text to translate"
     } else if ask.context.is_some() {

@@ -398,6 +398,13 @@ pub fn emit_input_language_hud(bus: &EventBus, settings: &SettingsState, label: 
 /// Spawn background watchers for Brightness (`RegisterPowerSettingNotification`),
 /// Battery (`GetSystemPowerStatus`), Wi-Fi (`NetworkInformation`), and Bluetooth (`BTHENUM`).
 pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStore>) {
+    // 0. Windows native Volume/Brightness OSD suppressor + WASAPI external volume watcher.
+    crate::platform::windows_osd::spawn_windows_osd_suppressor(Arc::clone(&settings_store));
+    crate::platform::windows_osd::spawn_wasapi_volume_watcher(
+        bus.clone(),
+        Arc::clone(&settings_store),
+    );
+
     // 1. Brightness watcher (dedicated Win32 message window for WM_POWERBROADCAST).
     {
         let bus = bus.clone();
@@ -645,6 +652,9 @@ fn run_brightness_listener(bus: EventBus, settings_store: Arc<SettingsStore>) {
                         .swap(true, std::sync::atomic::Ordering::Relaxed)
                     {
                         let settings = ctx.store.get();
+                        if crate::platform::windows_osd::should_suppress_osd_window(&settings) {
+                            crate::platform::windows_osd::suppress_windows_osd_now();
+                        }
                         if hud_enabled(&settings, "brightness") {
                             let val = (pct.min(100) as f32) / 100.0;
                             let at_bound = if pct == 0 {

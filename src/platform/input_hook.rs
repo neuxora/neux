@@ -46,11 +46,15 @@ fn run_win32_input_hook(
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
         GetWindowThreadProcessId, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-        HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_SYSKEYDOWN,
+        HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+        WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     use crate::platform::system_hud::{
-        emit_caps_lock_hud, emit_input_language_hud, emit_volume_hud,
+        emit_caps_lock_hud, emit_input_language_hud, emit_volume_hud, HudEventPayload,
+    };
+    use crate::platform::windows_osd::{
+        adjust_wasapi_volume, should_suppress_volume_key, toggle_wasapi_mute, volume_step_fraction,
     };
 
     const HOTKEY_ASK_XARR: i32 = 0x4E41; // Ctrl+Alt+Space
@@ -107,13 +111,53 @@ fn run_win32_input_hook(
     ) -> LRESULT {
         if n_code >= 0 {
             let msg = wparam.0 as u32;
-            if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-                let vk = kb.vkCode as u16;
+            let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let vk = kb.vkCode as u16;
 
+            // Swallow matching key-up for intercepted hardware volume keys so Windows/apps never see an orphan keyup.
+            if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                && (vk == VK_VOLUME_UP.0 || vk == VK_VOLUME_DOWN.0 || vk == VK_VOLUME_MUTE.0)
+            {
                 if let Some(ctx) = HOOK_CTX.get() {
-                    // 1. Volume keys -> delayed WASAPI query + HUD event
+                    if should_suppress_volume_key(&ctx.settings_store.get()) {
+                        return LRESULT(1);
+                    }
+                }
+            }
+
+            if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                if let Some(ctx) = HOOK_CTX.get() {
+                    // 1. Volume keys -> either intercept & control WASAPI directly (0ms flicker, hides native OSD)
+                    //    or pass through to Windows with a delayed WASAPI query.
                     if vk == VK_VOLUME_UP.0 || vk == VK_VOLUME_DOWN.0 || vk == VK_VOLUME_MUTE.0 {
+                        let settings = ctx.settings_store.get();
+                        if should_suppress_volume_key(&settings) {
+                            let step = volume_step_fraction(&settings);
+                            let bus_clone = ctx.bus.clone();
+                            let is_up = vk == VK_VOLUME_UP.0;
+                            let is_down = vk == VK_VOLUME_DOWN.0;
+                            std::thread::spawn(move || {
+                                let res = if is_up {
+                                    adjust_wasapi_volume(step)
+                                } else if is_down {
+                                    adjust_wasapi_volume(-step)
+                                } else {
+                                    toggle_wasapi_mute().map(|(l, m)| (l, m, None))
+                                };
+                                if let Some((level, muted, at_bound)) = res {
+                                    bus_clone.emit(AppEvent::Hud(HudEventPayload {
+                                        kind: "volume".to_string(),
+                                        value: level,
+                                        muted: Some(muted),
+                                        active: None,
+                                        label: Some(format!("{}%", (level * 100.0).round() as u32)),
+                                        at_bound,
+                                    }));
+                                }
+                            });
+                            return LRESULT(1); // consume key so Windows native volume OSD never opens
+                        }
+
                         let dir = if vk == VK_VOLUME_UP.0 {
                             Some(1)
                         } else if vk == VK_VOLUME_DOWN.0 {

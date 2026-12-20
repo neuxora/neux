@@ -33,7 +33,7 @@ pub fn switcher_labels(section: Section) -> &'static [&'static str] {
     match section {
         Section::General => &GENERAL_MODES,
         Section::Dock => &DOCK_MODES,
-        Section::Notch => &["Idle", "Music", "HUD", "Popup", "Activity"],
+        Section::Notch => &["Idle", "Mascot", "Music", "HUD", "Popup", "Activity"],
         Section::Media => &MEDIA_MODES,
         Section::Productivity => &PRODUCTIVITY_MODES,
         Section::Widgets => &WIDGETS_MODES,
@@ -93,6 +93,7 @@ pub struct HeroCtx<'a> {
     pub win_light: Option<bool>,
     pub logo: Option<&'a ID2D1Bitmap>,
     pub update_status_label: &'a str,
+    pub anim_secs: f32,
 }
 
 fn str_at<'a>(json: &'a Value, path: &str, default: &'a str) -> &'a str {
@@ -622,14 +623,29 @@ fn draw_notch_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     let mode = PreviewMode::from_index(ctx.mode_idx).unwrap_or(PreviewMode::Idle);
     let cy = (rect.1 + rect.3) * 0.5;
     let sh = rect.3 - rect.1;
+    let mascot_idle_on = bool_at(ctx.json, "/general/mascotIdle", true);
+    let mascot_base = if theme_id == "custom" {
+        custom_accent
+    } else {
+        Rgba::hex(0x38BDF8, 1.0)
+    };
+    let mut mascot_expr_tag: Option<&'static str> = None;
+
     match mode {
         PreviewMode::Idle => {
-            p.text("9:41", Rect::new(rect.0 + 13.0, rect.1, 48.0, sh), &p.f.small, fg_col);
-            p.fill_circle(rect.2 - 30.0, cy, 3.0, D4::TOGGLE_ON);
-            for (idx, h) in [6.0f32, 10.0, 7.0].iter().enumerate() {
-                let bx = rect.2 - 20.0 + idx as f32 * 4.0;
-                p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.0, *h), 1.0, fg_col.with_alpha(0.82));
+            if mascot_idle_on {
+                draw_hero_mascot_eyes(p, rect, mascot_base, ctx.anim_secs, false);
+            } else {
+                p.text("9:41", Rect::new(rect.0 + 13.0, rect.1, 48.0, sh), &p.f.small, fg_col);
+                p.fill_circle(rect.2 - 30.0, cy, 3.0, D4::TOGGLE_ON);
+                for (idx, h) in [6.0f32, 10.0, 7.0].iter().enumerate() {
+                    let bx = rect.2 - 20.0 + idx as f32 * 4.0;
+                    p.fill_rr(Rect::new(bx, cy - h * 0.5, 2.0, *h), 1.0, fg_col.with_alpha(0.82));
+                }
             }
+        }
+        PreviewMode::Mascot => {
+            mascot_expr_tag = Some(draw_hero_mascot_eyes(p, rect, mascot_base, ctx.anim_secs, true));
         }
         PreviewMode::Music => {
             let art = Rect::new(rect.0 + 10.0, cy - 9.0, 18.0, 18.0);
@@ -694,10 +710,137 @@ fn draw_notch_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         _ => "Obsidian",
     };
     let _ = PREVIEW_MODES;
-    if glass {
+    if let Some(expr) = mascot_expr_tag {
+        format!("{shape_name} \u{00B7} {expr}")
+    } else if glass {
         format!("{shape_name} \u{00B7} {theme_name} {tint_u8}%")
     } else {
         format!("{shape_name} \u{00B7} {theme_name}")
+    }
+}
+
+fn draw_hero_glow_eye(p: &Painter, cx: f32, cy: f32, w: f32, h: f32, col: Rgba) {
+    let r = (w.min(h) * 0.42).max(1.2);
+    for (pad, ga) in [(6.0_f32, 0.08_f32), (3.2, 0.16), (1.4, 0.26)] {
+        p.fill_rr(
+            Rect::new(cx - w * 0.5 - pad, cy - h * 0.5 - pad * 0.8, w + pad * 2.0, h + pad * 1.6),
+            (r + pad * 0.6).min(w * 0.5 + pad).min(h * 0.5 + pad * 0.8),
+            col.with_alpha(ga),
+        );
+    }
+    p.fill_rr(Rect::new(cx - w * 0.5, cy - h * 0.5, w, h), r, col.with_alpha(0.96));
+    if h >= 5.0 && w >= 8.0 {
+        let iw = (w - 5.0).max(3.0);
+        let ih = (h * 0.34).clamp(1.8, 4.5);
+        p.fill_rr(
+            Rect::new(cx - iw * 0.5, cy - h * 0.5 + 1.8, iw, ih),
+            ih * 0.5,
+            Rgba::hex(0xFFFFFF, 0.30),
+        );
+    }
+}
+
+/// Draw animated Emo/Cozmo-style glowing mascot eyes inside the Notch Hero Preview pill.
+/// When `cycle_expressions` is true, cycles smoothly every 2.0s through all 6 expressions
+/// and returns the active expression label for the caption badge.
+fn draw_hero_mascot_eyes(
+    p: &Painter,
+    rect: (f32, f32, f32, f32),
+    base_col: Rgba,
+    t: f32,
+    cycle_expressions: bool,
+) -> &'static str {
+    let cx = (rect.0 + rect.2) * 0.5;
+    let cy = (rect.1 + rect.3) * 0.5;
+    let eye_sep = 20.0_f32;
+    let phase = if cycle_expressions {
+        ((t / 2.2) as usize) % 6
+    } else {
+        0
+    };
+
+    let blink = {
+        let b = t % 3.5;
+        if b < 0.16 {
+            1.0 - 0.88 * ((b / 0.16) * std::f32::consts::PI).sin()
+        } else {
+            1.0
+        }
+    };
+
+    match phase {
+        1 => {
+            // Happy (Hover): glowing curved arcs (^ ^).
+            let col = Rgba::hex(0x67E8F9, 1.0);
+            let bounce = -(t * 7.0).sin().abs() * 1.1;
+            for side in [-1.0_f32, 1.0] {
+                let ex = cx + side * eye_sep;
+                let yb = cy + 2.0 + bounce;
+                for i in 0..7 {
+                    let u = (i as f32 / 6.0) * 2.0 - 1.0;
+                    let px = ex + u * 8.2;
+                    let py = yb - (1.0 - u * u) * 5.8;
+                    p.fill_circle(px, py, 3.6, col.with_alpha(0.14));
+                    p.fill_circle(px, py, 1.8, col.with_alpha(0.95));
+                }
+            }
+            "Happy"
+        }
+        2 => {
+            // Focus (Pomodoro): violet-blue narrowed eyes.
+            let col = Rgba::hex(0x818CF8, 1.0);
+            for side in [-1.0_f32, 1.0] {
+                draw_hero_glow_eye(p, cx + side * eye_sep, cy, 19.0, 9.5, col);
+            }
+            "Focus"
+        }
+        3 => {
+            // Sparkle (Charger / Alert): emerald-cyan wide eyes with bright star dots.
+            let col = Rgba::hex(0x34D399, 1.0);
+            let pulse = 1.0 + (t * 9.0).sin() * 0.05;
+            for side in [-1.0_f32, 1.0] {
+                let ex = cx + side * eye_sep;
+                draw_hero_glow_eye(p, ex, cy, 19.0 * pulse, 15.0 * pulse, col);
+                let sr = 2.4 + (t * 11.0 + side).sin() * 0.6;
+                p.fill_circle(ex - 2.2, cy - 1.8, sr, Rgba::hex(0xFFFFFF, 0.92));
+                p.fill_circle(ex + 3.8, cy + 2.6, sr * 0.5, Rgba::hex(0xFFFFFF, 0.85));
+            }
+            "Sparkle"
+        }
+        4 => {
+            // Surprised (Max Volume): asymmetrical wide sky-cyan eyes.
+            let col = Rgba::hex(0x7DD3FC, 1.0);
+            let pop = 1.0 + (t * 13.0).sin() * 0.04;
+            draw_hero_glow_eye(p, cx - eye_sep, cy - 0.3, 19.0 * pop, 16.0 * pop, col);
+            draw_hero_glow_eye(p, cx + eye_sep, cy + 0.5, 14.5 * pop, 12.0 * pop, col);
+            "Surprised"
+        }
+        5 => {
+            // Sleepy: half-closed drooping eyes + tiny "z".
+            let bob = (t * 1.4).sin() * 0.6;
+            for side in [-1.0_f32, 1.0] {
+                draw_hero_glow_eye(p, cx + side * eye_sep, cy + 1.5 + bob, 18.5, 5.2, base_col.with_alpha(0.82));
+            }
+            p.text(
+                "z",
+                Rect::new(cx + eye_sep + 11.0, rect.1 + 1.0, 14.0, 14.0),
+                &p.f.small,
+                base_col.with_alpha(0.82),
+            );
+            "Sleepy"
+        }
+        _ => {
+            // Idle & Glance: blinking glowing squircle eyes with gentle autonomous glance.
+            let gx = (t * 1.1).sin() * 5.0;
+            let gy = (t * 2.1).sin() * 0.6;
+            for side in [-1.0_f32, 1.0] {
+                let persp = 1.0 + (gx / 5.0) * side * 0.05;
+                let w = 18.0 * persp;
+                let h = (14.0 * persp * blink).max(2.0);
+                draw_hero_glow_eye(p, cx + side * eye_sep + gx, cy + gy, w, h, base_col);
+            }
+            "Idle"
+        }
     }
 }
 

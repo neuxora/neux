@@ -501,6 +501,8 @@ struct Win {
     hero_mode_pos: f32,
     /// Hovered segment index inside the sticky Live Hero Preview switcher.
     hover_hero: Option<usize>,
+    /// Timestamp when Settings window opened (drives live hero mascot preview animation).
+    opened_at: Instant,
     /// True when Settings window is rendering in Light Mode (`SettingsPalette::light()`).
     is_light_mode: bool,
     /// Cached Windows `AppsUseLightTheme` value.
@@ -2170,6 +2172,11 @@ impl Win {
                 win_light: self.win_light_theme,
                 logo: self.gfx.logo.as_ref(),
                 update_status_label: &self.status,
+                anim_secs: if self.reduced_motion {
+                    0.0
+                } else {
+                    self.opened_at.elapsed().as_secs_f32()
+                },
             };
             hero_preview::draw_hero_card(&p, sections::hero_rect(), self.section, &hero_ctx);
         }
@@ -2177,12 +2184,25 @@ impl Win {
         // Sticky translucent right-pane header drawn over scrolled cards.
         self.draw_sticky_header(&p);
 
+        let mascot_hero_anim = !searching
+            && !self.reduced_motion
+            && self.section == Section::Notch
+            && (self.preview_mode == PreviewMode::Mascot
+                || (self.preview_mode == PreviewMode::Idle
+                    && sections::json_at(&self.json, "/general/mascotIdle")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true)));
+
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
-            // Keep frames coming only while a spring, smooth scroll, or icon effect is moving (idle = 0 % CPU).
-            if self.motion.is_animating() || self.has_active_icon_anims() || self.scroll_animating {
+            // Keep frames coming only while a spring, smooth scroll, icon effect, or live mascot hero preview is active (idle = 0 % CPU).
+            if self.motion.is_animating()
+                || self.has_active_icon_anims()
+                || self.scroll_animating
+                || mascot_hero_anim
+            {
                 let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
             } else {
                 let _ = KillTimer(self.hwnd, TIMER_ANIM);
@@ -2867,6 +2887,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             hero_modes: [0; SECTIONS.len()],
             hero_mode_pos: 0.0,
             hover_hero: None,
+            opened_at: Instant::now(),
             is_light_mode,
             win_light_theme,
             manual_update_check: false,
@@ -3204,7 +3225,7 @@ mod tests {
     #[test]
     fn preview_modes_have_distinct_labels_and_valid_shells() {
         let labels: Vec<&str> = PREVIEW_MODES.iter().map(|m| m.label()).collect();
-        assert_eq!(labels, ["Idle", "Music", "HUD", "Popup", "Activity"]);
+        assert_eq!(labels, ["Idle", "Mascot", "Music", "HUD", "Popup", "Activity"]);
         for mode in PREVIEW_MODES {
             let (w, h) = mode.shell_size();
             assert!(w >= 150.0 && w <= 260.0, "shell width out of range for {mode:?}: {w}");

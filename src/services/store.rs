@@ -101,6 +101,8 @@ pub struct GeneralSettings {
     /// "auto" | "100" | "115" | "130" | "150"
     pub size: String,
     pub minimal: bool,
+    /// When idle, display a normal Dynamic Island filled purely with the animated expressive mascot face.
+    pub mascot_idle: bool,
     /// Show compact CPU/Net telemetry in the idle pill.
     pub compact_sys_pulse: bool,
     pub mascot: bool,
@@ -157,6 +159,7 @@ impl Default for GeneralSettings {
             language: "en".to_string(),
             size: "auto".to_string(),
             minimal: true,
+            mascot_idle: true,
             compact_sys_pulse: false,
             mascot: true,
             live_activities: true,
@@ -312,6 +315,10 @@ pub struct HudSettings {
     pub popup_battery: bool,
     pub popup_wifi: bool,
     pub popup_bluetooth: bool,
+    /// Suppress native Windows volume & brightness OSD flyouts when Neux HUD is active.
+    pub hide_windows_osd: bool,
+    /// Volume change step in percent (2, 4, or 5) when Neux intercepts hardware volume keys.
+    pub volume_step: u8,
 }
 
 impl Default for HudSettings {
@@ -324,6 +331,8 @@ impl Default for HudSettings {
             popup_battery: true,
             popup_wifi: true,
             popup_bluetooth: true,
+            hide_windows_osd: true,
+            volume_step: 2,
         }
     }
 }

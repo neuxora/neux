@@ -113,7 +113,7 @@ mod win_app {
     use crate::services::ask as ask_svc;
     use crate::render::tokens::{
         FLOATING_TOP_OFFSET, PILL_COMPACT_IDLE, PILL_COMPACT_LYRICS, PILL_COMPACT_MEDIA,
-        PILL_EXPANDED, PILL_HUD, PILL_MINIMAL, PILL_POPUP, PILL_REMINDER,
+        PILL_EXPANDED, PILL_HUD, PILL_MASCOT_IDLE, PILL_MINIMAL, PILL_POPUP, PILL_REMINDER,
     };
     use crate::render::ui_compact::{draw_compact_pill, CompactViewModel};
     use crate::render::tokens::shelf_layout::DRAG_THRESHOLD;
@@ -218,6 +218,8 @@ mod win_app {
         activities: crate::services::activities::Activities,
         // ---- C2: Today / Widgets Hub / Prayer runtime state ----
         notif_svc: Arc<NotificationService>,
+        /// Transient expressive mascot reaction (Sparkle / Surprised) + expiry timestamp.
+        mascot_reaction: Option<(crate::render::ui_compact::MascotReaction, Instant)>,
         /// Raw (unredacted) Windows notifications; privacy is applied at render time.
         notifications: Vec<NotificationItem>,
         notifs_initialized: bool,
@@ -961,6 +963,8 @@ mod win_app {
                 } else {
                     (1, PILL_COMPACT_MEDIA)
                 }
+            } else if self.settings.general.mascot_idle {
+                (1, PILL_MASCOT_IDLE)
             } else if self.settings.general.minimal {
                 (2, PILL_MINIMAL)
             } else {
@@ -994,11 +998,61 @@ mod win_app {
                 5
             } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
                 6 + self.settings.music.compact_lyrics as u8
+            } else if self.settings.general.mascot_idle {
+                11
             } else if self.settings.general.minimal {
                 8
             } else {
                 9
             }
+        }
+
+        fn trigger_mascot_reaction(
+            &mut self,
+            reaction: crate::render::ui_compact::MascotReaction,
+            secs: f32,
+        ) {
+            self.mascot_reaction = Some((reaction, Instant::now() + std::time::Duration::from_secs_f32(secs)));
+            self.ensure_anim_timer();
+        }
+
+        fn active_mascot_reaction(&mut self) -> Option<(crate::render::ui_compact::MascotReaction, f32)> {
+            let (kind, until) = self.mascot_reaction?;
+            let now = Instant::now();
+            if now >= until {
+                self.mascot_reaction = None;
+                return None;
+            }
+            let rem = until.duration_since(now).as_secs_f32();
+            Some((kind, (rem / 0.35).clamp(0.0, 1.0)))
+        }
+
+        /// Normalized cursor gaze `(-1..=1, -1..=1)` toward the pointer when within 300 logical px.
+        fn compute_mascot_gaze(&self, pill: &PillRect) -> (f32, f32) {
+            use windows::Win32::Foundation::{POINT, RECT};
+            use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+            let mut pt = POINT::default();
+            let mut wr = RECT::default();
+            unsafe {
+                if GetCursorPos(&mut pt).is_err() || GetWindowRect(self.hwnd, &mut wr).is_err() {
+                    return (0.0, 0.0);
+                }
+            }
+            let scale = self.compositor.effective_scale.max(0.5);
+            let lx = (pt.x - wr.left) as f32 / scale;
+            let ly = (pt.y - wr.top) as f32 / scale;
+            let cx = pill.left + pill.width * 0.5;
+            let cy = pill.top + pill.height * 0.5;
+            let dx = lx - cx;
+            let dy = ly - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > 300.0 {
+                return (0.0, 0.0);
+            }
+            let weight = (1.0 - (dist / 300.0)).clamp(0.0, 1.0);
+            let gx = (dx / 120.0).clamp(-1.0, 1.0) * weight;
+            let gy = (dy / 90.0).clamp(-1.0, 1.0) * weight;
+            (gx, gy)
         }
 
         fn sync_target_springs(&mut self) {
@@ -1913,6 +1967,10 @@ mod win_app {
             if self.settings.appearance.reduced_motion {
                 return false;
             }
+            // Live Ask Neuxie mascot avatar animation (blinking, thinking pulse, reply joy).
+            if self.ask.is_some() {
+                return true;
+            }
             // Keep 60 fps icon animations alive while transient HUD, Popup, Peek, or quick pills are visible.
             if self.active_hud.is_some()
                 || self.active_popup.is_some()
@@ -1935,11 +1993,13 @@ mod win_app {
             if self.mode == 3 && self.activities.spinner_visible(self.settings.general.live_activities) {
                 return true;
             }
-            // Gentle mascot breathing in compact idle mode.
-            if !self.overlay_state.is_expanded()
-                && !self.settings.general.minimal
-                && self.settings.general.mascot
-                && !self.media.has_session
+            // Gentle mascot breathing / Full Mascot Idle face animation in compact idle mode.
+            if self.settings.general.island_enabled
+                && !self.overlay_state.fullscreen_hidden.load(Ordering::Relaxed)
+                && !self.overlay_state.is_expanded()
+                && (self.settings.general.mascot_idle
+                    || (!self.settings.general.minimal && self.settings.general.mascot))
+                && (!self.media.has_session || !self.media.playing)
                 && self.active_hud.is_none()
                 && self.active_popup.is_none()
             {
@@ -2361,13 +2421,14 @@ mod win_app {
                 } else {
                     ""
                 };
+                let mascot_idle_active = self.settings.general.mascot_idle;
                 let compact_fx = crate::render::ui_compact::CompactFx::compute(
                     &mut self.motion,
                     &crate::render::ui_compact::FxInput {
                         hud: self.active_hud.is_some(),
                         popup: self.active_popup.is_some(),
                         music,
-                        minimal: self.settings.general.minimal,
+                        minimal: !mascot_idle_active && self.settings.general.minimal,
                         playing: self.media.playing,
                         display: fx_display,
                         t: anim_secs,
@@ -2415,9 +2476,22 @@ mod win_app {
                     }
                     w.map(|x| x.clamp(0.0, 1.0))
                 });
+                let mascot_gaze = if mascot_idle_active && !self.settings.appearance.reduced_motion {
+                    let (tx, ty) = self.compute_mascot_gaze(&pill);
+                    let gx = self.motion.spring("m.gx", tx, MotionPreset::Content);
+                    let gy = self.motion.spring("m.gy", ty, MotionPreset::Content);
+                    (gx, gy)
+                } else {
+                    (0.0, 0.0)
+                };
+                let mascot_reaction = self.active_mascot_reaction();
                 let vm = CompactViewModel {
                     mood_w,
                     caffeine_active: self.caffeine.is_active(),
+                    mascot_idle: mascot_idle_active,
+                    pointer_inside: self.pointer_inside,
+                    mascot_gaze,
+                    mascot_reaction,
                     fx: &compact_fx,
                     ring_progress: self.pages.ring_progress(&self.settings),
                     focus_label: focus_label.as_deref(),
@@ -2614,8 +2688,22 @@ mod win_app {
                         hover: self.hover_logical,
                         press: self.press_logical,
                     };
+                    let ask_accent = if notch_theme.id == crate::render::tokens::NotchThemeId::Custom {
+                        notch_theme.accent
+                    } else {
+                        crate::render::tokens::Rgba::hex(0x38BDF8, 1.0)
+                    };
                     let hits = self.compositor.with_light_ink_remap(notch_theme.is_light, || unsafe {
-                        askui::draw(&self.compositor, &pill, a, focused, &ui, expanded_opacity)
+                        askui::draw(
+                            &self.compositor,
+                            &pill,
+                            a,
+                            focused,
+                            &ui,
+                            expanded_opacity,
+                            anim_secs,
+                            ask_accent,
+                        )
                     });
                     a.hits = hits;
                 }
@@ -2716,10 +2804,15 @@ mod win_app {
                         if let Some(v) = rubber_band_kick(hud.at_bound.as_deref()) {
                             self.springs.hud_bounce.velocity = v;
                             self.springs.hud_bounce.set_target(0.0, SpringPreset::Hud);
+                            self.trigger_mascot_reaction(
+                                crate::render::ui_compact::MascotReaction::Surprised,
+                                2.0,
+                            );
                         }
                         self.active_hud = Some(hud);
                         // Newest wins: a HUD replaces any popup.
                         self.active_popup = None;
+                        self.sync_island_visibility();
                         unsafe {
                             let _ = KillTimer(self.hwnd, TIMER_POPUP_DISMISS);
                             // SetTimer on an existing id restarts the 1400ms countdown.
@@ -2753,6 +2846,12 @@ mod win_app {
                         }
                         let p_is_card = crate::platform::system_hud::is_bluetooth_card(&p)
                             || crate::platform::system_hud::is_charging_card(&p);
+                        if p_is_card || p_is_notif {
+                            self.trigger_mascot_reaction(
+                                crate::render::ui_compact::MascotReaction::Sparkle,
+                                3.0,
+                            );
+                        }
                         self.active_popup = Some(p);
                         self.active_hud = None;
                         unsafe {
@@ -3718,6 +3817,7 @@ mod win_app {
         }
 
         fn shutdown_dock_and_restore_shell(&mut self) {
+            crate::platform::windows_osd::shutdown_windows_osd_suppressor();
             if let Some(mut dock) = self.dock.take() {
                 dock.shutdown();
             }
@@ -3726,12 +3826,29 @@ mod win_app {
 
         fn sync_island_visibility(&self) {
             let fs_hidden = self.overlay_state.fullscreen_hidden.load(Ordering::Relaxed);
-            let show = self.settings.general.island_enabled && !fs_hidden;
+            let hud_peek = self.active_hud.as_ref().is_some_and(|h| {
+                (h.kind == "volume" || h.kind == "brightness") && self.settings.hud.hide_windows_osd
+            });
+            let show = self.settings.general.island_enabled && (!fs_hidden || hud_peek);
             unsafe {
                 let _ = ShowWindow(
                     self.hwnd,
                     if show { SW_SHOWNOACTIVATE } else { SW_HIDE },
                 );
+                if show && fs_hidden && hud_peek {
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    };
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
             }
         }
 
@@ -4205,7 +4322,9 @@ mod win_app {
                 .appearance
                 .notch_style
                 .eq_ignore_ascii_case("floating");
-            let init_pill = if settings.general.minimal {
+            let init_pill = if settings.general.mascot_idle {
+                PILL_MASCOT_IDLE
+            } else if settings.general.minimal {
                 PILL_MINIMAL
             } else {
                 PILL_COMPACT_IDLE
@@ -4265,6 +4384,7 @@ mod win_app {
                 pages: PagesRuntime::new(&settings),
                 pending_focus: None,
                 notif_svc: Arc::clone(&notif_svc),
+                mascot_reaction: None,
                 notifications: Vec::new(),
                 notifs_initialized: false,
                 agenda: Arc::new(AgendaStore::new()),
@@ -4754,6 +4874,7 @@ mod win_app {
                         TIMER_HUD_DISMISS => {
                             let _ = KillTimer(hwnd, TIMER_HUD_DISMISS);
                             app.active_hud = None;
+                            app.sync_island_visibility();
                             app.sync_target_springs();
                             app.render_frame();
                         }
@@ -4844,7 +4965,7 @@ mod win_app {
                     let inside = app.current_pill_rect().contains_logical(lx, ly);
                     if inside && !app.pointer_inside {
                         app.pointer_inside = true;
-                        app.ensure_anim_timer(); // hover bump
+                        app.ensure_anim_timer(); // hover bump / happy eyes
                         let _ = KillTimer(hwnd, TIMER_HOVER_CLOSE);
                         if !app.overlay_state.is_expanded()
                             && !app.settings.appearance.open_click

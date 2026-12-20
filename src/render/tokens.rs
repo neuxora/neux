@@ -72,6 +72,13 @@ pub const NOTCH_COMPACT_H: f32 = 32.0;
 pub const PILL_COMPACT_H: f32 = 34.0;
 
 // ---- Size table (design-spec §2, scaled ~0.8 in D5, compact slides in D8, natural notch in D10) ----
+/// Full Mascot Idle Dynamic Island: normal compact capsule filled purely with the animated face.
+pub const PILL_MASCOT_IDLE: PillGeometry = PillGeometry {
+    width: 152.0,
+    height: NOTCH_COMPACT_H,
+    corner_radius: 12.0,
+};
+
 pub const PILL_MINIMAL: PillGeometry = PillGeometry {
     width: 112.0,
     height: 22.0,

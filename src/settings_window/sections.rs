@@ -92,14 +92,16 @@ pub enum Action {
 pub enum PreviewMode {
     #[default]
     Idle,
+    Mascot,
     Music,
     Hud,
     Popup,
     Activity,
 }
 
-pub const PREVIEW_MODES: [PreviewMode; 5] = [
+pub const PREVIEW_MODES: [PreviewMode; 6] = [
     PreviewMode::Idle,
+    PreviewMode::Mascot,
     PreviewMode::Music,
     PreviewMode::Hud,
     PreviewMode::Popup,
@@ -111,6 +113,7 @@ impl PreviewMode {
     pub fn label(self) -> &'static str {
         match self {
             PreviewMode::Idle => "Idle",
+            PreviewMode::Mascot => "Mascot",
             PreviewMode::Music => "Music",
             PreviewMode::Hud => "HUD",
             PreviewMode::Popup => "Popup",
@@ -121,10 +124,11 @@ impl PreviewMode {
     pub fn index(self) -> usize {
         match self {
             PreviewMode::Idle => 0,
-            PreviewMode::Music => 1,
-            PreviewMode::Hud => 2,
-            PreviewMode::Popup => 3,
-            PreviewMode::Activity => 4,
+            PreviewMode::Mascot => 1,
+            PreviewMode::Music => 2,
+            PreviewMode::Hud => 3,
+            PreviewMode::Popup => 4,
+            PreviewMode::Activity => 5,
         }
     }
 
@@ -136,6 +140,7 @@ impl PreviewMode {
     pub fn shell_size(self) -> (f32, f32) {
         match self {
             PreviewMode::Idle => (168.0, 28.0),
+            PreviewMode::Mascot => (156.0, 30.0),
             PreviewMode::Music => (216.0, 30.0),
             PreviewMode::Hud => (208.0, 30.0),
             PreviewMode::Popup => (232.0, 38.0),
@@ -300,6 +305,7 @@ pub const MODE_OPTS: Opts = &[
     ("Specific", "specific"),
 ];
 const LEAD_OPTS: Opts = &[("Off", "0.0"), ("0.3 s", "0.3"), ("0.6 s", "0.6"), ("1 s", "1.0")];
+const VOLUME_STEP_OPTS: Opts = &[("2%", "2"), ("4%", "4"), ("5%", "5")];
 const SNOOZE_OPTS: Opts = &[("5 min", "5"), ("10 min", "10"), ("15 min", "15")];
 const WEEK_OPTS: Opts = &[("Sunday", "false"), ("Monday", "true")];
 const VIEW_OPTS: Opts = &[("Month", "false"), ("Week", "true")];
@@ -432,6 +438,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             badged_toggle(Some("STARTUP & SIZE"), "Start with Windows", "/general/launchAtStartup", Icon::Storm, Rgba::hex(0x30D158, 1.0)),
             row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
             toggle("Minimal idle strip", "/general/minimal"),
+            toggle("Full mascot idle", "/general/mascotIdle"),
             toggle("Compact System Pulse", "/general/compactSysPulse"),
             badged_row(Some("DISPLAY & MONITOR"), "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS), Icon::Brightness, Rgba::hex(0x0A84FF, 1.0)),
             row("Monitor", Ctl::Monitor),
@@ -545,6 +552,8 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Alerts for hidden pages (such as Prayer or Water) are automatically muted.", Ctl::Info),
             badged_toggle(Some("HUD & POPUPS"), "Volume", "/hud/volume", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
             toggle("Brightness", "/hud/brightness"),
+            toggle("Hide Windows volume & brightness OSD", "/hud/hideWindowsOsd"),
+            row("Volume key step", Ctl::Seg("/hud/volumeStep", VOLUME_STEP_OPTS)),
             toggle("Caps Lock", "/hud/capsLock"),
             toggle("Input language", "/hud/inputLanguage"),
             toggle("Battery popup", "/hud/popupBattery"),
@@ -752,7 +761,7 @@ const CARD_GAP: f32 = 14.0;
 #[allow(dead_code)]
 pub const PREVIEW_CARD_H: f32 = 112.0;
 /// Width and height of the compact 5-mode pill switcher inside the Appearance live preview card.
-pub const PREVIEW_SWITCHER_W: f32 = 265.0;
+pub const PREVIEW_SWITCHER_W: f32 = 300.0;
 pub const PREVIEW_SWITCHER_H: f32 = 22.0;
 
 /// Compact 5-mode pill switcher anchored at the bottom-right of the Appearance live preview card.
