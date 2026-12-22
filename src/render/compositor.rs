@@ -1973,9 +1973,6 @@ mod win_impl {
             }
             let wide: Vec<u16> = s.encode_utf16().collect();
             let i = TextFormats::idx(style, align);
-            if wrapped {
-            } else {
-            }
             unsafe {
                 let layout = self
                     ._dwrite_factory
