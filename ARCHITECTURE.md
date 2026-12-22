@@ -78,6 +78,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 | `math.rs` | Safe recursive-descent arithmetic evaluator. |
 | `currency.rs` | Frankfurter currency conversion with offline fallback and cache. |
 | `translate.rs` | 25-language table and translation prompt builder. |
+| `i18n.rs` | Typed English/Bahasa Indonesia string table (`Language`, `Strings`, `strings`, `text`), settings language helpers (`language_from_settings`, `language_from_json`, `active_language`), and English fallback for empty entries. |
 | `lrclib.rs` | LRCLIB lyrics fetch and parsing. |
 | `ical.rs` | RFC 5545 `.ics` fetch/parse with `RRULE` recurrence. |
 | `agenda.rs` | Seven-day "This Week" agenda bucketing. |
@@ -163,6 +164,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 - `SettingsState` is serialized in camelCase with serde defaults and contains `general`, `display`, `appearance`, `pages`, `shortcuts`, `hud`, `music`, `shelf`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`, `askXarr`, `updates`, and `dock` (with a serde alias from legacy `taskbar`).
 - `migrate_settings(raw)` merges the raw JSON over a default `SettingsState`, upgrades `schemaVersion` to 2, renames legacy `taskbar` to `dock`, applies the schema-v2 default hidden pages when migrating from schema < 2, sanitizes values (clamps, enum validation, page order, shortcut tile padding), and auto-inserts the `shortcuts` page for older settings.
 - `SettingsStore` wraps the state in an `RwLock`. `update_patch(patch)` deep-merges a JSON patch, deserializes, sanitizes, and persists with `write_json_atomic` (write to `*.json.tmp`, then rename with a Windows-safe fallback). `export_to_path` and `import_from_path` support settings-only export/import; `replace_state` applies an already-migrated `SettingsState` atomically (used by `services/backup.rs` full restore).
+- `general.language` (`"en"` / `"id"`, default `"en"`) is normalized by `sanitize_settings`. UI surfaces read it at render time through `services/i18n.rs` (`strings(lang)`), so changing the language in Settings re-renders the window, tray menu, HUD/popup copy, and Update popup immediately via the existing `SettingsChanged`/`reload_json` path.
 - `app_data_dir()` resolves `%APPDATA%\Neux` (falling back to `%USERPROFILE%\AppData\Roaming\Neux` or `.neux`) and runs a one-time zero-loss migration from `%APPDATA%\XarrIsland`: it copies `settings.json`, `ai.key.bin`, and `data/` without deleting the legacy directory.
 - `local_data_dir()` resolves `%LOCALAPPDATA%\Neux` (falling back to `%USERPROFILE%\AppData\Local\Neux` or `%APPDATA%\Neux\local`).
 

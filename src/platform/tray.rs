@@ -2,6 +2,7 @@
 
 use crate::platform::events::{TrayCommand, WM_APP_TRAY};
 use crate::platform::monitors::MonitorInfo;
+use crate::services::i18n;
 use crate::services::store::SettingsState;
 
 const TRAY_ICON_ID: u32 = 1;
@@ -106,30 +107,32 @@ pub fn show_tray_context_menu(
         let style_menu = CreatePopupMenu().ok()?;
         let size_menu = CreatePopupMenu().ok()?;
         let display_menu = CreatePopupMenu().ok()?;
+        let lang = i18n::language_from_settings(settings);
+        let t = i18n::strings(lang);
 
         let checked = |b: bool| if b { MF_STRING | MF_CHECKED } else { MF_STRING | MF_UNCHECKED };
 
-        let lbl_settings = wide("Settings\u{2026}");
+        let lbl_settings = wide(t.tray_settings);
         let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS as usize, PCWSTR(lbl_settings.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
         // Minimal notch
-        let lbl = wide("Minimal notch");
+        let lbl = wide(t.tray_minimal_notch);
         let _ = AppendMenuW(menu, checked(settings.general.minimal), CMD_MINIMAL as usize, PCWSTR(lbl.as_ptr()));
 
         // Style submenu (Classic / Floating)
         let is_floating = settings.appearance.notch_style.eq_ignore_ascii_case("floating");
-        let lbl_c = wide("Classic (Top Edge)");
-        let lbl_f = wide("Floating (10px Offset)");
+        let lbl_c = wide(t.tray_classic_top_edge);
+        let lbl_f = wide(t.tray_floating_offset);
         let _ = AppendMenuW(style_menu, checked(!is_floating), CMD_STYLE_CLASSIC as usize, PCWSTR(lbl_c.as_ptr()));
         let _ = AppendMenuW(style_menu, checked(is_floating), CMD_STYLE_FLOATING as usize, PCWSTR(lbl_f.as_ptr()));
-        let lbl_style = wide("Notch Style");
+        let lbl_style = wide(t.tray_notch_style);
         let _ = AppendMenuW(menu, MF_POPUP, style_menu.0 as usize, PCWSTR(lbl_style.as_ptr()));
 
         // Frosted Glass & Mascot
-        let lbl_glass = wide("Frosted Glass");
+        let lbl_glass = wide(t.tray_frosted_glass);
         let _ = AppendMenuW(menu, checked(settings.appearance.glass), CMD_GLASS as usize, PCWSTR(lbl_glass.as_ptr()));
-        let lbl_mascot = wide("Neux Mascot");
+        let lbl_mascot = wide(t.tray_neux_mascot);
         let _ = AppendMenuW(menu, checked(settings.general.mascot), CMD_MASCOT as usize, PCWSTR(lbl_mascot.as_ptr()));
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -137,22 +140,22 @@ pub fn show_tray_context_menu(
         // Notch size submenu
         let cur_size = settings.general.size.as_str();
         for (id, label, key) in [
-            (CMD_SIZE_AUTO, "Auto", "auto"),
-            (CMD_SIZE_100, "Small (100%)", "100"),
-            (CMD_SIZE_115, "Medium (115%)", "115"),
-            (CMD_SIZE_130, "Large (130%)", "130"),
-            (CMD_SIZE_150, "Extra Large (150%)", "150"),
+            (CMD_SIZE_AUTO, t.opt_auto, "auto"),
+            (CMD_SIZE_100, t.opt_small_100, "100"),
+            (CMD_SIZE_115, t.opt_medium_115, "115"),
+            (CMD_SIZE_130, t.opt_large_130, "130"),
+            (CMD_SIZE_150, t.opt_extra_large_150, "150"),
         ] {
             let l = wide(label);
             let _ = AppendMenuW(size_menu, checked(cur_size.eq_ignore_ascii_case(key)), id as usize, PCWSTR(l.as_ptr()));
         }
-        let lbl_size = wide("Notch Size");
+        let lbl_size = wide(t.tray_notch_size);
         let _ = AppendMenuW(menu, MF_POPUP, size_menu.0 as usize, PCWSTR(lbl_size.as_ptr()));
 
         // Display monitor submenu
         let mode = settings.display.monitor_mode.as_str();
-        let lbl_p = wide("Main Display");
-        let lbl_fc = wide("Follow Cursor");
+        let lbl_p = wide(t.opt_main_display);
+        let lbl_fc = wide(t.opt_follow_cursor);
         let _ = AppendMenuW(display_menu, checked(mode == "primary"), CMD_MON_PRIMARY as usize, PCWSTR(lbl_p.as_ptr()));
         let _ = AppendMenuW(display_menu, checked(mode == "follow_cursor"), CMD_MON_FOLLOW as usize, PCWSTR(lbl_fc.as_ptr()));
         if !monitors.is_empty() {
@@ -161,9 +164,9 @@ pub fn show_tray_context_menu(
                 let is_sel = mode == "specific"
                     && settings.display.specific_monitor_id.as_deref() == Some(mon.id.as_str());
                 let title = if mon.is_primary {
-                    format!("Display {} ({}x{}, Primary)", idx + 1, mon.width, mon.height)
+                    i18n::format(t.display_primary, &[&(idx + 1), &mon.width, &mon.height])
                 } else {
-                    format!("Display {} ({}x{})", idx + 1, mon.width, mon.height)
+                    i18n::format(t.display, &[&(idx + 1), &mon.width, &mon.height])
                 };
                 let l = wide(&title);
                 let _ = AppendMenuW(
@@ -174,19 +177,19 @@ pub fn show_tray_context_menu(
                 );
             }
         }
-        let lbl_disp = wide("Display");
+        let lbl_disp = wide(t.tray_display);
         let _ = AppendMenuW(menu, MF_POPUP, display_menu.0 as usize, PCWSTR(lbl_disp.as_ptr()));
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
         // Start with Windows
-        let lbl_auto = wide("Start with Windows");
+        let lbl_auto = wide(t.row_start_with_windows);
         let _ = AppendMenuW(menu, checked(autostart_enabled), CMD_AUTOSTART as usize, PCWSTR(lbl_auto.as_ptr()));
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
         // Emergency restore native Windows taskbar
-        let lbl_restore = wide("Restore Windows Taskbar");
+        let lbl_restore = wide(t.tray_restore_taskbar);
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -195,7 +198,7 @@ pub fn show_tray_context_menu(
         );
 
         // Exit
-        let lbl_exit = wide("Exit Neux");
+        let lbl_exit = wide(t.tray_exit);
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, PCWSTR(lbl_exit.as_ptr()));
 
         let mut pt = POINT::default();

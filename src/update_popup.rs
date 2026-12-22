@@ -9,7 +9,7 @@ use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
-use windows::core::{w, Interface};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -58,7 +58,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, LoadCursorW,
-    PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW, ShowWindow,
     CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER,
     SW_RESTORE, SW_SHOW, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
     WM_NCHITTEST, WM_PAINT, WM_SETICON, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
@@ -70,6 +71,7 @@ use crate::render::fonts::{self, ResolvedFonts};
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::Rgba;
+use crate::services::i18n::{self, Language};
 use crate::services::store::SettingsStore;
 use crate::services::updater::{self, ReleaseInfo};
 use crate::settings_window::controls::{Fmts, Painter, Rect, SettingsPalette};
@@ -85,6 +87,7 @@ const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33
 const DWMWA_BORDER_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(34);
 const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
 
+#[allow(dead_code)]
 const DEFAULT_NOTES: &str = "Performance improvements, bug fixes, and new features.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +152,12 @@ pub fn hit_test(lx: f32, ly: f32) -> Option<PopupHit> {
 }
 
 /// Clean markdown release notes into up to 5 concise display lines.
+#[allow(dead_code)]
 pub fn format_release_notes(body: &str) -> Vec<String> {
+    format_release_notes_in(body, Language::En)
+}
+
+pub fn format_release_notes_in(body: &str, lang: Language) -> Vec<String> {
     let mut lines = Vec::new();
     for raw in body.lines() {
         let trimmed = raw.trim();
@@ -183,7 +191,7 @@ pub fn format_release_notes(body: &str) -> Vec<String> {
         }
     }
     if lines.is_empty() {
-        lines.push(DEFAULT_NOTES.to_string());
+        lines.push(i18n::strings(lang).update_default_notes.to_string());
     }
     lines
 }
@@ -520,6 +528,8 @@ impl PopupWin {
     }
 
     fn render(&self) {
+        let lang = i18n::language_from_settings(&self.store.get());
+        let t = i18n::strings(lang);
         let pal = if self.is_light_mode {
             SettingsPalette::light()
         } else {
@@ -559,7 +569,7 @@ impl PopupWin {
         p.fill_rr(card, 14.0, card_fill);
         p.stroke_rr(card, 14.0, pal.card_border, 1.0);
         p.text(
-            "WHAT'S NEW",
+            t.update_whats_new,
             Rect::new(card.x + 14.0, card.y + 10.0, card.w - 28.0, 14.0),
             &p.f.group_header,
             pal.text_dim,
@@ -580,7 +590,7 @@ impl PopupWin {
         match &phase {
             DownloadPhase::Idle => {
                 p.text(
-                    "Ready to install \u{00B7} Neux will restart automatically",
+                    t.update_ready,
                     strip,
                     &p.f.small,
                     pal.text_dim,
@@ -589,9 +599,9 @@ impl PopupWin {
             DownloadPhase::Downloading(pct) => {
                 let p_int = (pct * 100.0).round().clamp(0.0, 100.0) as u32;
                 let msg = if p_int >= 100 {
-                    "Installing & restarting Neux...".to_string()
+                    t.update_installing_restarting.to_string()
                 } else {
-                    format!("Downloading v{}... {}%", self.info.version, p_int)
+                    i18n::format(t.update_downloading_progress, &[&self.info.version, &p_int])
                 };
                 p.text(&msg, Rect::new(strip.x, strip.y, strip.w, 14.0), &p.f.small, pal.text_primary);
                 let track = Rect::new(strip.x, strip.y + 16.0, strip.w, 6.0);
@@ -601,7 +611,7 @@ impl PopupWin {
             }
             DownloadPhase::Installing => {
                 p.text(
-                    "Installing & restarting Neux...",
+                    t.update_installing_restarting,
                     Rect::new(strip.x, strip.y, strip.w, 14.0),
                     &p.f.small,
                     D4::TOGGLE_ON,
@@ -625,23 +635,23 @@ impl PopupWin {
         let busy = matches!(phase, DownloadPhase::Downloading(_) | DownloadPhase::Installing);
         p.button(
             skip_btn_rect(),
-            "Skip This Version",
+            t.update_skip_version,
             !busy && self.hover == Some(PopupHit::SkipVersion),
             false,
             false,
         );
         p.button(
             later_btn_rect(),
-            "Later",
+            t.update_later,
             !busy && self.hover == Some(PopupHit::Later),
             false,
             false,
         );
         let primary_label = match phase {
-            DownloadPhase::Downloading(_) => "Downloading...",
-            DownloadPhase::Installing => "Restarting...",
-            DownloadPhase::Error(_) => "Retry",
-            DownloadPhase::Idle => "Update Now",
+            DownloadPhase::Downloading(_) => t.update_downloading,
+            DownloadPhase::Installing => t.update_restarting,
+            DownloadPhase::Error(_) => t.update_retry,
+            DownloadPhase::Idle => t.update_now,
         };
         p.button(
             update_btn_rect(),
@@ -752,8 +762,9 @@ impl PopupWin {
         }
 
         // Title + Version transition pill (`v1.2.0 → v1.2.1`).
+        let lang = i18n::language_from_settings(&self.store.get());
         p.text(
-            "Neux Update Available",
+            i18n::strings(lang).update_title,
             Rect::new(94.0, 20.0, POPUP_W - 110.0, 24.0),
             &p.f.title,
             Rgba::hex(0xFFFFFF, 0.98),
@@ -791,7 +802,8 @@ pub fn open_or_focus(info: ReleaseInfo, store: Arc<SettingsStore>, bus: EventBus
                 if let Ok(mut b) = cell.try_borrow_mut() {
                     if let Some(w) = b.as_mut() {
                         if matches!(w.current_phase(), DownloadPhase::Idle | DownloadPhase::Error(_)) {
-                            w.notes_lines = format_release_notes(&info.body);
+                            let lang = i18n::language_from_settings(&w.store.get());
+                            w.notes_lines = format_release_notes_in(&info.body, lang);
                             w.info = info;
                         }
                         w.invalidate();
@@ -912,7 +924,14 @@ pub fn open_or_focus(info: ReleaseInfo, store: Arc<SettingsStore>, bus: EventBus
             return;
         };
 
-        let notes_lines = format_release_notes(&info.body);
+        let lang = i18n::language_from_settings(&cur);
+        let notes_lines = format_release_notes_in(&info.body, lang);
+        let title_wide: Vec<u16> = i18n::strings(lang)
+            .update_window_title
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = SetWindowTextW(hwnd, PCWSTR(title_wide.as_ptr()));
         let win = PopupWin {
             hwnd,
             gfx,
@@ -1094,5 +1113,19 @@ mod tests {
         assert_eq!(lines[0], "Highlights");
         assert_eq!(lines[1], "\u{2022} Faster Liquid Glass Dock");
         assert_eq!(lines[2], "\u{2022} Fixed auto-update relaunch");
+    }
+
+    #[test]
+    fn release_notes_fallback_and_labels_follow_language() {
+        assert_eq!(
+            format_release_notes_in("   \n  ", Language::Id),
+            vec!["Peningkatan performa, perbaikan bug, dan fitur baru.".to_string()]
+        );
+        assert_eq!(
+            format_release_notes_in("   \n  ", Language::En),
+            vec![DEFAULT_NOTES.to_string()]
+        );
+        assert_eq!(i18n::strings(Language::Id).update_now, "Perbarui");
+        assert_eq!(i18n::strings(Language::Id).update_skip_version, "Lewati Versi Ini");
     }
 }

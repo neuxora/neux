@@ -162,6 +162,7 @@ Open Settings from the system tray or the Shortcuts page to access a native Dire
 - **Dedicated Live Hero Preview & Studio:** Includes a 6-mode **Live Notch Hero Card** (`Idle`, `Mascot`, `Music`, `HUD`, `Popup`, `Activity`) with animated mascot expressions plus **10 live feature preview triggers** grouped into *HUD & System* (Volume HUD, Bluetooth Card, MagSafe Charging Card, Download Activity), *Alerts & Prayer* (Prayer Time Card, Notification Banner, Focus Summary Peek), and *Quick Tools* (Color Picker, Quick Mirror, Caffeine).
 - **Multi-Monitor & Auto-Scale:** Pin the island to your **Main display**, **Follow cursor** (250 ms hysteresis), or a **Specific monitor**, with automatic scale adaptation (`Auto`, `100%`, `115%`, `130%`, `150%`) and automatic hide in fullscreen apps/games (`QUNS_RUNNING_D3D_FULL_SCREEN` + foreground occlusion check).
 - **GitHub Releases Auto-Updater:** Checks GitHub Releases (`neuxora/neux`) automatically on startup (4-second non-blocking delay, then every 4 hours; toggleable in *Settings → About*) or on demand via **Check now**, validates downloaded PE headers before applying, and supports silent upgrades for both Inno Setup installations and portable `neux.exe` builds.
+- **English & Bahasa Indonesia:** Switch the interface language anytime in *Settings → General → Language* (`English` / `Bahasa Indonesia`). The Settings window, tray menu, system HUD/popup copy, and Update popup re-render immediately without restarting Neux; the choice is persisted as `general.language` (`"en"` / `"id"`).
 
 ---
 
