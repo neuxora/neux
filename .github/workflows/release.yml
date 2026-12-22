@@ -50,11 +50,15 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          $cargo = Get-Content -Path Cargo.toml -Raw
-          if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
-            throw "Could not parse package version from Cargo.toml"
+          function Get-CargoVersion {
+            $cargo = Get-Content -Path Cargo.toml -Raw
+            if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+              throw "Could not parse package version from Cargo.toml"
+            }
+            return $Matches[1]
           }
-          $version = $Matches[1]
+
+          $version = Get-CargoVersion
 
           if ($env:EVENT_NAME -eq "push") {
             $tag = $env:REF_NAME
@@ -64,13 +68,35 @@ jobs:
             $tag = $env:INPUT_TAG.Trim()
           }
 
+          $previousEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          git rev-parse -q --verify "refs/tags/$tag" *> $null
+          $tagExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $previousEap
+
+          if ($tagExists) {
+            $tagCommit = (git rev-parse "$tag^{commit}").Trim()
+            $headCommit = (git rev-parse HEAD).Trim()
+            if ($tagCommit -ne $headCommit) {
+              Write-Host "Tag $tag exists at $tagCommit; checking out tagged commit (HEAD was $headCommit)."
+              git -c advice.detachedHead=false checkout --detach $tagCommit
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to check out tag $tag ($tagCommit)"
+              }
+              $version = Get-CargoVersion
+            }
+          } elseif ($env:EVENT_NAME -eq "push") {
+            throw "Tag '$tag' was not found in the checkout; cannot release."
+          }
+
           if ($tag -ne "v$version") {
             throw "Tag '$tag' does not match Cargo.toml version '$version' (expected 'v$version'). Bump Cargo.toml before tagging."
           }
 
           "version=$version" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
-          Write-Host "Releasing $tag (version $version)"
+          "tag_exists=$($tagExists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing $tag (version $version, existing tag: $tagExists)"
 
       - name: Build installer and portable binary
         shell: pwsh
@@ -105,6 +131,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          TAG_EXISTS: ${{ steps.version.outputs.tag_exists }}
           APP_VERSION: ${{ steps.version.outputs.version }}
           TARGET_SHA: ${{ github.sha }}
         run: |
@@ -126,9 +153,11 @@ jobs:
           } else {
             $ghArgs = @("release", "create", $env:TAG) + $assets + @(
               "--title", "Neux $env:TAG",
-              "--target", $env:TARGET_SHA,
               "--generate-notes"
             )
+            if ($env:TAG_EXISTS -ne "true") {
+              $ghArgs += @("--target", $env:TARGET_SHA)
+            }
             if ($env:TAG -match "-") {
               $ghArgs += "--prerelease"
             }
