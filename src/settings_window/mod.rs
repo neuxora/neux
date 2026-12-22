@@ -101,6 +101,10 @@ use sections::{Action, Ctl, Hit, PreviewMode, Row, RowLayout, Section, SECTIONS}
 pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
 /// Posted to the Settings HWND when a background GitHub Releases check/download finishes.
 const WM_APP_UPDATE_STATE: u32 = 0x8000 + 4;
+/// Posted to the Settings HWND to switch to a section (WPARAM = index into `SECTIONS`).
+const WM_APP_SET_SECTION: u32 = 0x8000 + 5;
+/// Section requested by Spotlight settings search, consumed the next time Settings opens.
+static PENDING_SECTION: Mutex<Option<Section>> = Mutex::new(None);
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const SLIDER_APPLY_INTERVAL: Duration = Duration::from_millis(60);
@@ -2674,13 +2678,29 @@ fn lparam_xy(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
 }
 
+/// Request that the next Settings open (or the already-open window) switches to `section`.
+pub fn set_pending_section(section: &str) {
+    if let Some(sec) = Section::from_title(section) {
+        if let Ok(mut guard) = PENDING_SECTION.lock() {
+            *guard = Some(sec);
+        }
+    }
+}
+
 /// Open the Settings window, or focus it if it is already open (single instance).
 /// Must be called outside any `APP` borrow (see `Deferred` in main.rs).
 pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
+    let pending_section = PENDING_SECTION.lock().ok().and_then(|mut g| g.take());
     let existing = HWND_RAW.with(|c| c.get());
     if existing != 0 {
         let hwnd = HWND(existing as *mut core::ffi::c_void);
         if unsafe { IsWindow(hwnd) }.as_bool() {
+            if let Some(sec) = pending_section {
+                let idx = SECTIONS.iter().position(|s| *s == sec).unwrap_or(0);
+                unsafe {
+                    let _ = SendMessageW(hwnd, WM_APP_SET_SECTION, WPARAM(idx), LPARAM(0));
+                }
+            }
             unsafe {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(hwnd);
@@ -2799,7 +2819,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             }
         };
 
-        let section = SECTIONS[0];
+        let section = pending_section.unwrap_or(SECTIONS[0]);
         let rows = sections::rows(section);
         let (lay, content_h) = sections::layout_rows(&rows);
         let json = serde_json::to_value(store.get()).unwrap_or(Value::Null);
@@ -3025,6 +3045,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
                 close = w.close_requested;
                 w.invalidate();
+                result = Some(LRESULT(0));
+            }
+            WM_APP_SET_SECTION => {
+                if let Some(&sec) = SECTIONS.get(wparam.0) {
+                    w.set_section(sec);
+                }
                 result = Some(LRESULT(0));
             }
             WM_DPICHANGED => {
