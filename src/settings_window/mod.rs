@@ -1450,7 +1450,7 @@ impl Win {
                     Ctl::ApiKey(k) => k,
                     _ => KeyTarget::Gemini,
                 };
-                if self.key_target != target {
+                if !self.key_focus || self.key_target != target {
                     self.key_buf.clear();
                 }
                 self.key_target = target;
