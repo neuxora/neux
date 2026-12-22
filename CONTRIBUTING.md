@@ -54,7 +54,7 @@ Examples from the repository history:
 feat(updater): add GitHub Releases auto-updater and bump to v1.0.1
 fix(launchpad): hide cell selection background until hover or keyboard nav
 feat(fonts): add bundled Plus Jakarta Sans option alongside default Geist
-chore(release): v1.2.5 — Full Mascot Idle, Ask Neuxie mascot, Windows OSD suppression & Hero Preview
+feat(onboarding): first-run welcome window with quick setup
 ```
 
 Keep the summary in the imperative mood and concise. Use a scope that matches the area you touched (for example `updater`, `dock`, `launchpad`, `fonts`, `capture`, `notch`, `settings`, `render`, `platform`). Keep commits focused, and do not commit build artifacts such as `target\` or `dist\`.
