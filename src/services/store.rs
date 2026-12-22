@@ -985,6 +985,11 @@ impl SettingsStore {
             return Err("settings JSON root must be an object".to_string());
         }
         let next = migrate_settings(val);
+        self.replace_state(next)
+    }
+
+    /// Replace the active settings with an already-migrated state, persisting atomically.
+    pub fn replace_state(&self, next: SettingsState) -> Result<SettingsState, String> {
         let mut guard = self
             .state
             .write()

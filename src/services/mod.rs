@@ -1,6 +1,7 @@
 pub mod activities;
 pub mod agenda;
 pub mod ask;
+pub mod backup;
 pub mod currency;
 pub mod day_tint;
 pub mod dpapi;

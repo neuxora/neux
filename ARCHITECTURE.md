@@ -69,6 +69,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 | Module | Responsibility |
 | :--- | :--- |
 | `store.rs` | `SettingsState`, `SettingsStore`, schema v2 migration, atomic JSON writes, `app_data_dir()` / `local_data_dir()`, legacy XarrIsland migration. |
+| `backup.rs` | Full backup/restore `.zip` (`manifest.json`, `settings.json`, `data/*`): format/version validation, zip-slip/symlink/entry/size limits, legacy settings migration, atomic data writes, `settings.json.bak`; excludes `ai.key.bin`, `ai.openai.key.bin`, and `logs/`. |
 | `updater.rs` | GitHub Releases auto-updater (Stable/Beta channels, asset selection, PE validation, detached apply helper). |
 | `activities.rs` | Live Activities state, `neux.exe` CLI command parsing (`activity`, `notify`, `timer`, `page`, `settings`), and `WM_COPYDATA` command payloads. |
 | `ask.rs` | Ask Neux intent routing (math / currency / translate / chat) and background jobs. |
@@ -161,7 +162,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 - Settings live in `%APPDATA%\Neux\settings.json` with `schemaVersion: 2` (`CURRENT_SCHEMA_VERSION = 2`).
 - `SettingsState` is serialized in camelCase with serde defaults and contains `general`, `display`, `appearance`, `pages`, `shortcuts`, `hud`, `music`, `shelf`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`, `askXarr`, `updates`, and `dock` (with a serde alias from legacy `taskbar`).
 - `migrate_settings(raw)` merges the raw JSON over a default `SettingsState`, upgrades `schemaVersion` to 2, renames legacy `taskbar` to `dock`, applies the schema-v2 default hidden pages when migrating from schema < 2, sanitizes values (clamps, enum validation, page order, shortcut tile padding), and auto-inserts the `shortcuts` page for older settings.
-- `SettingsStore` wraps the state in an `RwLock`. `update_patch(patch)` deep-merges a JSON patch, deserializes, sanitizes, and persists with `write_json_atomic` (write to `*.json.tmp`, then rename with a Windows-safe fallback). `export_to_path` and `import_from_path` support backup/restore.
+- `SettingsStore` wraps the state in an `RwLock`. `update_patch(patch)` deep-merges a JSON patch, deserializes, sanitizes, and persists with `write_json_atomic` (write to `*.json.tmp`, then rename with a Windows-safe fallback). `export_to_path` and `import_from_path` support settings-only export/import; `replace_state` applies an already-migrated `SettingsState` atomically (used by `services/backup.rs` full restore).
 - `app_data_dir()` resolves `%APPDATA%\Neux` (falling back to `%USERPROFILE%\AppData\Roaming\Neux` or `.neux`) and runs a one-time zero-loss migration from `%APPDATA%\XarrIsland`: it copies `settings.json`, `ai.key.bin`, and `data/` without deleting the legacy directory.
 - `local_data_dir()` resolves `%LOCALAPPDATA%\Neux` (falling back to `%USERPROFILE%\AppData\Local\Neux` or `%APPDATA%\Neux\local`).
 
