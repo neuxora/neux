@@ -93,6 +93,8 @@ pub enum Action {
     ResetWidgetOrder,
     ExportSettings,
     ImportSettings,
+    ExportTheme,
+    ImportTheme,
     ExportDiagnostics,
 }
 
@@ -503,6 +505,8 @@ pub fn rows(section: Section) -> Vec<Row> {
             badged_row(None, "Spotlight hotkey", Ctl::Seg("/general/spotlightHotkey", SPOTLIGHT_HOTKEY_OPTS), Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
             row("Emergency restore", Ctl::KeyValue("Ctrl + Alt + Shift + R")),
             group_row("DOCK GLASS OPTICS", "", Ctl::ThemeGrid("/dock/glass/theme")),
+            badged_row(None, "Export theme (.json)", Ctl::Button("Export theme…", Action::ExportTheme), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, "Import theme (.json)", Ctl::Button("Import theme…", Action::ImportTheme), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
             group_slider("SURFACE OPTICS", "Frost", "/dock/glass/frost", 0.0, 1.0, 0.02, ""),
             slider("Refraction", "/dock/glass/refraction", 0.0, 1.0, 0.02, ""),
             slider("Clarity", "/dock/glass/clarity", 0.0, 1.0, 0.02, ""),
@@ -1070,7 +1074,7 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
             let (field, btn) = file_path_rects(lay);
             Rect::new(field.x, field.y, btn.right() - field.x, field.h)
         }
-        Ctl::Button(_, Action::ExportDiagnostics) => {
+        Ctl::Button(_, Action::ExportDiagnostics | Action::ExportTheme | Action::ImportTheme) => {
             Rect::new(r - 148.0, cy(L::BUTTON_H), 148.0, L::BUTTON_H)
         }
         Ctl::Button(..) => Rect::new(r - 112.0, cy(L::BUTTON_H), 112.0, L::BUTTON_H),
@@ -1728,6 +1732,44 @@ mod tests {
                     ("Segoe UI", "segoe"),
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn dock_section_exposes_theme_export_import_buttons() {
+        let rs = rows(Section::Dock);
+        let grid_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::ThemeGrid(_)))
+            .unwrap();
+        let export_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Button("Export theme…", Action::ExportTheme)))
+            .expect("missing Export theme button in Dock");
+        let import_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Button("Import theme…", Action::ImportTheme)))
+            .expect("missing Import theme button in Dock");
+        assert_eq!(export_idx, grid_idx + 1);
+        assert_eq!(import_idx, grid_idx + 2);
+
+        let (lay, _) = layout_rows(&rs);
+        let n = |_i: usize| 0usize;
+        for idx in [export_idx, import_idx] {
+            let btn = control_rect(&rs[idx].ctl, 0, lay[idx]);
+            assert_eq!(btn.w, 148.0);
+            assert_eq!(
+                hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 3000.0),
+                Some(Hit::Button(idx))
+            );
+        }
+    }
+
+    #[test]
+    fn dock_theme_swatches_match_dock_preset_ids() {
+        assert_eq!(DOCK_THEMES.len(), neux_dock::themes::ALL_THEMES.len());
+        for (swatch, preset) in DOCK_THEMES.iter().zip(neux_dock::themes::ALL_THEMES) {
+            assert_eq!(swatch.id, neux_dock::themes::preset_id(preset));
         }
     }
 
