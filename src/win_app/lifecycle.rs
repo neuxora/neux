@@ -530,6 +530,21 @@ pub fn run() -> Result<(), String> {
             });
         }
 
+        // First-run onboarding: non-blocking welcome window when the user has not completed or
+        // skipped it yet. Reopenable later from Settings → About → Show welcome tour.
+        if !settings.general.onboarding_done {
+            if let Err(e) = crate::onboarding::open(
+                Arc::clone(&settings_store),
+                bus.clone(),
+                Some(Arc::clone(&notif_svc)),
+            ) {
+                crate::services::log::error(
+                    "onboarding",
+                    format!("Failed to open onboarding window: {e}"),
+                );
+            }
+        }
+
         // Debug-only smoke hook: open the Settings window at startup.
         #[cfg(debug_assertions)]
         if std::env::var_os("NEUX_OPEN_SETTINGS").is_some()

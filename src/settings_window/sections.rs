@@ -105,6 +105,7 @@ pub enum Action {
     ExportTheme,
     ImportTheme,
     ExportDiagnostics,
+    ShowOnboarding,
 }
 
 /// Interactive compact-state preview modes inside the Appearance Live Liquid Glass Preview Card.
@@ -1048,6 +1049,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
         Section::About => vec![
             group_row(s.group_neux, "", Ctl::Version),
             row(s.row_tagline_about, Ctl::Info),
+            row(s.row_show_welcome_tour, Ctl::Button(s.btn_show_welcome_tour, Action::ShowOnboarding)),
             badged_toggle(Some(s.group_updates), s.row_check_updates_auto, "/updates/autoCheck", Icon::External, Rgba::hex(0x0A84FF, 1.0)),
             toggle(s.row_auto_install_updates, "/updates/autoInstall"),
             row(s.row_update_channel, Ctl::Seg("/updates/channel", channel_opts(lang))),
@@ -1517,7 +1519,8 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
             | Action::ExportTheme
             | Action::ImportTheme
             | Action::BackupData
-            | Action::RestoreBackup,
+            | Action::RestoreBackup
+            | Action::ShowOnboarding,
         ) => {
             Rect::new(r - 148.0, cy(L::BUTTON_H), 148.0, L::BUTTON_H)
         }
@@ -2236,6 +2239,33 @@ mod tests {
             hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 2000.0),
             Some(Hit::Button(idx))
         );
+    }
+
+    #[test]
+    fn about_section_exposes_show_welcome_tour_button() {
+        let rs = rows(Section::About);
+        let idx = rs
+            .iter()
+            .position(|r| {
+                matches!(
+                    r.ctl,
+                    Ctl::Button("Show welcome tour", Action::ShowOnboarding)
+                )
+            })
+            .expect("missing Show welcome tour button in About");
+        let (lay, _) = layout_rows(&rs);
+        let n = |_i: usize| 0usize;
+        let btn = control_rect(&rs[idx].ctl, 0, lay[idx]);
+        assert_eq!(btn.w, 148.0);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 2000.0),
+            Some(Hit::Button(idx))
+        );
+        let rs_id = rows_in(Section::About, Language::Id);
+        assert!(rs_id.iter().any(|r| matches!(
+            r.ctl,
+            Ctl::Button("Tampilkan tur sambutan", Action::ShowOnboarding)
+        )));
     }
 
     #[test]

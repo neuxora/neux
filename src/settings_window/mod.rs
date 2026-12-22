@@ -674,6 +674,8 @@ struct Win {
     manual_update_check: bool,
     /// Deferred Update Popup open request (executed outside `WIN` borrow).
     pending_update_popup: Option<ReleaseInfo>,
+    /// Deferred onboarding window open request (executed outside `WIN` borrow).
+    pending_onboarding: bool,
 }
 
 thread_local! {
@@ -1188,6 +1190,7 @@ impl Win {
             Action::ExportDiagnostics => {
                 self.pending_json_action = Some(Action::ExportDiagnostics)
             }
+            Action::ShowOnboarding => self.pending_onboarding = true,
         }
     }
 
@@ -3076,7 +3079,8 @@ impl Win {
                         | Action::RestoreBackup
                         | Action::ExportTheme
                         | Action::ImportTheme
-                        | Action::ExportDiagnostics => {
+                        | Action::ExportDiagnostics
+                        | Action::ShowOnboarding => {
                             p.button(rect, label, hov, false, false);
                         }
                     }
@@ -3804,6 +3808,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             hc_palette,
             manual_update_check: false,
             pending_update_popup: None,
+            pending_onboarding: false,
         };
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
@@ -3840,6 +3845,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     let mut browse_path: Option<&'static str> = None;
     let mut json_action: Option<Action> = None;
     let mut popup_req: Option<(ReleaseInfo, Arc<SettingsStore>, EventBus)> = None;
+    let mut onboarding_req: Option<(Arc<SettingsStore>, EventBus)> = None;
     let mut active_lang = Language::En;
 
     WIN.with(|cell| {
@@ -3901,6 +3907,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 close = w.close_requested;
                 browse_path = w.pending_browse.take();
                 json_action = w.pending_json_action.take();
+                if w.pending_onboarding {
+                    w.pending_onboarding = false;
+                    onboarding_req = Some((Arc::clone(&w.store), w.bus.clone()));
+                }
                 result = Some(LRESULT(0));
             }
             WM_LBUTTONUP => {
@@ -3924,6 +3934,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 close = w.close_requested;
                 browse_path = w.pending_browse.take();
                 json_action = w.pending_json_action.take();
+                if w.pending_onboarding {
+                    w.pending_onboarding = false;
+                    onboarding_req = Some((Arc::clone(&w.store), w.bus.clone()));
+                }
                 result = Some(LRESULT(0));
             }
             WM_KILLFOCUS => {
@@ -4188,6 +4202,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
     if let Some((info, store, bus)) = popup_req {
         crate::update_popup::open_or_focus(info, store, bus);
+    }
+    if let Some((store, bus)) = onboarding_req {
+        let _ = crate::onboarding::open(store, bus, None);
     }
     if close {
         let _ = DestroyWindow(hwnd);

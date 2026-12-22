@@ -4,6 +4,8 @@ pub mod platform;
 pub mod render;
 pub mod services;
 #[cfg(windows)]
+mod onboarding;
+#[cfg(windows)]
 mod settings_window;
 #[cfg(windows)]
 mod update_popup;
