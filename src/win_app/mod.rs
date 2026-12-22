@@ -59,7 +59,8 @@ use crate::platform::shelf::{
     drop_has_payload, extract_drop_payload, DropPayload, ShelfItem, ShelfStore,
 };
 use crate::platform::events::{
-    AppEvent, EventBus, OverlayRuntimeState, TrayCommand, WM_APP_TRAY, WM_APP_WAKE,
+    lyrics_update_is_current, AppEvent, EventBus, OverlayRuntimeState, TrayCommand, WM_APP_TRAY,
+    WM_APP_WAKE,
 };
 use crate::platform::fullscreen::spawn_fullscreen_watcher;
 use crate::platform::input_hook::spawn_input_hook;
@@ -98,11 +99,15 @@ use crate::render::ui_compact::{draw_compact_pill, CompactViewModel};
 use crate::render::tokens::shelf_layout::DRAG_THRESHOLD;
 use crate::render::ui_expanded::{
     draw_expanded_notch, exceeds_drag_threshold, seek_ms_from_x, ExpandedHitTargets,
-    ExpandedViewModel, MirrorOverlayView, OutgoingPage,
+    ExpandedViewModel, LyricWindowLine, MirrorOverlayView, OutgoingPage,
 };
 use crate::render::compositor::LayerFx;
 use crate::render::motion::{page_dir, page_step, Motion, MotionPreset};
-use crate::services::lrclib::{current_lyric_index, lead_ms, search_lyrics, LyricsResult};
+use crate::services::lrclib::{
+    current_lyric_index_offset, lead_ms, normalize_track_key, search_lyrics, LyricsMatchOptions,
+    LyricsResult,
+};
+use crate::services::romanize::display_pair;
 use crate::services::store::{SettingsState, SettingsStore};
 use crate::services::ServiceRegistry;
 
@@ -164,6 +169,7 @@ struct AppState {
     active_popup: Option<PopupEventPayload>,
     lyrics: Option<LyricsResult>,
     lyrics_track_key: String,
+    lyrics_request_seq: u64,
     active_page_idx: usize,
     mode: u8,
     pointer_inside: bool,

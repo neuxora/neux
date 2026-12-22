@@ -29,6 +29,13 @@ impl HitRect {
     }
 }
 
+/// One lyric row rendered in the expanded music page: primary line plus optional romaji.
+#[derive(Debug, Clone, Copy)]
+pub struct LyricWindowLine<'a> {
+    pub primary: &'a str,
+    pub secondary: Option<&'a str>,
+}
+
 /// Interactive button hit targets produced each expanded frame.
 #[derive(Debug, Clone, Default)]
 pub struct ExpandedHitTargets {
@@ -38,6 +45,10 @@ pub struct ExpandedHitTargets {
     /// D6 Music lyrics 2-column toggle and mute/audio-switcher button.
     pub toggle_lyrics: HitRect,
     pub toggle_mute: HitRect,
+    /// Per-track lyrics offset chips in the expanded lyrics column.
+    pub lyric_offset_minus: HitRect,
+    pub lyric_offset_plus: HitRect,
+    pub lyric_offset_reset: HitRect,
     /// E1 inline Audio Output switcher overlay targets.
     pub audio_picker_bounds: HitRect,
     pub audio_devices: Vec<(String, HitRect)>,
@@ -85,7 +96,9 @@ pub struct ExpandedViewModel<'a> {
     /// Live (extrapolated or scrub-preview) playback position.
     pub position_ms: u64,
     /// Previous / current / next synced lyric lines.
-    pub lyric_lines: [Option<&'a str>; 3],
+    pub lyric_lines: [Option<LyricWindowLine<'a>>; 3],
+    /// Static plain-lyrics fallback lines when synced lyrics are absent.
+    pub plain_lyrics: Vec<LyricWindowLine<'a>>,
     pub visible_pages: &'a [String],
     pub active_page_idx: usize,
     pub hover_logical: Option<(f32, f32)>,
@@ -1223,51 +1236,193 @@ unsafe fn draw_music_page(
         );
         let rl = split_x + 12.0;
         let rr = right;
+        let lyric_bottom = content_bottom - 28.0;
+        let romaji_alpha = alpha
+            * (vm.settings.music.romaji_opacity_pct as f32 / 100.0).clamp(0.0, 1.0);
+
         if vm.lyric_lines.iter().any(|l| l.is_some()) {
-            let cy = (content_top + content_bottom - 4.0) * 0.5;
-            let (lt, slide) = if reduced { (1.0, 0.0) } else { (vm.lyric_t.clamp(0.0, 1.0), 8.0) };
+            let has_secondary = vm
+                .lyric_lines
+                .iter()
+                .any(|l| l.as_ref().is_some_and(|l| l.secondary.is_some()));
+            let cy = (content_top + lyric_bottom) * 0.5;
+            let (lt, slide) = if reduced {
+                (1.0, 0.0)
+            } else {
+                (vm.lyric_t.clamp(0.0, 1.0), 8.0)
+            };
             let dy = slide * (1.0 - lt);
-            if let Some(prev_line) = vm.lyric_lines[0] {
+            let dim = alpha * (0.5 + 0.5 * lt);
+            let dim_romaji = romaji_alpha * (0.5 + 0.5 * lt);
+            if has_secondary {
+                if let Some(prev_line) = vm.lyric_lines[0] {
+                    put_text(
+                        comp,
+                        prev_line.primary,
+                        TextStyle::Body,
+                        HitRect::new(rl, cy - 62.0 + dy * 0.5, rr, cy - 46.0 + dy * 0.5),
+                        colors::TEXT_TERTIARY,
+                        Align::Leading,
+                        dim,
+                    );
+                    if let Some(sec) = prev_line.secondary {
+                        put_text(
+                            comp,
+                            sec,
+                            TextStyle::Caption,
+                            HitRect::new(rl, cy - 44.0 + dy * 0.5, rr, cy - 30.0 + dy * 0.5),
+                            colors::TEXT_TERTIARY,
+                            Align::Leading,
+                            dim_romaji,
+                        );
+                    }
+                }
+                if let Some(cur) = vm.lyric_lines[1] {
+                    comp.text_wrapped(
+                        cur.primary,
+                        TextStyle::Title,
+                        rect(rl, cy - 26.0 + dy, rr, cy + 6.0 + dy),
+                        colors::TEXT_PRIMARY.fade(alpha * lt),
+                        Align::Leading,
+                    );
+                    if let Some(sec) = cur.secondary {
+                        put_text(
+                            comp,
+                            sec,
+                            TextStyle::Caption,
+                            HitRect::new(rl, cy + 8.0 + dy, rr, cy + 22.0 + dy),
+                            colors::TEXT_PRIMARY,
+                            Align::Leading,
+                            romaji_alpha * lt,
+                        );
+                    }
+                }
+                if let Some(next_line) = vm.lyric_lines[2] {
+                    put_text(
+                        comp,
+                        next_line.primary,
+                        TextStyle::Body,
+                        HitRect::new(rl, cy + 24.0 + dy * 0.5, rr, cy + 40.0 + dy * 0.5),
+                        colors::TEXT_SECONDARY,
+                        Align::Leading,
+                        dim,
+                    );
+                    if let Some(sec) = next_line.secondary {
+                        put_text(
+                            comp,
+                            sec,
+                            TextStyle::Caption,
+                            HitRect::new(rl, cy + 42.0 + dy * 0.5, rr, cy + 56.0 + dy * 0.5),
+                            colors::TEXT_SECONDARY,
+                            Align::Leading,
+                            dim_romaji,
+                        );
+                    }
+                }
+            } else {
+                if let Some(prev_line) = vm.lyric_lines[0] {
+                    put_text(
+                        comp,
+                        prev_line.primary,
+                        TextStyle::Body,
+                        HitRect::new(rl, cy - 42.0 + dy * 0.5, rr, cy - 24.0 + dy * 0.5),
+                        colors::TEXT_TERTIARY,
+                        Align::Leading,
+                        dim,
+                    );
+                }
+                if let Some(cur) = vm.lyric_lines[1] {
+                    comp.text_wrapped(
+                        cur.primary,
+                        TextStyle::Title,
+                        rect(rl, cy - 20.0 + dy, rr, cy + 20.0 + dy),
+                        colors::TEXT_PRIMARY.fade(alpha * lt),
+                        Align::Leading,
+                    );
+                }
+                if let Some(next_line) = vm.lyric_lines[2] {
+                    put_text(
+                        comp,
+                        next_line.primary,
+                        TextStyle::Body,
+                        HitRect::new(rl, cy + 22.0 + dy * 0.5, rr, cy + 40.0 + dy * 0.5),
+                        colors::TEXT_SECONDARY,
+                        Align::Leading,
+                        dim,
+                    );
+                }
+            }
+        } else if !vm.plain_lyrics.is_empty() {
+            let mut y = content_top + 2.0;
+            for line in &vm.plain_lyrics {
+                if y + 16.0 > lyric_bottom {
+                    break;
+                }
                 put_text(
                     comp,
-                    prev_line,
+                    line.primary,
                     TextStyle::Body,
-                    HitRect::new(rl, cy - 42.0 + dy * 0.5, rr, cy - 24.0 + dy * 0.5),
-                    colors::TEXT_TERTIARY,
+                    HitRect::new(rl, y, rr, y + 16.0),
+                    colors::TEXT_PRIMARY,
                     Align::Leading,
-                    alpha * (0.5 + 0.5 * lt),
+                    alpha,
                 );
-            }
-            if let Some(cur) = vm.lyric_lines[1] {
-                comp.text_wrapped(
-                    cur,
-                    TextStyle::Title,
-                    rect(rl, cy - 20.0 + dy, rr, cy + 20.0 + dy),
-                    colors::TEXT_PRIMARY.fade(alpha * lt),
-                    Align::Leading,
-                );
-            }
-            if let Some(next_line) = vm.lyric_lines[2] {
-                put_text(
-                    comp,
-                    next_line,
-                    TextStyle::Body,
-                    HitRect::new(rl, cy + 22.0 + dy * 0.5, rr, cy + 40.0 + dy * 0.5),
-                    colors::TEXT_SECONDARY,
-                    Align::Leading,
-                    alpha * (0.5 + 0.5 * lt),
-                );
+                if let Some(sec) = line.secondary {
+                    if y + 29.0 <= lyric_bottom {
+                        put_text(
+                            comp,
+                            sec,
+                            TextStyle::Caption,
+                            HitRect::new(rl, y + 16.0, rr, y + 29.0),
+                            colors::TEXT_PRIMARY,
+                            Align::Leading,
+                            romaji_alpha,
+                        );
+                    }
+                }
+                y += if line.secondary.is_some() { 30.0 } else { 20.0 };
             }
         } else {
             empty_state(
                 comp,
-                HitRect::new(rl, content_top, rr, content_bottom - 4.0),
+                HitRect::new(rl, content_top, rr, lyric_bottom),
                 Icon::Lyrics,
                 "No synced lyrics",
                 "Lyrics appear here when available",
                 colors::TEXT_TERTIARY,
                 alpha,
             );
+        }
+
+        // Per-track lyrics offset chips.
+        if !(vm.audio_picker_open && vm.settings.music.audio_switcher) {
+            let chip_y = content_bottom - 22.0;
+            let chip_h = 18.0;
+            let mut cx = rl;
+            let chips: [(&str, f32, &mut HitRect); 3] = [
+                ("\u{2212}100 ms", 46.0, &mut hits.lyric_offset_minus),
+                ("+100 ms", 44.0, &mut hits.lyric_offset_plus),
+                ("Reset", 38.0, &mut hits.lyric_offset_reset),
+            ];
+            for (label, w, hit) in chips {
+                let r = HitRect::new(cx, chip_y, cx + w, chip_y + chip_h);
+                *hit = r;
+                comp.fill_squircle(
+                    (r.left, r.top, r.right, r.bottom),
+                    6.0,
+                    theme.fill.fade(alpha),
+                );
+                put_text(
+                    comp,
+                    label,
+                    TextStyle::Caption,
+                    r,
+                    colors::TEXT_SECONDARY,
+                    Align::Center,
+                    alpha,
+                );
+                cx += w + 4.0;
+            }
         }
     }
 

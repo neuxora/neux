@@ -388,7 +388,7 @@ impl AppState {
                 AppEvent::MediaChanged(state) => {
                     self.media = state;
                     self.media_snapshot_at = Instant::now();
-                    self.maybe_fetch_lyrics();
+                    self.maybe_fetch_lyrics(false);
                     self.sync_target_springs();
                     self.push_dock_media();
                     need_render = true;
@@ -530,7 +530,34 @@ impl AppState {
                 }
                 AppEvent::SettingsChanged => {
                     let prev_follow = self.settings.general.follow_windows_theme;
+                    let prev_music = self.settings.music.clone();
                     self.settings = self.settings_store.get();
+                    let next_music = &self.settings.music;
+                    let fetch_changed = prev_music.strict_duration_match
+                        != next_music.strict_duration_match
+                        || prev_music.duration_tolerance_secs
+                            != next_music.duration_tolerance_secs
+                        || prev_music.show_lyrics != next_music.show_lyrics;
+                    let lyrics_display_changed = prev_music.lyrics_display_mode
+                        != next_music.lyrics_display_mode
+                        || prev_music.romanize_japanese != next_music.romanize_japanese
+                        || prev_music.romanize_korean != next_music.romanize_korean
+                        || prev_music.lyrics_line_order != next_music.lyrics_line_order
+                        || prev_music.lyrics_offset_ms != next_music.lyrics_offset_ms
+                        || prev_music.track_offsets != next_music.track_offsets
+                        || prev_music.unsynced_fallback != next_music.unsynced_fallback
+                        || prev_music.romaji_opacity_pct != next_music.romaji_opacity_pct
+                        || prev_music.lyrics_earlier != next_music.lyrics_earlier;
+                    if fetch_changed {
+                        if self.media.has_session {
+                            self.maybe_fetch_lyrics(true);
+                        } else {
+                            self.lyrics_track_key.clear();
+                        }
+                    }
+                    if lyrics_display_changed {
+                        self.push_dock_media();
+                    }
                     self.dock_dnd_active = !self.settings.general.notch_alerts;
                     if self.settings.general.follow_windows_theme && !prev_follow {
                         self.last_win_light_theme = None;
@@ -594,8 +621,17 @@ impl AppState {
                     self.reposition_and_resize();
                     need_render = true;
                 }
-                AppEvent::LyricsUpdated { track_key, lyrics } => {
-                    if track_key == self.lyrics_track_key {
+                AppEvent::LyricsUpdated {
+                    track_key,
+                    request_id,
+                    lyrics,
+                } => {
+                    if lyrics_update_is_current(
+                        request_id,
+                        self.lyrics_request_seq,
+                        &track_key,
+                        &self.lyrics_track_key,
+                    ) {
                         self.lyrics = Some(lyrics);
                         self.sync_target_springs();
                         self.push_dock_media();

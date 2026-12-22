@@ -129,7 +129,7 @@ pub enum AppEvent {
     SettingsChanged,
     MonitorsChanged,
     TrayAction(TrayCommand),
-    LyricsUpdated { track_key: String, lyrics: LyricsResult },
+    LyricsUpdated { track_key: String, request_id: u64, lyrics: LyricsResult },
     /// Calendar events fetched from the configured iCal URL.
     CalendarUpdated(Vec<crate::services::ical::IcalEvent>),
     /// Background data (agenda, weather, notification access) changed: re-render.
@@ -157,6 +157,16 @@ pub enum AppEvent {
     /// Newer GitHub Release discovered by startup/periodic updater check.
     UpdateAvailable(crate::services::updater::ReleaseInfo),
     RequestExit,
+}
+
+/// Accept a lyrics fetch result only when it belongs to the latest request and track.
+pub fn lyrics_update_is_current(
+    request_id: u64,
+    current_seq: u64,
+    track_key: &str,
+    current_key: &str,
+) -> bool {
+    request_id == current_seq && track_key == current_key
 }
 
 impl AppEvent {
@@ -333,5 +343,13 @@ mod tests {
         bus.emit(AppEvent::AskChunk { id: 7, delta: "Hel".into() });
         let events = bus.drain();
         assert!(matches!(&events[0], AppEvent::AskChunk { id: 7, delta } if delta == "Hel"));
+    }
+
+    #[test]
+    fn stale_lyrics_request_is_rejected() {
+        assert!(lyrics_update_is_current(3, 3, "track-a", "track-a"));
+        assert!(!lyrics_update_is_current(2, 3, "track-a", "track-a"));
+        assert!(!lyrics_update_is_current(3, 3, "track-b", "track-a"));
+        assert!(!lyrics_update_is_current(3, 4, "track-a", "track-a"));
     }
 }

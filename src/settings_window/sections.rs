@@ -106,6 +106,7 @@ pub enum Action {
     ImportTheme,
     ExportDiagnostics,
     ShowOnboarding,
+    ResetLyricsOffset,
 }
 
 /// Interactive compact-state preview modes inside the Appearance Live Liquid Glass Preview Card.
@@ -557,6 +558,24 @@ const LEAD_OPTS_ID: Opts = &[
     ("0.6 s", "0.6"),
     ("1 s", "1.0"),
 ];
+const LYRICS_DISPLAY_MODE_OPTS: Opts = &[
+    (i18n::EN.opt_original, "original"),
+    (i18n::EN.opt_romaji, "romaji"),
+    (i18n::EN.opt_both, "both"),
+];
+const LYRICS_DISPLAY_MODE_OPTS_ID: Opts = &[
+    (i18n::ID.opt_original, "original"),
+    (i18n::ID.opt_romaji, "romaji"),
+    (i18n::ID.opt_both, "both"),
+];
+const LYRICS_LINE_ORDER_OPTS: Opts = &[
+    (i18n::EN.opt_original_top, "originalTop"),
+    (i18n::EN.opt_romaji_top, "romajiTop"),
+];
+const LYRICS_LINE_ORDER_OPTS_ID: Opts = &[
+    (i18n::ID.opt_original_top, "originalTop"),
+    (i18n::ID.opt_romaji_top, "romajiTop"),
+];
 const VOLUME_STEP_OPTS: Opts = &[("2%", "2"), ("4%", "4"), ("5%", "5")];
 const SNOOZE_OPTS: Opts = &[
     (i18n::EN.opt_5_min, "5"),
@@ -807,6 +826,16 @@ opts_for!(open_opts, OPEN_OPTS, OPEN_OPTS_ID);
 opts_for!(speed_opts, SPEED_OPTS, SPEED_OPTS_ID);
 opts_for!(mode_opts, MODE_OPTS, MODE_OPTS_ID);
 opts_for!(lead_opts, LEAD_OPTS, LEAD_OPTS_ID);
+opts_for!(
+    lyrics_display_mode_opts,
+    LYRICS_DISPLAY_MODE_OPTS,
+    LYRICS_DISPLAY_MODE_OPTS_ID
+);
+opts_for!(
+    lyrics_line_order_opts,
+    LYRICS_LINE_ORDER_OPTS,
+    LYRICS_LINE_ORDER_OPTS_ID
+);
 opts_for!(snooze_opts, SNOOZE_OPTS, SNOOZE_OPTS_ID);
 opts_for!(week_opts, WEEK_OPTS, WEEK_OPTS_ID);
 opts_for!(view_opts, VIEW_OPTS, VIEW_OPTS_ID);
@@ -969,6 +998,16 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             badged_toggle(Some(s.group_music_lyrics), s.row_show_lyrics, "/music/showLyrics", Icon::MusicNote, Rgba::hex(0xFF375F, 1.0)),
             toggle(s.row_compact_lyrics, "/music/compactLyrics"),
             row(s.row_lyrics_earlier, Ctl::Seg("/music/lyricsEarlier", lead_opts(lang))),
+            group_row(s.group_lyrics, s.row_lyrics_display_mode, Ctl::Seg("/music/lyricsDisplayMode", lyrics_display_mode_opts(lang))),
+            toggle(s.row_romanize_japanese, "/music/romanizeJapanese"),
+            toggle(s.row_romanize_korean, "/music/romanizeKorean"),
+            row(s.row_lyrics_line_order, Ctl::Seg("/music/lyricsLineOrder", lyrics_line_order_opts(lang))),
+            slider(s.row_lyrics_offset, "/music/lyricsOffsetMs", -3000.0, 3000.0, 100.0, " ms"),
+            row(s.btn_reset_lyrics_offset, Ctl::Button(s.btn_reset_lyrics_offset, Action::ResetLyricsOffset)),
+            toggle(s.row_strict_duration_match, "/music/strictDurationMatch"),
+            slider(s.row_duration_tolerance, "/music/durationToleranceSecs", 1.0, 15.0, 1.0, " s"),
+            toggle(s.row_unsynced_fallback, "/music/unsyncedFallback"),
+            slider(s.row_romaji_opacity, "/music/romajiOpacityPct", 30.0, 100.0, 5.0, " %"),
             badged_toggle(Some(s.group_audio), s.row_audio_output_switcher, "/music/audioSwitcher", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
         ],
         Section::Productivity => vec![
@@ -1798,6 +1837,97 @@ mod tests {
         assert_eq!(coerce(json_at(&root, "/music/lyricsEarlier"), "0.6"), json!(0.6));
         assert_eq!(coerce(json_at(&root, "/general/size"), "115"), json!("115"));
         assert_eq!(coerce(json_at(&root, "/todo/snoozeMin"), "15"), json!(15));
+    }
+
+    #[test]
+    fn media_section_has_lyrics_group_and_controls() {
+        let rs = rows(Section::Media);
+        let groups: Vec<&str> = rs.iter().filter_map(|r| r.group).collect();
+        assert_eq!(groups, vec!["MUSIC & LYRICS", "LYRICS", "AUDIO"]);
+        let idx = rs.iter().position(|r| r.group == Some("LYRICS")).unwrap();
+        let lyrics = &rs[idx..idx + 10];
+        assert!(matches!(
+            lyrics[0].ctl,
+            Ctl::Seg("/music/lyricsDisplayMode", o)
+                if o.iter().map(|(_, v)| *v).collect::<Vec<_>>() == vec!["original", "romaji", "both"]
+        ));
+        assert!(matches!(lyrics[1].ctl, Ctl::Toggle("/music/romanizeJapanese")));
+        assert!(matches!(lyrics[2].ctl, Ctl::Toggle("/music/romanizeKorean")));
+        assert!(matches!(
+            lyrics[3].ctl,
+            Ctl::Seg("/music/lyricsLineOrder", o)
+                if o.iter().map(|(_, v)| *v).collect::<Vec<_>>() == vec!["originalTop", "romajiTop"]
+        ));
+        assert!(matches!(
+            lyrics[4].ctl,
+            Ctl::Slider { path: "/music/lyricsOffsetMs", min, max, step, suffix }
+                if min == -3000.0 && max == 3000.0 && step == 100.0 && suffix == " ms"
+        ));
+        assert!(matches!(
+            lyrics[5].ctl,
+            Ctl::Button(_, Action::ResetLyricsOffset)
+        ));
+        assert!(matches!(lyrics[6].ctl, Ctl::Toggle("/music/strictDurationMatch")));
+        assert!(matches!(
+            lyrics[7].ctl,
+            Ctl::Slider { path: "/music/durationToleranceSecs", min, max, step, suffix }
+                if min == 1.0 && max == 15.0 && step == 1.0 && suffix == " s"
+        ));
+        assert!(matches!(lyrics[8].ctl, Ctl::Toggle("/music/unsyncedFallback")));
+        assert!(matches!(
+            lyrics[9].ctl,
+            Ctl::Slider { path: "/music/romajiOpacityPct", min, max, step, suffix }
+                if min == 30.0 && max == 100.0 && step == 5.0 && suffix == " %"
+        ));
+        assert_eq!(
+            activation_for(
+                &Ctl::Button("Reset to 0 ms", Action::ResetLyricsOffset),
+                NavKey::Enter
+            ),
+            KeyAct::Button(Action::ResetLyricsOffset)
+        );
+    }
+
+    #[test]
+    fn lyrics_rows_patch_and_apply_through_store() {
+        let tmp = std::env::temp_dir().join(format!(
+            "neux_settings_lyrics_rows_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let store = crate::services::store::SettingsStore::open_at(tmp.clone());
+        let root = serde_json::to_value(store.get()).unwrap();
+        for (path, val) in [
+            ("/music/lyricsDisplayMode", json!("romaji")),
+            ("/music/romanizeJapanese", json!(false)),
+            ("/music/romanizeKorean", json!(false)),
+            ("/music/lyricsLineOrder", json!("romajiTop")),
+            ("/music/lyricsOffsetMs", json!(-200)),
+            ("/music/strictDurationMatch", json!(false)),
+            ("/music/durationToleranceSecs", json!(8)),
+            ("/music/unsyncedFallback", json!(false)),
+            ("/music/romajiOpacityPct", json!(55)),
+        ] {
+            store
+                .update_patch(build_patch(&root, path, val))
+                .unwrap_or_else(|e| panic!("patch {path}: {e}"));
+        }
+        let s = store.get();
+        assert_eq!(s.music.lyrics_display_mode, "romaji");
+        assert!(!s.music.romanize_japanese);
+        assert!(!s.music.romanize_korean);
+        assert_eq!(s.music.lyrics_line_order, "romajiTop");
+        assert_eq!(s.music.lyrics_offset_ms, -200);
+        assert!(!s.music.strict_duration_match);
+        assert_eq!(s.music.duration_tolerance_secs, 8);
+        assert!(!s.music.unsynced_fallback);
+        assert_eq!(s.music.romaji_opacity_pct, 55);
+
+        let root = serde_json::to_value(store.get()).unwrap();
+        let reset = build_patch(&root, "/music/lyricsOffsetMs", Value::from(0));
+        let s = store.update_patch(reset).unwrap();
+        assert_eq!(s.music.lyrics_offset_ms, 0);
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

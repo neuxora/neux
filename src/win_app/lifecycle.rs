@@ -286,6 +286,7 @@ pub fn run() -> Result<(), String> {
             active_popup: None,
             lyrics: None,
             lyrics_track_key: String::new(),
+            lyrics_request_seq: 0,
             active_page_idx: 0,
             mode: if settings.general.minimal { 2 } else { 1 },
             pointer_inside: false,
