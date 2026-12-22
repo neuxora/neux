@@ -1030,6 +1030,13 @@ impl DockApp {
                 self.popups.state_mut().spotlight.clipboard_items =
                     self.recent_clipboard_items.clone();
             }
+            if let Some(entries) = data.settings_entries {
+                let sp = &mut self.popups.state_mut().spotlight;
+                sp.settings_entries = entries;
+                if !sp.query.trim().is_empty() {
+                    sp.recompute_results();
+                }
+            }
             if let Some(dnd) = data.dnd_enabled {
                 self.popups.state_mut().control_center.dnd_enabled = dnd;
             }
@@ -4622,6 +4629,14 @@ impl DockApp {
             PopupAction::OpenSettings => {
                 diag_log("POPUP_ACTION OpenSettings");
                 if let Some(cb) = &self.callbacks.on_open_settings {
+                    cb();
+                }
+            }
+            PopupAction::OpenSettingsAt { section } => {
+                diag_log(&format!("POPUP_ACTION OpenSettingsAt section={section}"));
+                if let Some(cb) = &self.callbacks.on_open_settings_at {
+                    cb(section);
+                } else if let Some(cb) = &self.callbacks.on_open_settings {
                     cb();
                 }
             }

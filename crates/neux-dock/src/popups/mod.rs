@@ -481,6 +481,9 @@ pub enum PopupAction {
     OpenPath(String),
     OpenUrl(String),
     OpenSettings,
+    OpenSettingsAt {
+        section: String,
+    },
     OpenWindowsSettings(String),
     PowerCommand(PowerAction),
     CopyToClipboard(String),
@@ -1102,6 +1105,7 @@ impl PopupHost {
             | PopupAction::OpenPath(_)
             | PopupAction::OpenUrl(_)
             | PopupAction::OpenSettings
+            | PopupAction::OpenSettingsAt { .. }
             | PopupAction::OpenWindowsSettings(_)
             | PopupAction::PowerCommand(_)
             | PopupAction::PinApp(_)

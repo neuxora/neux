@@ -3400,6 +3400,7 @@ mod win_app {
 
         fn build_dock_callbacks(&self) -> neux_dock::DockCallbacks {
             let bus_settings = self.bus.clone();
+            let bus_settings_at = self.bus.clone();
             let bus_ask = self.bus.clone();
             let bus_toggle = self.bus.clone();
             let bus_cfg = self.bus.clone();
@@ -3411,6 +3412,10 @@ mod win_app {
             neux_dock::DockCallbacks {
                 on_open_settings: Some(Arc::new(move || {
                     bus_settings.emit(AppEvent::TrayAction(TrayCommand::OpenSettings));
+                })),
+                on_open_settings_at: Some(Arc::new(move |section| {
+                    crate::settings_window::set_pending_section(&section);
+                    bus_settings_at.emit(AppEvent::TrayAction(TrayCommand::OpenSettings));
                 })),
                 on_open_ask_neux: Some(Arc::new(move || {
                     bus_ask.emit(AppEvent::HotkeyAskXarr);
@@ -3494,6 +3499,7 @@ mod win_app {
                         photo_gif_path: Some(self.settings.general.photo_gif_path.clone()),
                         dnd_enabled: Some(self.dock_dnd_active),
                         scenario_profile: Some(self.applied_scenario.clone()),
+                        settings_entries: Some(Self::build_dock_settings_entries()),
                         ..Default::default()
                     });
                 } else {
@@ -3689,6 +3695,17 @@ mod win_app {
             self.clip_items.iter().map(|it| it.text.clone()).collect()
         }
 
+        fn build_dock_settings_entries() -> Vec<neux_dock::DockLiveSettingsEntry> {
+            crate::settings_window::sections::search_entries()
+                .into_iter()
+                .map(|(title, section, keywords)| neux_dock::DockLiveSettingsEntry {
+                    title: title.to_string(),
+                    section: section.to_string(),
+                    keywords: keywords.into_iter().map(|k| k.to_string()).collect(),
+                })
+                .collect()
+        }
+
         fn build_dock_prayer_schedule(&self) -> Vec<(String, String, bool)> {
             let now = Local::now().naive_local();
             let next = self.prayer_rt.next(now);
@@ -3725,6 +3742,7 @@ mod win_app {
                 master_volume: None,
                 master_muted: None,
                 clipboard_items: Some(self.build_dock_clipboard()),
+                settings_entries: Some(Self::build_dock_settings_entries()),
                 prayer_schedule: Some(self.build_dock_prayer_schedule()),
                 user_profile_name: Some(self.settings.general.profile_name.clone()),
                 user_profile_avatar: Some(self.settings.general.profile_avatar_path.clone()),

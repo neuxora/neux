@@ -48,6 +48,14 @@ impl Section {
         }
     }
 
+    pub fn from_title(title: &str) -> Option<Section> {
+        let t = title.trim();
+        SECTIONS
+            .iter()
+            .copied()
+            .find(|s| s.title().eq_ignore_ascii_case(t))
+    }
+
     /// Sidebar SF-style Direct2D vector icon.
     pub fn icon(self) -> Icon {
         match self {
@@ -647,6 +655,50 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Install update", Ctl::Button("Install update", Action::InstallUpdate)),
         ],
     }
+}
+
+fn ctl_path(ctl: &Ctl) -> Option<&'static str> {
+    match ctl {
+        Ctl::Toggle(p)
+        | Ctl::Seg(p, _)
+        | Ctl::Drop(p, _)
+        | Ctl::Text(p, _)
+        | Ctl::FilePath(p, _)
+        | Ctl::Slider { path: p, .. }
+        | Ctl::ThemeGrid(p) => Some(p),
+        _ => None,
+    }
+}
+
+/// Flat list of searchable Settings rows for Spotlight settings search.
+/// Returns `(title, section_title, keywords)` for every configurable row.
+pub fn search_entries() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+    let mut out = Vec::new();
+    for section in SECTIONS {
+        let sec_title = section.title();
+        for row in rows(section) {
+            if row.label.trim().is_empty() {
+                continue;
+            }
+            if matches!(
+                row.ctl,
+                Ctl::Info | Ctl::KeyValue(_) | Ctl::Version | Ctl::ThemeGrid(_)
+            ) {
+                continue;
+            }
+            let mut keywords: Vec<&'static str> = vec![sec_title];
+            if let Some(group) = row.group {
+                if !group.trim().is_empty() {
+                    keywords.push(group);
+                }
+            }
+            if let Some(path) = ctl_path(&row.ctl) {
+                keywords.push(path);
+            }
+            out.push((row.label, sec_title, keywords));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1518,6 +1570,65 @@ mod tests {
             hit_test(&rs, &lay, &n, None, grid.x + 12.0, grid.y + 12.0, 2000.0),
             Some(Hit::ThemeSwatch(grid_idx, 0))
         );
+    }
+
+    #[test]
+    fn spotlight_settings_search_entries_cover_sections() {
+        let entries = search_entries();
+        let has = |title: &str, section: &str| {
+            entries
+                .iter()
+                .any(|(t, s, _)| *t == title && *s == section)
+        };
+        assert!(has("Volume key step", "Notch"));
+        assert!(has("Glass tint", "Notch"));
+        assert!(has("Prayer times", "Widgets"));
+        assert!(has("Translate from", "Widgets"));
+        assert!(has("Check for updates automatically", "About"));
+        assert!(has("Bar size preset", "Dock"));
+        assert!(has("Export settings (.json)", "General"));
+        assert!(!entries.iter().any(|(t, _, _)| t.trim().is_empty()));
+        assert_eq!(Section::from_title("notch"), Some(Section::Notch));
+        assert_eq!(Section::from_title("Dock"), Some(Section::Dock));
+        assert_eq!(Section::from_title("nope"), None);
+    }
+
+    #[test]
+    fn spotlight_settings_search_matches_example_queries() {
+        let entries: Vec<neux_dock::DockLiveSettingsEntry> = search_entries()
+            .into_iter()
+            .map(|(title, section, keywords)| neux_dock::DockLiveSettingsEntry {
+                title: title.to_string(),
+                section: section.to_string(),
+                keywords: keywords.into_iter().map(|k| k.to_string()).collect(),
+            })
+            .collect();
+        let top = |q: &str| {
+            neux_dock::popups::spotlight::match_settings_entries(q, &entries)
+                .into_iter()
+                .next()
+                .map(|e| (e.title.as_str(), e.section.as_str()))
+        };
+        assert_eq!(top("volume step"), Some(("Volume key step", "Notch")));
+        assert_eq!(top("glass tint"), Some(("Glass tint", "Notch")));
+        assert!(top("prayer").is_some_and(|(title, _)| title.to_lowercase().contains("prayer")));
+
+        let matches = |q: &str| neux_dock::popups::spotlight::match_settings_entries(q, &entries);
+        assert!(matches("prayer")
+            .iter()
+            .any(|e| e.title == "Prayer times" && e.section == "Widgets"));
+        assert!(matches("prayer")
+            .iter()
+            .any(|e| e.title == "Prayer Times" && e.section == "Dock"));
+        assert!(matches("auto update")
+            .iter()
+            .any(|e| e.title == "Check for updates automatically" && e.section == "About"));
+        assert!(matches("dock size")
+            .iter()
+            .any(|e| e.title == "Bar size preset" && e.section == "Dock"));
+        assert!(matches("translate")
+            .iter()
+            .any(|e| e.title == "Translate from" && e.section == "Widgets"));
     }
 
     #[test]

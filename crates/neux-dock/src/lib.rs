@@ -301,6 +301,14 @@ pub struct DockLiveAudioDevice {
     pub is_default: bool,
 }
 
+/// Searchable Neux Settings row bridged from the host app for Spotlight settings search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockLiveSettingsEntry {
+    pub title: String,
+    pub section: String,
+    pub keywords: Vec<String>,
+}
+
 /// Live notification item bridged from Neux's notification listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockLiveNotification {
@@ -338,6 +346,7 @@ pub struct DockLiveData {
     pub master_volume: Option<f32>,
     pub master_muted: Option<bool>,
     pub clipboard_items: Option<Vec<String>>,
+    pub settings_entries: Option<Vec<DockLiveSettingsEntry>>,
     pub prayer_schedule: Option<Vec<(String, String, bool)>>,
     pub user_profile_name: Option<String>,
     pub user_profile_avatar: Option<String>,
@@ -350,6 +359,8 @@ pub struct DockLiveData {
 #[derive(Default, Clone)]
 pub struct DockCallbacks {
     pub on_open_settings: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Fired when Spotlight selects a Settings search result; receives the target section title.
+    pub on_open_settings_at: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub on_open_ask_neux: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_toggle_notch: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_config_changed: Option<Arc<dyn Fn(DockConfig) + Send + Sync>>,

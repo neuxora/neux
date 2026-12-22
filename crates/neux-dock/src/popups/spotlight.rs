@@ -16,6 +16,7 @@ use super::{
     TextWeight,
 };
 use crate::sf_icons::SfIconKind;
+use crate::DockLiveSettingsEntry;
 
 pub const SPOTLIGHT_WIDTH: f32 = 620.0;
 pub const SPOTLIGHT_INPUT_HEIGHT: f32 = 56.0;
@@ -125,6 +126,8 @@ impl SpotlightRunningWindow {
 pub enum SpotlightResultKind {
     Math { expression: String, formatted: String },
     Currency { query: String, formatted: String },
+    UnitConversion { query: String, formatted: String },
+    Setting { section: String },
     Clipboard(String),
     SystemCommand(SpotlightSystemCommand),
     Url(String),
@@ -156,9 +159,13 @@ impl SpotlightResult {
     pub fn to_action(&self) -> PopupAction {
         match &self.kind {
             SpotlightResultKind::Math { formatted, .. }
-            | SpotlightResultKind::Currency { formatted, .. } => {
+            | SpotlightResultKind::Currency { formatted, .. }
+            | SpotlightResultKind::UnitConversion { formatted, .. } => {
                 PopupAction::CopyToClipboard(formatted.clone())
             }
+            SpotlightResultKind::Setting { section } => PopupAction::OpenSettingsAt {
+                section: section.clone(),
+            },
             SpotlightResultKind::Clipboard(text) => PopupAction::CopyToClipboard(text.clone()),
             SpotlightResultKind::SystemCommand(SpotlightSystemCommand::Settings) => {
                 PopupAction::OpenSettings
@@ -220,6 +227,7 @@ pub struct SpotlightState {
     pub indexed_files: Vec<SpotlightItem>,
     pub recent_files: Vec<SpotlightItem>,
     pub clipboard_items: Vec<String>,
+    pub settings_entries: Vec<DockLiveSettingsEntry>,
     pub fallback_query: String,
     pub fallback_files: Vec<SpotlightItem>,
     pub running_windows: Vec<SpotlightRunningWindow>,
@@ -243,6 +251,7 @@ impl Default for SpotlightState {
             indexed_files: Vec::new(),
             recent_files: Vec::new(),
             clipboard_items: Vec::new(),
+            settings_entries: Vec::new(),
             fallback_query: String::new(),
             fallback_files: Vec::new(),
             running_windows: Vec::new(),
@@ -429,6 +438,19 @@ impl SpotlightState {
             });
         }
 
+        // 1b. Unit conversion (e.g. "10 km to miles", "100 f to c", "2 gb to mb")
+        if let Some((display, copy_val)) = evaluate_unit_conversion(trimmed) {
+            self.results.push(SpotlightResult {
+                title: display,
+                subtitle: "Unit conversion • Enter to copy".to_string(),
+                badge: "Unit",
+                kind: SpotlightResultKind::UnitConversion {
+                    query: trimmed.to_string(),
+                    formatted: copy_val,
+                },
+            });
+        }
+
         // 2. Built-in expression math evaluator (including "15% of 200", "sqrt(144)")
         if let Some(val) = evaluate_math_expression(trimmed) {
             let formatted = format_math_value(val);
@@ -534,6 +556,21 @@ impl SpotlightState {
                     kind: SpotlightResultKind::SystemCommand(cmd),
                 });
             }
+        }
+
+        // 4b. Neux Settings search (e.g. "volume step", "prayer", "glass tint")
+        for entry in match_settings_entries(trimmed, &self.settings_entries)
+            .into_iter()
+            .take(4)
+        {
+            self.results.push(SpotlightResult {
+                title: entry.title.clone(),
+                subtitle: format!("Open Neux Settings → {}", entry.section),
+                badge: "Setting",
+                kind: SpotlightResultKind::Setting {
+                    section: entry.section.clone(),
+                },
+            });
         }
 
         // 4. Running windows (fuzzy matched — selecting focuses existing window without relaunching)
@@ -893,11 +930,13 @@ impl SpotlightState {
                     SpotlightResultKind::Folder(_) => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Workspaces, glyph_color);
                     }
-                    SpotlightResultKind::SystemCommand(_) => {
+                    SpotlightResultKind::SystemCommand(_)
+                    | SpotlightResultKind::Setting { .. } => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Settings, glyph_color);
                     }
                     SpotlightResultKind::Math { .. }
                     | SpotlightResultKind::Currency { .. }
+                    | SpotlightResultKind::UnitConversion { .. }
                     | SpotlightResultKind::Url(_)
                     | SpotlightResultKind::WebSearch { .. } => {
                         dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Spotlight, glyph_color);
@@ -912,6 +951,8 @@ impl SpotlightState {
                     SpotlightResultKind::Clipboard(_) => "Clipboard",
                     SpotlightResultKind::Math { .. } => "Calculator",
                     SpotlightResultKind::Currency { .. } => "Currency",
+                    SpotlightResultKind::UnitConversion { .. } => "Conversion",
+                    SpotlightResultKind::Setting { .. } => "Settings",
                     SpotlightResultKind::SystemCommand(_) => "System",
                     SpotlightResultKind::Url(_) => "Website",
                     SpotlightResultKind::WebSearch { .. } => "Web Search",
@@ -1177,6 +1218,226 @@ pub fn evaluate_currency_conversion(input: &str) -> Option<(String, String, Stri
         format_math_value(amount)
     );
     Some((display, copy_value, subtitle))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnitKind {
+    Length,
+    Mass,
+    Temperature,
+    Data,
+    Time,
+}
+
+#[derive(Clone, Copy)]
+struct UnitDef {
+    kind: UnitKind,
+    factor: f64,
+    symbol: &'static str,
+}
+
+fn is_unit_separator(token: &str) -> bool {
+    matches!(token, "to" | "in" | "->" | "=" | "as")
+}
+
+fn parse_unit_number(token: &str) -> Option<f64> {
+    let cleaned = token.trim().replace(',', "");
+    if cleaned.is_empty() {
+        return None;
+    }
+    if !cleaned
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
+    {
+        return None;
+    }
+    let val = cleaned.parse::<f64>().ok()?;
+    val.is_finite().then_some(val)
+}
+
+fn split_amount_unit(token: &str) -> Option<(f64, &str)> {
+    let bytes = token.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let mut seen_digit = false;
+    let mut seen_dot = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            seen_digit = true;
+            i += 1;
+        } else if b == b'.' && !seen_dot {
+            seen_dot = true;
+            i += 1;
+        } else if b == b',' {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if !seen_digit {
+        return None;
+    }
+    let num_part = token[..i].replace(',', "");
+    let val = num_part.parse::<f64>().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    let unit = token[i..].trim();
+    if unit.is_empty() {
+        return None;
+    }
+    Some((val, unit))
+}
+
+fn lookup_unit(raw: &str) -> Option<UnitDef> {
+    let lower = raw.trim().to_lowercase();
+    let u = lower.trim_start_matches('°').trim_end_matches('.');
+    let def = |kind, factor, symbol| Some(UnitDef { kind, factor, symbol });
+    match u {
+        // Length (base meter)
+        "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => {
+            def(UnitKind::Length, 0.001, "mm")
+        }
+        "cm" | "centimeter" | "centimeters" | "centimetre" | "centimetres" => {
+            def(UnitKind::Length, 0.01, "cm")
+        }
+        "m" | "meter" | "meters" | "metre" | "metres" => def(UnitKind::Length, 1.0, "m"),
+        "km" | "kilometer" | "kilometers" | "kilometre" | "kilometres" => {
+            def(UnitKind::Length, 1000.0, "km")
+        }
+        "in" | "inch" | "inches" => def(UnitKind::Length, 0.0254, "in"),
+        "ft" | "foot" | "feet" => def(UnitKind::Length, 0.3048, "ft"),
+        "yd" | "yard" | "yards" => def(UnitKind::Length, 0.9144, "yd"),
+        "mi" | "mile" | "miles" => def(UnitKind::Length, 1609.344, "mi"),
+        // Mass (base gram)
+        "mg" | "milligram" | "milligrams" => def(UnitKind::Mass, 0.001, "mg"),
+        "g" | "gram" | "grams" => def(UnitKind::Mass, 1.0, "g"),
+        "kg" | "kilogram" | "kilograms" => def(UnitKind::Mass, 1000.0, "kg"),
+        "oz" | "ounce" | "ounces" => def(UnitKind::Mass, 28.349523125, "oz"),
+        "lb" | "lbs" | "pound" | "pounds" => def(UnitKind::Mass, 453.59237, "lb"),
+        // Temperature (offset handled in convert_units)
+        "c" | "celsius" | "degc" => def(UnitKind::Temperature, 1.0, "°C"),
+        "f" | "fahrenheit" | "degf" => def(UnitKind::Temperature, 1.0, "°F"),
+        "k" | "kelvin" => def(UnitKind::Temperature, 1.0, "K"),
+        // Data (1024-based)
+        "b" | "byte" | "bytes" => def(UnitKind::Data, 1.0, "B"),
+        "kb" | "kilobyte" | "kilobytes" | "kib" => def(UnitKind::Data, 1024.0, "KB"),
+        "mb" | "megabyte" | "megabytes" | "mib" => {
+            def(UnitKind::Data, 1024.0 * 1024.0, "MB")
+        }
+        "gb" | "gigabyte" | "gigabytes" | "gib" => {
+            def(UnitKind::Data, 1024.0 * 1024.0 * 1024.0, "GB")
+        }
+        "tb" | "terabyte" | "terabytes" | "tib" => {
+            def(UnitKind::Data, 1024.0 * 1024.0 * 1024.0 * 1024.0, "TB")
+        }
+        "pb" | "petabyte" | "petabytes" | "pib" => {
+            def(UnitKind::Data, 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0, "PB")
+        }
+        // Time (base second)
+        "ms" | "millisecond" | "milliseconds" => def(UnitKind::Time, 0.001, "ms"),
+        "s" | "sec" | "secs" | "second" | "seconds" => def(UnitKind::Time, 1.0, "s"),
+        "min" | "mins" | "minute" | "minutes" => def(UnitKind::Time, 60.0, "min"),
+        "h" | "hr" | "hrs" | "hour" | "hours" => def(UnitKind::Time, 3600.0, "h"),
+        "d" | "day" | "days" => def(UnitKind::Time, 86400.0, "day"),
+        "w" | "wk" | "week" | "weeks" => def(UnitKind::Time, 604800.0, "week"),
+        _ => None,
+    }
+}
+
+fn convert_units(amount: f64, from: UnitDef, to: UnitDef) -> Option<f64> {
+    if from.kind != to.kind {
+        return None;
+    }
+    let result = match from.kind {
+        UnitKind::Temperature => {
+            let celsius = match from.symbol {
+                "°C" => amount,
+                "°F" => (amount - 32.0) * 5.0 / 9.0,
+                "K" => amount - 273.15,
+                _ => return None,
+            };
+            match to.symbol {
+                "°C" => celsius,
+                "°F" => celsius * 9.0 / 5.0 + 32.0,
+                "K" => celsius + 273.15,
+                _ => return None,
+            }
+        }
+        _ => amount * from.factor / to.factor,
+    };
+    result.is_finite().then_some(result)
+}
+
+fn format_scientific(val: f64, sig: usize) -> String {
+    let s = format!("{:.*e}", sig.saturating_sub(1), val);
+    if let Some((mant, exp)) = s.split_once('e') {
+        let mant = mant.trim_end_matches('0').trim_end_matches('.');
+        format!("{mant}e{exp}")
+    } else {
+        s
+    }
+}
+
+fn format_unit_value(val: f64) -> String {
+    if !val.is_finite() {
+        return val.to_string();
+    }
+    let abs = val.abs();
+    if abs == 0.0 {
+        return "0".to_string();
+    }
+    let decimals: usize = if abs >= 0.01 {
+        4
+    } else if abs >= 0.0001 {
+        6
+    } else if abs >= 0.000001 {
+        9
+    } else {
+        return format_scientific(val, 4);
+    };
+    let factor = 10f64.powi(decimals as i32);
+    let rounded = (val * factor).round() / factor;
+    if rounded == 0.0 {
+        return format_scientific(val, 4);
+    }
+    let s = format!("{:.*}", decimals, rounded);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Evaluate natural unit conversion queries such as:
+/// - `10 km to miles`, `5 ft in cm`, `2 m to in`
+/// - `5 kg to lb`, `10 oz to g`, `2 lb in kg`
+/// - `100 f to c`, `37 c to f`, `300 k to c`
+/// - `2 gb to mb`, `500 mb to gb`, `1 tb to gb`
+/// - `90 min to h`, `2 days to hours`, `3600 s to min`
+///
+/// Returns `(display_title, copy_value)`.
+pub fn evaluate_unit_conversion(input: &str) -> Option<(String, String)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    let (amount, from_raw, to_raw) = if tokens.len() == 4 && is_unit_separator(tokens[2]) {
+        let amt = parse_unit_number(tokens[0])?;
+        (amt, tokens[1], tokens[3])
+    } else if tokens.len() == 3 && is_unit_separator(tokens[1]) {
+        let (amt, unit) = split_amount_unit(tokens[0])?;
+        (amt, unit, tokens[2])
+    } else {
+        return None;
+    };
+    let from = lookup_unit(from_raw)?;
+    let to = lookup_unit(to_raw)?;
+    let converted = convert_units(amount, from, to)?;
+    let copy_value = format!("{} {}", format_unit_value(converted), to.symbol);
+    let display = format!("= {copy_value}");
+    Some((display, copy_value))
 }
 
 /// Evaluate a pure arithmetic/scientific expression (`+`, `-`, `*`, `/`, `%`, `^`,
@@ -1475,6 +1736,70 @@ pub fn fuzzy_match_score(query_lower: &str, candidate_lower: &str) -> Option<i32
     } else {
         None
     }
+}
+
+fn settings_entry_score(query_lower: &str, entry: &DockLiveSettingsEntry) -> Option<i32> {
+    let q = query_lower.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let title_lower = entry.title.to_lowercase();
+    let mut haystack = String::with_capacity(title_lower.len() + 64);
+    haystack.push_str(&title_lower);
+    haystack.push(' ');
+    haystack.push_str(&entry.section.to_lowercase());
+    for keyword in &entry.keywords {
+        haystack.push(' ');
+        haystack.push_str(&keyword.to_lowercase());
+    }
+
+    let mut best: Option<i32> = None;
+    if let Some(score) = fuzzy_match_score(q, &title_lower) {
+        best = Some(score + 200);
+    }
+    if let Some(score) = fuzzy_match_score(q, &haystack) {
+        best = Some(best.map_or(score, |b| b.max(score)));
+    }
+
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.len() > 1 {
+        let mut total = 0i32;
+        let mut all = true;
+        for word in &words {
+            let score = fuzzy_match_score(word, &title_lower)
+                .map(|s| s + 120)
+                .or_else(|| fuzzy_match_score(word, &haystack));
+            match score {
+                Some(s) => total += s,
+                None => {
+                    all = false;
+                    break;
+                }
+            }
+        }
+        if all {
+            let avg = total / words.len() as i32;
+            best = Some(best.map_or(avg, |b| b.max(avg)));
+        }
+    }
+    best
+}
+
+/// Rank Settings entries for a Spotlight query, best match first.
+pub fn match_settings_entries<'a>(
+    query: &str,
+    entries: &'a [DockLiveSettingsEntry],
+) -> Vec<&'a DockLiveSettingsEntry> {
+    let q_lower = query.trim().to_lowercase();
+    if q_lower.chars().count() < 2 {
+        return Vec::new();
+    }
+    let mut matches: Vec<(i32, &DockLiveSettingsEntry)> = entries
+        .iter()
+        .filter_map(|entry| settings_entry_score(&q_lower, entry).map(|score| (score, entry)))
+        .collect();
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    matches.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn is_noise_dir_name(name: &str) -> bool {
@@ -1885,5 +2210,237 @@ mod tests {
         assert!(!sp.step_anim(0.016));
         let layout = sp.build_layout();
         assert!((sp.selection_y_anim - layout.rows[2].1.y).abs() < 0.5);
+    }
+
+    #[test]
+    fn unit_conversion_handles_length_mass_temperature_data_and_time() {
+        let conv = |q: &str| evaluate_unit_conversion(q).map(|(_, copy)| copy);
+
+        // Length
+        assert_eq!(conv("10 km to miles").as_deref(), Some("6.2137 mi"));
+        assert_eq!(conv("5 ft in cm").as_deref(), Some("152.4 cm"));
+        assert_eq!(conv("2 m to in").as_deref(), Some("78.7402 in"));
+        assert_eq!(conv("1 mi to km").as_deref(), Some("1.6093 km"));
+        assert_eq!(conv("100 yd to m").as_deref(), Some("91.44 m"));
+        assert_eq!(conv("10km to miles").as_deref(), Some("6.2137 mi"));
+
+        // Mass
+        assert_eq!(conv("5 kg to lb").as_deref(), Some("11.0231 lb"));
+        assert_eq!(conv("10 oz to g").as_deref(), Some("283.4952 g"));
+        assert_eq!(conv("2 lb in kg").as_deref(), Some("0.9072 kg"));
+
+        // Temperature (offset-aware)
+        assert_eq!(conv("100 f to c").as_deref(), Some("37.7778 °C"));
+        assert_eq!(conv("37 c to f").as_deref(), Some("98.6 °F"));
+        assert_eq!(conv("300 k to c").as_deref(), Some("26.85 °C"));
+        assert_eq!(conv("-40 c to f").as_deref(), Some("-40 °F"));
+        assert_eq!(conv("100f to c").as_deref(), Some("37.7778 °C"));
+
+        // Data (1024-based)
+        assert_eq!(conv("2 gb to mb").as_deref(), Some("2048 MB"));
+        assert_eq!(conv("500 mb to gb").as_deref(), Some("0.4883 GB"));
+        assert_eq!(conv("1 tb to gb").as_deref(), Some("1024 GB"));
+
+        // Time
+        assert_eq!(conv("90 min to h").as_deref(), Some("1.5 h"));
+        assert_eq!(conv("2 days to hours").as_deref(), Some("48 h"));
+        assert_eq!(conv("3600 s to min").as_deref(), Some("60 min"));
+
+        let (display, copy) = evaluate_unit_conversion("10 km to miles").unwrap();
+        assert_eq!(display, "= 6.2137 mi");
+        assert_eq!(copy, "6.2137 mi");
+    }
+
+    #[test]
+    fn unit_conversion_rejects_unknown_units_and_invalid_numbers() {
+        assert_eq!(evaluate_unit_conversion(""), None);
+        assert_eq!(evaluate_unit_conversion("10 km to bananas"), None);
+        assert_eq!(evaluate_unit_conversion("abc km to m"), None);
+        assert_eq!(evaluate_unit_conversion("10 km to kg"), None);
+        assert_eq!(evaluate_unit_conversion("10 km"), None);
+        assert_eq!(evaluate_unit_conversion("10 to 20"), None);
+        assert_eq!(evaluate_unit_conversion("10 km to"), None);
+        assert_eq!(evaluate_unit_conversion("100 usd to idr"), None);
+        assert_eq!(evaluate_unit_conversion("12 * 8"), None);
+        assert_eq!(evaluate_unit_conversion("sqrt(144)"), None);
+    }
+
+    fn sample_settings_entries() -> Vec<DockLiveSettingsEntry> {
+        vec![
+            DockLiveSettingsEntry {
+                title: "Volume key step".into(),
+                section: "Notch".into(),
+                keywords: vec![
+                    "Notch".into(),
+                    "HUD & POPUPS".into(),
+                    "/hud/volumeStep".into(),
+                ],
+            },
+            DockLiveSettingsEntry {
+                title: "Prayer times".into(),
+                section: "Widgets".into(),
+                keywords: vec!["Widgets".into(), "PRAYER".into(), "/prayer/enabled".into()],
+            },
+            DockLiveSettingsEntry {
+                title: "Check for updates automatically".into(),
+                section: "About".into(),
+                keywords: vec!["About".into(), "UPDATES".into(), "/updates/autoCheck".into()],
+            },
+            DockLiveSettingsEntry {
+                title: "Auto-install updates on startup".into(),
+                section: "About".into(),
+                keywords: vec![
+                    "About".into(),
+                    "UPDATES".into(),
+                    "/updates/autoInstall".into(),
+                ],
+            },
+            DockLiveSettingsEntry {
+                title: "Bar size preset".into(),
+                section: "Dock".into(),
+                keywords: vec![
+                    "Dock".into(),
+                    "POSITION & AUTO-HIDE".into(),
+                    "/dock/bar_size".into(),
+                ],
+            },
+            DockLiveSettingsEntry {
+                title: "Photo / GIF Dock size".into(),
+                section: "Dock".into(),
+                keywords: vec![
+                    "Dock".into(),
+                    "DOCK WIDGETS".into(),
+                    "/dock/widgets/photo_gif_aspect".into(),
+                ],
+            },
+            DockLiveSettingsEntry {
+                title: "Glass tint".into(),
+                section: "Notch".into(),
+                keywords: vec![
+                    "Notch".into(),
+                    "SHAPE & LIQUID GLASS".into(),
+                    "/appearance/glassTint".into(),
+                ],
+            },
+            DockLiveSettingsEntry {
+                title: "Translate from".into(),
+                section: "Widgets".into(),
+                keywords: vec![
+                    "Widgets".into(),
+                    "ASK NEUX".into(),
+                    "/askXarr/translateFrom".into(),
+                ],
+            },
+            DockLiveSettingsEntry {
+                title: "Translate to".into(),
+                section: "Widgets".into(),
+                keywords: vec![
+                    "Widgets".into(),
+                    "ASK NEUX".into(),
+                    "/askXarr/translateTo".into(),
+                ],
+            },
+            DockLiveSettingsEntry {
+                title: "Export settings (.json)".into(),
+                section: "General".into(),
+                keywords: vec!["General".into(), "BACKUP & RESTORE".into()],
+            },
+        ]
+    }
+
+    #[test]
+    fn settings_search_matches_queries_and_enter_opens_section() {
+        let entries = sample_settings_entries();
+        let first = |q: &str| {
+            match_settings_entries(q, &entries)
+                .into_iter()
+                .next()
+                .map(|e| (e.title.as_str(), e.section.as_str()))
+        };
+
+        assert_eq!(first("volume step"), Some(("Volume key step", "Notch")));
+        assert_eq!(first("prayer"), Some(("Prayer times", "Widgets")));
+        assert_eq!(first("glass tint"), Some(("Glass tint", "Notch")));
+
+        let translate = match_settings_entries("translate", &entries);
+        assert!(translate
+            .iter()
+            .any(|e| e.title == "Translate from" && e.section == "Widgets"));
+        assert!(translate
+            .iter()
+            .any(|e| e.title == "Translate to" && e.section == "Widgets"));
+
+        let auto_update = match_settings_entries("auto update", &entries);
+        assert!(auto_update
+            .iter()
+            .any(|e| e.title == "Check for updates automatically" && e.section == "About"));
+        assert!(auto_update
+            .iter()
+            .any(|e| e.title == "Auto-install updates on startup" && e.section == "About"));
+
+        let dock_size = match_settings_entries("dock size", &entries);
+        assert!(dock_size
+            .iter()
+            .any(|e| e.title == "Photo / GIF Dock size" && e.section == "Dock"));
+        assert!(dock_size
+            .iter()
+            .any(|e| e.title == "Bar size preset" && e.section == "Dock"));
+
+        assert!(match_settings_entries("zzzzzz", &entries).is_empty());
+        assert!(match_settings_entries("a", &entries).is_empty());
+    }
+
+    #[test]
+    fn spotlight_unit_conversion_and_settings_search_actions() {
+        let mut sp = SpotlightState::default();
+        sp.settings_entries = sample_settings_entries();
+
+        sp.set_query("10 km to miles");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::UnitConversion { ref formatted, .. } if formatted == "6.2137 mi"
+        ));
+        assert_eq!(
+            sp.handle_key(PopupKey::Enter),
+            PopupAction::CopyToClipboard("6.2137 mi".to_string())
+        );
+
+        // Existing currency and math parsing remain intact.
+        sp.set_query("100 usd to idr");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::Currency { .. }
+        ));
+        assert!(!sp
+            .results
+            .iter()
+            .any(|r| matches!(r.kind, SpotlightResultKind::UnitConversion { .. })));
+
+        sp.set_query("12 * 8");
+        assert!(matches!(sp.results[0].kind, SpotlightResultKind::Math { .. }));
+
+        // Settings search result opens the matching section on Enter.
+        sp.set_query("volume step");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::Setting { ref section } if section == "Notch"
+        ));
+        assert_eq!(
+            sp.handle_key(PopupKey::Enter),
+            PopupAction::OpenSettingsAt {
+                section: "Notch".to_string()
+            }
+        );
+
+        // System command "Neux Settings" still ranks first for the "settings" query.
+        sp.set_query("settings");
+        assert!(matches!(
+            sp.results[0].kind,
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::Settings)
+        ));
+        assert!(sp.results.iter().any(|r| matches!(
+            r.kind,
+            SpotlightResultKind::Setting { ref section } if section == "General"
+        )));
     }
 }
