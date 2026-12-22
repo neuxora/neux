@@ -149,6 +149,13 @@ impl PreviewMode {
     }
 }
 
+/// Which DPAPI-encrypted API key an `ApiKey` row edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyTarget {
+    Gemini,
+    OpenAi,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Ctl {
     Toggle(&'static str),
@@ -168,8 +175,8 @@ pub enum Ctl {
     Monitor,
     /// Drag-reorder + visibility list of the 8 pages.
     Pages,
-    /// Masked Gemini API key (DPAPI only).
-    ApiKey,
+    /// Masked API key (DPAPI only).
+    ApiKey(KeyTarget),
     /// Plain caption line (the row label is the text).
     Info,
     /// Read-only two-column key/value row inside a grouped card (label left, value right).
@@ -356,6 +363,11 @@ const MODEL_OPTS: Opts = &[
     ("Gemini 2.5 Flash", "gemini-2.5-flash"),
     ("Gemini 2.5 Pro", "gemini-2.5-pro"),
     ("Gemini 2.0 Flash", "gemini-2.0-flash"),
+];
+const PROVIDER_OPTS: Opts = &[
+    ("Gemini", "gemini"),
+    ("Ollama", "ollama"),
+    ("OpenAI", "openai"),
 ];
 const LANG_FROM_OPTS: Opts = &[
     ("Auto-detect", "auto"),
@@ -630,12 +642,18 @@ pub fn rows(section: Section) -> Vec<Row> {
             slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
             slider("Maghrib adjustment", "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
             slider("Isya adjustment", "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
-            badged_row(Some("ASK NEUX"), "Gemini API key", Ctl::ApiKey, Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
-            row("Model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
+            badged_row(Some("ASK NEUX"), "Provider", Ctl::Seg("/askXarr/provider", PROVIDER_OPTS), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            row("Gemini API key", Ctl::ApiKey(KeyTarget::Gemini)),
+            row("Gemini model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
+            row("Ollama base URL", Ctl::Text("/askXarr/ollamaUrl", "http://localhost:11434")),
+            row("Ollama model", Ctl::Text("/askXarr/ollamaModel", "llama3.2")),
+            row("OpenAI-compatible base URL", Ctl::Text("/askXarr/openaiUrl", "https://api.openai.com/v1")),
+            row("OpenAI-compatible model", Ctl::Text("/askXarr/openaiModel", "gpt-4o-mini")),
+            row("OpenAI-compatible API key", Ctl::ApiKey(KeyTarget::OpenAi)),
             row("Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
             row("Translate to", Ctl::Drop("/askXarr/translateTo", LANG_TO_OPTS)),
             row("Shortcut: Ctrl + Alt + Space opens Ask Neux", Ctl::Info),
-            row("The key is encrypted with Windows DPAPI and never stored in settings.json.", Ctl::Info),
+            row("Gemini and OpenAI-compatible keys are encrypted with Windows DPAPI and never stored in settings.json. Ollama runs locally without a key.", Ctl::Info),
         ],
         Section::About => vec![
             group_row("NEUX", "", Ctl::Version),
@@ -889,7 +907,7 @@ fn is_card_row(ctl: &Ctl) -> bool {
 pub fn row_height(ctl: &Ctl) -> f32 {
     match ctl {
         Ctl::Pages => PAGE_COUNT as f32 * L::PAGE_ROW_H + 8.0,
-        Ctl::ApiKey => L::KEY_ROW_H,
+        Ctl::ApiKey(_) => L::KEY_ROW_H,
         Ctl::Info => L::INFO_ROW_H,
         Ctl::Version => 42.0,
         Ctl::ThemeGrid(_) => {
@@ -1000,7 +1018,7 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
         }
         Ctl::Button(..) => Rect::new(r - 112.0, cy(L::BUTTON_H), 112.0, L::BUTTON_H),
         Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, inner_right() - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
-        Ctl::ApiKey => key_rects(lay).0,
+        Ctl::ApiKey(_) => key_rects(lay).0,
         Ctl::Info => Rect::new(inner_left(), lay.y, inner_right() - inner_left(), lay.h),
         Ctl::KeyValue(_) => Rect::new(r - 180.0, lay.y, 180.0, lay.h),
         Ctl::Version => Rect::new(l, lay.y, r - l, lay.h),
@@ -1142,7 +1160,7 @@ pub fn hit_test_with_drop_w(
                     }
                 }
             }
-            Ctl::ApiKey => {
+            Ctl::ApiKey(_) => {
                 let (field, save, remove) = key_rects(*l);
                 if field.contains(cx, cy) {
                     return Some(Hit::KeyField(i));
@@ -1198,6 +1216,35 @@ mod tests {
                     assert!(json_at(&root, p).is_some(), "missing path {p} in {s:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ask_neux_section_exposes_providers_and_both_keys() {
+        let rows = rows(Section::Widgets);
+        let provider = rows
+            .iter()
+            .find(|r| matches!(r.ctl, Ctl::Seg("/askXarr/provider", _)))
+            .expect("provider selector");
+        assert!(matches!(
+            provider.ctl,
+            Ctl::Seg(_, opts)
+                if opts.iter().any(|(_, v)| *v == "gemini")
+                    && opts.iter().any(|(_, v)| *v == "ollama")
+                    && opts.iter().any(|(_, v)| *v == "openai")
+        ));
+        assert!(rows.iter().any(|r| matches!(r.ctl, Ctl::ApiKey(KeyTarget::Gemini))));
+        assert!(rows.iter().any(|r| matches!(r.ctl, Ctl::ApiKey(KeyTarget::OpenAi))));
+        for path in [
+            "/askXarr/ollamaUrl",
+            "/askXarr/ollamaModel",
+            "/askXarr/openaiUrl",
+            "/askXarr/openaiModel",
+        ] {
+            assert!(
+                rows.iter().any(|r| matches!(r.ctl, Ctl::Text(p, _) if p == path)),
+                "missing {path}"
+            );
         }
     }
 

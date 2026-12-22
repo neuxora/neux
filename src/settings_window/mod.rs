@@ -95,7 +95,7 @@ use controls::{
     clamp_scroll, edit_text, mask, popup_rect, reorder, row_index_at, slider_value_to_x,
     slider_x_to_value, Fmts, Painter, Rect, SettingsPalette,
 };
-use sections::{Action, Ctl, Hit, PreviewMode, Row, RowLayout, Section, SECTIONS};
+use sections::{Action, Ctl, Hit, KeyTarget, PreviewMode, Row, RowLayout, Section, SECTIONS};
 
 /// Posted to the overlay HWND to request the Settings window (handled via the `Deferred` pattern).
 pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
@@ -452,7 +452,9 @@ struct Win {
     search_query: String,
     key_focus: bool,
     key_buf: String,
+    key_target: KeyTarget,
     key_saved: bool,
+    openai_key_saved: bool,
     status: String,
     last_slider_apply: Instant,
     tracking: bool,
@@ -697,6 +699,7 @@ impl Win {
         self.focus = None;
         self.key_focus = false;
         self.key_buf.clear();
+        self.key_target = KeyTarget::Gemini;
         self.status.clear();
         self.hover = None;
         self.ensure_section_visible_in_sidebar(s);
@@ -705,7 +708,7 @@ impl Win {
         }
         match s {
             Section::General => self.monitors = enumerate_monitors(),
-            Section::Widgets => self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path()),
+            Section::Widgets => self.refresh_key_saved(),
             Section::About => {
                 if let Some(info) = updater::cached_available_release() {
                     if let Ok(mut guard) = self.update_state.lock() {
@@ -879,8 +882,8 @@ impl Win {
             if self.rows.iter().any(|r| matches!(r.ctl, Ctl::Monitor)) {
                 self.monitors = enumerate_monitors();
             }
-            if self.rows.iter().any(|r| matches!(r.ctl, Ctl::ApiKey)) {
-                self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path());
+            if self.rows.iter().any(|r| matches!(r.ctl, Ctl::ApiKey(_))) {
+                self.refresh_key_saved();
             }
         } else {
             self.search_sections.clear();
@@ -1082,6 +1085,11 @@ impl Win {
         }
     }
 
+    fn refresh_key_saved(&mut self) {
+        self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path());
+        self.openai_key_saved = dpapi::has_key_at(&dpapi::openai_key_path());
+    }
+
     fn save_key(&mut self) {
         let typed = std::mem::take(&mut self.key_buf);
         if typed.trim().is_empty() {
@@ -1089,21 +1097,29 @@ impl Win {
             return;
         }
         // DPAPI only: the key never touches settings.json.
-        match dpapi::save_ai_key(&typed) {
+        let res = match self.key_target {
+            KeyTarget::Gemini => dpapi::save_ai_key(&typed),
+            KeyTarget::OpenAi => dpapi::save_openai_key(&typed),
+        };
+        match res {
             Ok(_) => self.status = "API key saved".to_string(),
             Err(e) => self.status = e,
         }
-        self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path());
+        self.refresh_key_saved();
         self.key_focus = false;
     }
 
     fn remove_key(&mut self) {
         self.key_buf.clear();
-        match dpapi::save_ai_key("") {
+        let res = match self.key_target {
+            KeyTarget::Gemini => dpapi::save_ai_key(""),
+            KeyTarget::OpenAi => dpapi::save_openai_key(""),
+        };
+        match res {
             Ok(_) => self.status = "API key removed".to_string(),
             Err(e) => self.status = e,
         }
-        self.key_saved = dpapi::has_key_at(&dpapi::ai_key_path());
+        self.refresh_key_saved();
         self.key_focus = false;
     }
 
@@ -1422,8 +1438,16 @@ impl Win {
                     self.pending_browse = Some(path);
                 }
             }
-            Some(Hit::KeyField(_)) => {
+            Some(Hit::KeyField(i)) => {
                 self.focus = None;
+                let target = match self.rows[i].ctl {
+                    Ctl::ApiKey(k) => k,
+                    _ => KeyTarget::Gemini,
+                };
+                if !self.key_focus || self.key_target != target {
+                    self.key_buf.clear();
+                }
+                self.key_target = target;
                 self.key_focus = true;
             }
             Some(Hit::KeySave) => self.save_key(),
@@ -2310,13 +2334,21 @@ impl Win {
                     }
                     continue;
                 }
-                Ctl::ApiKey => {
+                Ctl::ApiKey(kind) => {
+                    let (placeholder, saved) = match kind {
+                        KeyTarget::Gemini => ("Paste your Gemini API key", self.key_saved),
+                        KeyTarget::OpenAi => (
+                            "Paste your OpenAI-compatible API key (optional)",
+                            self.openai_key_saved,
+                        ),
+                    };
                     p.text(row.label, Rect::new(cl, lay.y + 4.0, 220.0, 32.0), &p.f.label, p.pal.text_primary);
-                    let (txt, col) = if self.key_saved { ("Saved", L::OK) } else { ("Not set", p.pal.text_dim) };
+                    let (txt, col) = if saved { ("Saved", L::OK) } else { ("Not set", p.pal.text_dim) };
                     p.text(txt, Rect::new(cr - 120.0, lay.y + 4.0, 120.0, 32.0), &p.f.label_right, col);
                     let (field, save, remove) = sections::key_rects(lay);
-                    let shown = mask(&self.key_buf);
-                    p.text_field(field, &shown, "Paste your Gemini API key", self.key_focus);
+                    let focused = self.key_focus && self.key_target == kind;
+                    let shown = if focused { mask(&self.key_buf) } else { String::new() };
+                    p.text_field(field, &shown, placeholder, focused);
                     let hs = matches!(hover, Some(Hit::KeySave));
                     let hr = matches!(hover, Some(Hit::KeyRemove));
                     p.button(save, "Save", hs, true, false);
@@ -2855,7 +2887,9 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             search_query: String::new(),
             key_focus: false,
             key_buf: String::new(),
+            key_target: KeyTarget::Gemini,
             key_saved: dpapi::has_key_at(&dpapi::ai_key_path()),
+            openai_key_saved: dpapi::has_key_at(&dpapi::openai_key_path()),
             status: String::new(),
             last_slider_apply: Instant::now(),
             tracking: false,
