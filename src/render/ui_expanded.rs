@@ -45,10 +45,6 @@ pub struct ExpandedHitTargets {
     /// D6 Music lyrics 2-column toggle and mute/audio-switcher button.
     pub toggle_lyrics: HitRect,
     pub toggle_mute: HitRect,
-    /// Per-track lyrics offset chips in the expanded lyrics column.
-    pub lyric_offset_minus: HitRect,
-    pub lyric_offset_plus: HitRect,
-    pub lyric_offset_reset: HitRect,
     /// E1 inline Audio Output switcher overlay targets.
     pub audio_picker_bounds: HitRect,
     pub audio_devices: Vec<(String, HitRect)>,
@@ -1236,7 +1232,7 @@ unsafe fn draw_music_page(
         );
         let rl = split_x + 12.0;
         let rr = right;
-        let lyric_bottom = content_bottom - 28.0;
+        let lyric_bottom = content_bottom - 4.0;
         let romaji_alpha = alpha
             * (vm.settings.music.romaji_opacity_pct as f32 / 100.0).clamp(0.0, 1.0);
 
@@ -1392,37 +1388,6 @@ unsafe fn draw_music_page(
                 colors::TEXT_TERTIARY,
                 alpha,
             );
-        }
-
-        // Per-track lyrics offset chips.
-        if !(vm.audio_picker_open && vm.settings.music.audio_switcher) {
-            let chip_y = content_bottom - 22.0;
-            let chip_h = 18.0;
-            let mut cx = rl;
-            let chips: [(&str, f32, &mut HitRect); 3] = [
-                ("\u{2212}100 ms", 46.0, &mut hits.lyric_offset_minus),
-                ("+100 ms", 44.0, &mut hits.lyric_offset_plus),
-                ("Reset", 38.0, &mut hits.lyric_offset_reset),
-            ];
-            for (label, w, hit) in chips {
-                let r = HitRect::new(cx, chip_y, cx + w, chip_y + chip_h);
-                *hit = r;
-                comp.fill_squircle(
-                    (r.left, r.top, r.right, r.bottom),
-                    6.0,
-                    theme.fill.fade(alpha),
-                );
-                put_text(
-                    comp,
-                    label,
-                    TextStyle::Caption,
-                    r,
-                    colors::TEXT_SECONDARY,
-                    Align::Center,
-                    alpha,
-                );
-                cx += w + 4.0;
-            }
         }
     }
 
