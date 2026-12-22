@@ -312,6 +312,11 @@ impl DockApp {
                 }
             }
 
+            if let Some(progress) = data.media_progress {
+                let cc = &mut self.popups.state_mut().control_center;
+                cc.media.progress = progress.clamp(0.0, 1.0);
+            }
+
             if let Some(w) = &data.weather {
                 self.weather_condition = w.condition;
             }

@@ -338,6 +338,7 @@ pub struct DockLiveSysStats {
 pub struct DockLiveData {
     pub media: Option<DockLiveMedia>,
     pub media_audio_level: Option<f32>,
+    pub media_progress: Option<f32>,
     pub weather: Option<DockLiveWeather>,
     pub shelf_paths: Option<Vec<std::path::PathBuf>>,
     pub calendar_events: Option<Vec<DockLiveCalendarEvent>>,
