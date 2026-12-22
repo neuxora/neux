@@ -148,6 +148,9 @@ pub struct GeneralSettings {
     /// Custom global hotkey for Spotlight: "ctrl_space" | "alt_space" | "ctrl_alt_l".
     #[serde(default)]
     pub spotlight_hotkey: String,
+    /// First-run onboarding completed or skipped (serde default keeps older settings.json migrating).
+    #[serde(default)]
+    pub onboarding_done: bool,
 }
 
 impl Default for GeneralSettings {
@@ -181,6 +184,7 @@ impl Default for GeneralSettings {
             scenario_profile: "normal".to_string(),
             auto_gaming_mode: false,
             spotlight_hotkey: "ctrl_space".to_string(),
+            onboarding_done: false,
         }
     }
 }
@@ -1104,6 +1108,47 @@ mod tests {
         assert_eq!(migrated.pages.order[0], "prayer");
         assert_eq!(migrated.pages.order[1], "music");
         assert_eq!(migrated.pages.order[2], "shortcuts");
+    }
+
+    #[test]
+    fn onboarding_done_defaults_false_migrates_and_persists() {
+        let defaults = SettingsState::default();
+        assert!(!defaults.general.onboarding_done);
+        assert_eq!(
+            serde_json::to_value(&defaults).unwrap()["general"]["onboardingDone"],
+            json!(false)
+        );
+
+        // Older settings.json without the field migrates to false.
+        let legacy = migrate_settings(json!({
+            "schemaVersion": 2,
+            "general": { "language": "id", "minimal": true }
+        }));
+        assert!(!legacy.general.onboarding_done);
+
+        // Explicit true survives migration and sanitize.
+        let done = migrate_settings(json!({
+            "schemaVersion": 2,
+            "general": { "onboardingDone": true }
+        }));
+        assert!(done.general.onboarding_done);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "neux_onboarding_flag_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+        let store = SettingsStore::open_at(tmp.clone());
+        assert!(!store.get().general.onboarding_done);
+        store
+            .update_patch(json!({ "general": { "onboardingDone": true } }))
+            .unwrap();
+        assert!(store.get().general.onboarding_done);
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
+        assert_eq!(raw["general"]["onboardingDone"], json!(true));
+        let reopened = SettingsStore::open_at(tmp.clone());
+        assert!(reopened.get().general.onboarding_done);
+        let _ = fs::remove_file(&tmp);
     }
 
     #[test]

@@ -100,13 +100,17 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 ### `src/settings_window/`
 
 - `mod.rs` — Native Settings window (`780x600` logical px, `WS_POPUP | WS_MINIMIZEBOX`, `WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW`). It owns its state in its own `thread_local` and communicates with the overlay only through `SettingsStore` and `AppEvent::SettingsChanged`.
-- `sections.rs` — Declarative settings rows and layout. `Section` has 7 variants: `General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About`. Controls address `SettingsState` fields by camelCase JSON-pointer paths; `build_patch` and `pages_patch` construct store patches. `PAGE_COUNT` is 10.
+- `sections.rs` — Declarative settings rows and layout. `Section` has 7 variants: `General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About`. Controls address `SettingsState` fields by camelCase JSON-pointer paths; `build_patch` and `pages_patch` construct store patches. `PAGE_COUNT` is 10. The About section's `Show welcome tour` / `Tampilkan tur sambutan` button emits `Action::ShowOnboarding`.
 - `controls.rs` — Reusable controls: pure geometry/editing logic plus Direct2D painters.
 - `hero_preview.rs` — Sticky Live Hero Preview Cards for all 7 sections with per-section mode switchers.
 
 ### `src/update_popup.rs`
 
 Native Liquid Glass "Update Available" popup (`440x316` logical px) rendered with Direct2D + DirectWrite + DirectComposition. Shows a hero header, version transition pill, release notes card, streaming download progress bar, and `Skip This Version` / `Later` / `Update Now` actions.
+
+### `src/onboarding.rs`
+
+Native first-run onboarding window (`560x440` logical px) rendered with Direct2D + DirectWrite + DirectComposition, following the `update_popup.rs` pattern. Three steps — **Welcome** (Dynamic Island + Dock overview), **Quick setup** (interactive checklist that immediately applies `general.launchAtStartup` plus registry autostart, `dock.enabled`, `general.language`, and `today.notifications` through `SettingsStore::update_patch` + `AppEvent::SettingsChanged`; the notifications row shows live `UserNotificationListener` access and either enables the existing service flow or opens Windows notification privacy settings), and **Done** (summary + **Open Settings** / **Finish**). `Back` / `Next` / `Skip` support is handled by pure navigation helpers (`Step`, `navigate`), and `hit_test` / layout rects are unit-tested. Finishing, skipping, closing, or pressing `Esc` persists `general.onboardingDone = true`. Opened automatically at startup when the flag is `false` (non-blocking) and reopened from **Settings → About → Show welcome tour** (`Action::ShowOnboarding`). All copy is localized in English and Bahasa Indonesia.
 
 ### `crates/neux-dock/src/`
 
@@ -165,6 +169,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 - `migrate_settings(raw)` merges the raw JSON over a default `SettingsState`, upgrades `schemaVersion` to 2, renames legacy `taskbar` to `dock`, applies the schema-v2 default hidden pages when migrating from schema < 2, sanitizes values (clamps, enum validation, page order, shortcut tile padding), and auto-inserts the `shortcuts` page for older settings.
 - `SettingsStore` wraps the state in an `RwLock`. `update_patch(patch)` deep-merges a JSON patch, deserializes, sanitizes, and persists with `write_json_atomic` (write to `*.json.tmp`, then rename with a Windows-safe fallback). `export_to_path` and `import_from_path` support settings-only export/import; `replace_state` applies an already-migrated `SettingsState` atomically (used by `services/backup.rs` full restore).
 - `general.language` (`"en"` / `"id"`, default `"en"`) is normalized by `sanitize_settings`. UI surfaces read it at render time through `services/i18n.rs` (`strings(lang)`), so changing the language in Settings re-renders the window, tray menu, HUD/popup copy, and Update popup immediately via the existing `SettingsChanged`/`reload_json` path.
+- `general.onboardingDone` (default `false`, serde default for legacy migration) tracks first-run onboarding completion; it is patched to `true` when the onboarding window is finished, skipped, or closed, and is not reset when the tour is reopened from Settings → About.
 - `app_data_dir()` resolves `%APPDATA%\Neux` (falling back to `%USERPROFILE%\AppData\Roaming\Neux` or `.neux`) and runs a one-time zero-loss migration from `%APPDATA%\XarrIsland`: it copies `settings.json`, `ai.key.bin`, and `data/` without deleting the legacy directory.
 - `local_data_dir()` resolves `%LOCALAPPDATA%\Neux` (falling back to `%USERPROFILE%\AppData\Local\Neux` or `%APPDATA%\Neux\local`).
 
