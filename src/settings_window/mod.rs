@@ -54,7 +54,8 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ScreenToClient, ValidateRect, MONITORINFO,
+    GetMonitorInfoW, GetSysColor, InvalidateRect, MonitorFromPoint, ScreenToClient, ValidateRect,
+    COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, MONITORINFO,
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::DataExchange::{
@@ -63,19 +64,22 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, KillTimer, LoadCursorW,
     PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_MINIMIZEBOX, WS_POPUP,
+    WM_PAINT, WM_SETFOCUS, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
 
 use crate::platform::autostart;
@@ -96,7 +100,9 @@ use controls::{
     clamp_scroll, edit_text, mask, popup_rect, reorder, row_index_at, slider_value_to_x,
     slider_x_to_value, Fmts, Painter, Rect, SettingsPalette,
 };
-use sections::{Action, Ctl, Hit, KeyTarget, PreviewMode, Row, RowLayout, Section, SECTIONS};
+use sections::{
+    Action, Ctl, Hit, KeyAct, KeyTarget, NavKey, PreviewMode, Row, RowLayout, Section, SECTIONS,
+};
 
 /// Posted to the overlay HWND to request the Settings window (handled via the `Deferred` pattern).
 pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 3;
@@ -152,6 +158,138 @@ pub(crate) fn resolve_light_mode(json: &Value, win_light: Option<bool>) -> bool 
         .and_then(|v| v.as_str())
         == Some("frost");
     follow_light || frost_theme
+}
+
+/// Pure conversion of a Win32 `COLORREF` (`0x00BBGGRR`) to [`Rgba`].
+pub(crate) fn colorref_to_rgba(colorref: u32) -> Rgba {
+    Rgba::new(
+        (colorref & 0xFF) as f32 / 255.0,
+        ((colorref >> 8) & 0xFF) as f32 / 255.0,
+        ((colorref >> 16) & 0xFF) as f32 / 255.0,
+        1.0,
+    )
+}
+
+/// Resolved Windows High Contrast colors used by the Settings window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HighContrastPalette {
+    pub active: bool,
+    pub highlight: Rgba,
+    pub highlight_text: Rgba,
+    pub window: Rgba,
+    pub window_text: Rgba,
+}
+
+impl HighContrastPalette {
+    pub(crate) const fn inactive() -> Self {
+        Self {
+            active: false,
+            highlight: L::ACCENT,
+            highlight_text: Rgba::hex(0xFFFFFF, 1.0),
+            window: Rgba::hex(0x0D0D0F, 1.0),
+            window_text: Rgba::hex(0xFFFFFF, 1.0),
+        }
+    }
+
+    pub(crate) fn focus_ring(&self) -> Rgba {
+        if self.active {
+            self.highlight
+        } else {
+            L::ACCENT
+        }
+    }
+
+    pub(crate) fn focus_ring_contrast(&self) -> Option<Rgba> {
+        self.active.then_some(self.window_text)
+    }
+}
+
+/// Pure helper building the High Contrast palette from Windows system colors.
+pub(crate) fn high_contrast_palette(
+    active: bool,
+    highlight: u32,
+    highlight_text: u32,
+    window: u32,
+    window_text: u32,
+) -> HighContrastPalette {
+    if !active {
+        return HighContrastPalette::inactive();
+    }
+    HighContrastPalette {
+        active: true,
+        highlight: colorref_to_rgba(highlight),
+        highlight_text: colorref_to_rgba(highlight_text),
+        window: colorref_to_rgba(window),
+        window_text: colorref_to_rgba(window_text),
+    }
+}
+
+/// Pure mapping of the normal Settings palette onto Windows system colors when High Contrast is on.
+pub(crate) fn apply_high_contrast_palette(
+    base: SettingsPalette,
+    hc: &HighContrastPalette,
+) -> SettingsPalette {
+    if !hc.active {
+        return base;
+    }
+    let border = hc.window_text;
+    SettingsPalette {
+        is_light: crate::render::tokens::relative_luminance(hc.window) > 0.5,
+        canvas_bg: hc.window,
+        canvas_glass_bg: hc.window,
+        sidebar_bg: hc.window,
+        sidebar_glass_bg: hc.window,
+        sidebar_sel_fill: hc.highlight,
+        sidebar_sel_rim: hc.highlight_text,
+        sidebar_hover: hc.highlight.with_alpha(0.35),
+        sidebar_fade_glass: hc.window,
+        card_bg: hc.window,
+        card_glass_bg: hc.window,
+        card_divider: border.with_alpha(0.65),
+        card_border: border,
+        text_primary: hc.window_text,
+        text_secondary: hc.window_text,
+        text_dim: hc.window_text,
+        text_faint: hc.window_text,
+        toggle_off: border.with_alpha(0.55),
+        ctl_bg: hc.window,
+        ctl_hover: hc.highlight.with_alpha(0.30),
+        ctl_border: border,
+        seg_thumb: hc.highlight,
+        seg_thumb_rim: hc.highlight_text,
+        popup_bg: hc.window,
+        popup_border: border,
+    }
+}
+
+fn high_contrast_active() -> bool {
+    unsafe {
+        let mut hc = HIGHCONTRASTW {
+            cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+            ..Default::default()
+        };
+        let ok = SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cbSize,
+            Some(&mut hc as *mut HIGHCONTRASTW as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok();
+        ok && hc.dwFlags.contains(HCF_HIGHCONTRASTON)
+    }
+}
+
+fn system_high_contrast_palette() -> HighContrastPalette {
+    let active = high_contrast_active();
+    let (highlight, highlight_text, window, window_text) = unsafe {
+        (
+            GetSysColor(COLOR_HIGHLIGHT),
+            GetSysColor(COLOR_HIGHLIGHTTEXT),
+            GetSysColor(COLOR_WINDOW),
+            GetSysColor(COLOR_WINDOWTEXT),
+        )
+    };
+    high_contrast_palette(active, highlight, highlight_text, window, window_text)
 }
 
 /// Pure formatting helper for the running version status (performs no network I/O).
@@ -452,6 +590,10 @@ struct Win {
     page_tmp: Vec<String>,
     open_dd: Option<usize>,
     focus: Option<usize>,
+    /// Keyboard-focused row index in the active list (`None` = no focus ring).
+    kbd_focus: Option<usize>,
+    /// Sub-focus index inside a `Ctl::Pages` row.
+    kbd_page: usize,
     text_buf: String,
     search_focus: bool,
     search_query: String,
@@ -514,6 +656,8 @@ struct Win {
     is_light_mode: bool,
     /// Cached Windows `AppsUseLightTheme` value.
     win_light_theme: Option<bool>,
+    /// Resolved Windows High Contrast system colors (refreshed on open / `WM_SETTINGCHANGE`).
+    hc_palette: HighContrastPalette,
     /// True when the user triggered a manual Check Updates click (opens Update Popup on hit).
     manual_update_check: bool,
     /// Deferred Update Popup open request (executed outside `WIN` borrow).
@@ -702,6 +846,8 @@ impl Win {
         self.open_dd = None;
         self.popup_anim_at = None;
         self.focus = None;
+        self.kbd_focus = None;
+        self.kbd_page = 0;
         self.key_focus = false;
         self.key_buf.clear();
         self.key_target = KeyTarget::Gemini;
@@ -873,6 +1019,8 @@ impl Win {
         self.commit_text();
         self.open_dd = None;
         self.focus = None;
+        self.kbd_focus = None;
+        self.kbd_page = 0;
         self.key_focus = false;
         self.hover = None;
         self.scroll = 0.0;
@@ -924,6 +1072,14 @@ impl Win {
             .set_font_preference(fonts::FontPreference::from_setting(font_id));
     }
 
+    fn refresh_high_contrast(&mut self) {
+        let next = system_high_contrast_palette();
+        if next != self.hc_palette {
+            self.hc_palette = next;
+            self.invalidate();
+        }
+    }
+
     fn sync_window_theme(&mut self) {
         self.win_light_theme = windows_apps_use_light_theme();
         let next_light = resolve_light_mode(&self.json, self.win_light_theme);
@@ -971,6 +1127,28 @@ impl Win {
                 *guard = UpdateUiState::Idle;
             }
             self.start_update_check();
+        }
+    }
+
+    fn run_button_action(&mut self, action: Action) {
+        match action {
+            Action::CheckUpdates => self.start_update_check(),
+            Action::InstallUpdate => self.start_update_install(),
+            Action::Preview(kind) => self.status = dispatch_preview(&self.bus, kind),
+            Action::ResetWidgetOrder => {
+                self.apply("/dock/widget_order", Value::Array(Vec::new()));
+                self.apply("/dock/item_order", Value::Array(Vec::new()));
+                self.status = "Dock item order reset".to_string();
+            }
+            Action::ExportSettings => self.pending_json_action = Some(Action::ExportSettings),
+            Action::ImportSettings => self.pending_json_action = Some(Action::ImportSettings),
+            Action::BackupData => self.pending_json_action = Some(Action::BackupData),
+            Action::RestoreBackup => self.pending_json_action = Some(Action::RestoreBackup),
+            Action::ExportTheme => self.pending_json_action = Some(Action::ExportTheme),
+            Action::ImportTheme => self.pending_json_action = Some(Action::ImportTheme),
+            Action::ExportDiagnostics => {
+                self.pending_json_action = Some(Action::ExportDiagnostics)
+            }
         }
     }
 
@@ -1320,6 +1498,8 @@ impl Win {
 
     /// Returns true when the window should capture the mouse.
     fn on_lbutton_down(&mut self, lx: f32, ly: f32) -> bool {
+        self.kbd_focus = None;
+        self.kbd_page = 0;
         if close_rect().contains(lx, ly) {
             self.close_requested = true;
             return false;
@@ -1463,44 +1643,11 @@ impl Win {
             }
             Some(Hit::KeySave(target)) => self.save_key(target),
             Some(Hit::KeyRemove(target)) => self.remove_key(target),
-            Some(Hit::Button(i)) => match self.rows[i].ctl {
-                Ctl::Button(_, Action::CheckUpdates) => {
-                    self.start_update_check();
+            Some(Hit::Button(i)) => {
+                if let Ctl::Button(_, action) = self.rows[i].ctl {
+                    self.run_button_action(action);
                 }
-                Ctl::Button(_, Action::InstallUpdate) => {
-                    self.start_update_install();
-                }
-                Ctl::Button(_, Action::Preview(kind)) => {
-                    self.status = dispatch_preview(&self.bus, kind);
-                }
-                Ctl::Button(_, Action::ResetWidgetOrder) => {
-                    self.apply("/dock/widget_order", Value::Array(Vec::new()));
-                    self.apply("/dock/item_order", Value::Array(Vec::new()));
-                    self.status = "Dock item order reset".to_string();
-                }
-                Ctl::Button(_, Action::ExportSettings) => {
-                    self.pending_json_action = Some(Action::ExportSettings);
-                }
-                Ctl::Button(_, Action::ImportSettings) => {
-                    self.pending_json_action = Some(Action::ImportSettings);
-                }
-                Ctl::Button(_, Action::BackupData) => {
-                    self.pending_json_action = Some(Action::BackupData);
-                }
-                Ctl::Button(_, Action::RestoreBackup) => {
-                    self.pending_json_action = Some(Action::RestoreBackup);
-                }
-                Ctl::Button(_, Action::ExportTheme) => {
-                    self.pending_json_action = Some(Action::ExportTheme);
-                }
-                Ctl::Button(_, Action::ImportTheme) => {
-                    self.pending_json_action = Some(Action::ImportTheme);
-                }
-                Ctl::Button(_, Action::ExportDiagnostics) => {
-                    self.pending_json_action = Some(Action::ExportDiagnostics);
-                }
-                _ => {}
-            },
+            }
             Some(Hit::ThemeSwatch(i, idx)) => {
                 if let (Ctl::ThemeGrid(path), Some(swatch)) =
                     (self.rows[i].ctl, sections::DOCK_THEMES.get(idx))
@@ -1577,6 +1724,9 @@ impl Win {
 
     fn on_key(&mut self, vk: u16) {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        let text_editing = self.search_focus || self.key_focus || self.focus.is_some();
+
         if vk == VK_ESCAPE.0 {
             if self.open_dd.take().is_some() {
                 self.popup_anim_at = None;
@@ -1590,35 +1740,296 @@ impl Win {
             } else {
                 self.close_requested = true;
             }
-        } else if vk == VK_RETURN.0 {
-            if self.search_focus {
-                if let Some(&sec) = self.search_sections.first() {
-                    self.set_section(sec);
+        } else if vk == VK_TAB.0 {
+            self.move_kbd_focus(!shift);
+        } else if text_editing {
+            if vk == VK_RETURN.0 {
+                if self.search_focus {
+                    if let Some(&sec) = self.search_sections.first() {
+                        self.set_section(sec);
+                    } else {
+                        self.search_focus = false;
+                    }
+                } else if self.key_focus {
+                    self.save_key(self.key_target);
                 } else {
-                    self.search_focus = false;
+                    self.commit_text();
                 }
-            } else if self.key_focus {
-                self.save_key(self.key_target);
+            } else if ctrl && vk == b'V' as u16 {
+                if let Some(text) = clipboard_text() {
+                    let one_line: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if self.search_focus {
+                        self.search_query.push_str(one_line.trim());
+                        self.search_query.truncate(64);
+                        self.refresh_search();
+                        return;
+                    } else if self.key_focus {
+                        self.key_buf.push_str(one_line.trim());
+                        self.key_buf.truncate(256);
+                    } else if self.focus.is_some() {
+                        self.text_buf.push_str(&one_line);
+                    }
+                }
+            }
+        } else if let Some(open) = self.open_dd {
+            if vk == VK_UP.0 || vk == VK_LEFT.0 {
+                self.step_option(open, -1);
+            } else if vk == VK_DOWN.0 || vk == VK_RIGHT.0 {
+                self.step_option(open, 1);
+            } else if vk == VK_RETURN.0 || vk == VK_SPACE.0 {
+                self.open_dd = None;
+                self.popup_anim_at = None;
+            }
+        } else if vk == VK_UP.0 {
+            self.move_kbd_focus(false);
+        } else if vk == VK_DOWN.0 {
+            self.move_kbd_focus(true);
+        } else if vk == VK_LEFT.0 {
+            self.activate_focused(NavKey::Left);
+        } else if vk == VK_RIGHT.0 {
+            self.activate_focused(NavKey::Right);
+        } else if vk == VK_RETURN.0 {
+            if self.kbd_focus.is_some() {
+                self.activate_focused(NavKey::Enter);
             } else {
                 self.commit_text();
             }
-        } else if ctrl && vk == b'V' as u16 {
-            if let Some(text) = clipboard_text() {
-                let one_line: String = text.chars().filter(|c| !c.is_control()).collect();
-                if self.search_focus {
-                    self.search_query.push_str(one_line.trim());
-                    self.search_query.truncate(64);
-                    self.refresh_search();
-                    return;
-                } else if self.key_focus {
-                    self.key_buf.push_str(one_line.trim());
-                    self.key_buf.truncate(256);
-                } else if self.focus.is_some() {
-                    self.text_buf.push_str(&one_line);
-                }
+        } else if vk == VK_SPACE.0 {
+            if self.kbd_focus.is_some() {
+                self.activate_focused(NavKey::Space);
             }
         }
         self.invalidate();
+    }
+
+    fn move_kbd_focus(&mut self, forward: bool) {
+        let anchor = self.kbd_focus.or(self.focus).or_else(|| {
+            if self.key_focus {
+                self.rows
+                    .iter()
+                    .position(|r| matches!(r.ctl, Ctl::ApiKey(t) if t == self.key_target))
+            } else {
+                None
+            }
+        });
+        self.commit_text();
+        self.search_focus = false;
+        self.open_dd = None;
+        self.popup_anim_at = None;
+        let next = sections::next_focusable(&self.rows, anchor, forward);
+        if next != self.kbd_focus {
+            self.kbd_page = 0;
+        }
+        self.kbd_focus = next;
+        self.ensure_kbd_focus_visible();
+        self.invalidate();
+    }
+
+    fn ensure_kbd_focus_visible(&mut self) {
+        let Some(i) = self.kbd_focus else { return };
+        let Some(lay) = self.lay.get(i).copied() else { return };
+        let Some(ctl) = self.rows.get(i).map(|r| r.ctl) else { return };
+        let searching = self.is_searching();
+        let view_top =
+            sections::scroll_view_top(searching) - sections::content_top_offset(searching);
+        let view_h = sections::scroll_view_height(searching);
+        let (row_top, row_bottom) = match ctl {
+            Ctl::Pages => {
+                let list = sections::control_rect(&Ctl::Pages, 0, lay);
+                let k = self.kbd_page.min(sections::PAGE_COUNT.saturating_sub(1));
+                let pr = sections::page_row_rect(list, k);
+                (pr.y, pr.bottom())
+            }
+            _ => (lay.y, lay.y + lay.h),
+        };
+        let target = sections::scroll_to_reveal(
+            self.scroll_target,
+            row_top,
+            row_bottom,
+            view_top,
+            view_h,
+            self.content_h,
+            8.0,
+        );
+        if (target - self.scroll_target).abs() > 0.5 {
+            self.scroll_target = target;
+            if self.reduced_motion {
+                self.scroll = target;
+                self.scroll_animating = false;
+            } else {
+                self.scroll_animating = true;
+                self.start_anim_timer();
+            }
+        }
+    }
+
+    fn activate_focused(&mut self, key: NavKey) {
+        let Some(i) = self.kbd_focus else { return };
+        let Some(ctl) = self.rows.get(i).map(|r| r.ctl) else { return };
+        match sections::activation_for(&ctl, key) {
+            KeyAct::None => {}
+            KeyAct::Toggle => {
+                if let Ctl::Toggle(p) = ctl {
+                    let next = !self.cur(p).and_then(|v| v.as_bool()).unwrap_or(false);
+                    self.apply(p, Value::Bool(next));
+                }
+            }
+            KeyAct::Button(action) => self.run_button_action(action),
+            KeyAct::Step(delta) => self.step_option(i, delta),
+            KeyAct::OpenDropdown => {
+                if matches!(ctl, Ctl::Monitor) {
+                    self.monitors = enumerate_monitors();
+                }
+                self.open_dd = Some(i);
+                self.popup_anim_at = Some(Instant::now());
+                self.start_anim_timer();
+            }
+            KeyAct::FocusText => self.focus_text(i),
+            KeyAct::FocusKey(target) => {
+                self.commit_text();
+                self.focus = None;
+                if !self.key_focus || self.key_target != target {
+                    self.key_buf.clear();
+                }
+                self.key_target = target;
+                self.key_focus = true;
+            }
+            KeyAct::BrowseFile => {
+                if let Ctl::FilePath(path, _) = ctl {
+                    self.pending_browse = Some(path);
+                }
+            }
+            KeyAct::AdjustSlider(delta) => self.step_slider(i, delta),
+            KeyAct::CycleTheme(delta) => self.step_theme(i, delta),
+            KeyAct::PageMove(delta) => self.move_page_cursor(delta),
+            KeyAct::PageToggle => {
+                let page = self.kbd_page.min(sections::PAGE_COUNT.saturating_sub(1));
+                self.toggle_page(page);
+            }
+        }
+        self.invalidate();
+    }
+
+    fn step_option(&mut self, i: usize, delta: i32) {
+        let n = self.opts_len(i);
+        if n == 0 {
+            return;
+        }
+        let next = match self.selected_option(i) {
+            Some(cur) => (cur as i32 + delta).rem_euclid(n as i32) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    n - 1
+                }
+            }
+        };
+        self.pick_option(i, next);
+    }
+
+    fn step_slider(&mut self, i: usize, delta: i32) {
+        let Some(Ctl::Slider { path, min, max, step, .. }) =
+            self.rows.get(i).map(|r| r.ctl)
+        else {
+            return;
+        };
+        let cur = self
+            .cur(path)
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+            .unwrap_or(min as f64) as f32;
+        let step = if step > 0.0 { step } else { 1.0 };
+        let next = (cur + delta as f32 * step).clamp(min, max);
+        let val = sections::number_like(self.cur(path), next as f64);
+        self.apply(path, val);
+    }
+
+    fn step_theme(&mut self, i: usize, delta: i32) {
+        let Some(Ctl::ThemeGrid(path)) = self.rows.get(i).map(|r| r.ctl) else {
+            return;
+        };
+        let n = sections::DOCK_THEMES.len();
+        if n == 0 {
+            return;
+        }
+        let active_id = self
+            .cur(path)
+            .and_then(|v| v.as_str())
+            .unwrap_or("tahoe_clear");
+        let cur = sections::DOCK_THEMES
+            .iter()
+            .position(|s| s.id == active_id)
+            .unwrap_or(0) as i32;
+        let next = (cur + delta).rem_euclid(n as i32) as usize;
+        self.apply(
+            path,
+            Value::String(sections::DOCK_THEMES[next].id.to_string()),
+        );
+    }
+
+    fn move_page_cursor(&mut self, delta: i32) {
+        let n = sections::PAGE_COUNT;
+        if n == 0 {
+            return;
+        }
+        let cur = self.kbd_page.min(n - 1) as i32;
+        self.kbd_page = (cur + delta).rem_euclid(n as i32) as usize;
+        self.ensure_kbd_focus_visible();
+    }
+
+    fn focus_ring_geometry(&self, i: usize) -> Option<(Rect, f32)> {
+        let row = self.rows.get(i)?;
+        if !sections::is_focusable(&row.ctl) {
+            return None;
+        }
+        let lay = *self.lay.get(i)?;
+        match row.ctl {
+            Ctl::Pages => {
+                let list = sections::control_rect(&Ctl::Pages, 0, lay);
+                let k = self.kbd_page.min(sections::PAGE_COUNT.saturating_sub(1));
+                let pr = sections::page_row_rect(list, k);
+                Some((
+                    Rect::new(pr.x + 2.0, pr.y + 1.0, pr.w - 4.0, pr.h - 2.0),
+                    10.0,
+                ))
+            }
+            Ctl::ThemeGrid(path) => {
+                let area = sections::control_rect(&Ctl::ThemeGrid(path), 0, lay);
+                let active_id = self
+                    .cur(path)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("tahoe_clear");
+                let idx = sections::DOCK_THEMES
+                    .iter()
+                    .position(|s| s.id == active_id)
+                    .unwrap_or(0);
+                let rects = controls::theme_swatch_rects(area, sections::DOCK_THEMES.len());
+                rects.get(idx).map(|r| {
+                    (
+                        Rect::new(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0),
+                        12.0,
+                    )
+                })
+            }
+            _ => {
+                let x = sections::inner_left() + 4.0;
+                let w = (sections::inner_right() - sections::inner_left() - 8.0).max(8.0);
+                let h = (lay.h - 4.0).max(8.0);
+                Some((Rect::new(x, lay.y + 2.0, w, h), 12.0))
+            }
+        }
+    }
+
+    fn draw_focus_ring(&self, p: &Painter, r: Rect, radius: f32) {
+        if self.hc_palette.active {
+            if let Some(contrast) = self.hc_palette.focus_ring_contrast() {
+                p.stroke_rr(r, radius, contrast, 4.0);
+            }
+            p.stroke_rr(r, radius, self.hc_palette.focus_ring(), 2.0);
+        } else {
+            p.stroke_rr(r, radius, L::ACCENT, 2.0);
+        }
     }
 
     // ---- rendering ----
@@ -1731,6 +2142,10 @@ impl Win {
 
     /// Draw a rounded rectangle with a crisp 135-deg diagonal Liquid Glass specular rim.
     fn stroke_diagonal_rim(&self, p: &Painter, r: Rect, radius: f32, width: f32) {
+        if self.hc_palette.active {
+            p.stroke_rr(r, radius, self.hc_palette.window_text, width);
+            return;
+        }
         if p.pal.is_light {
             p.stroke_rr(r, radius, Rgba::hex(0x000000, 0.10), width);
             return;
@@ -1773,6 +2188,10 @@ impl Win {
 
     /// Draw a top-heavy 1 px specular border around an iOS Inset Grouped List card.
     fn stroke_card_specular(&self, p: &Painter, r: Rect, radius: f32) {
+        if self.hc_palette.active {
+            p.stroke_rr(r, radius, self.hc_palette.window_text, 1.0);
+            return;
+        }
         if p.pal.is_light {
             p.stroke_rr(r, radius, p.pal.card_border, 1.0);
             return;
@@ -1821,14 +2240,16 @@ impl Win {
         let rad = L::SIDEBAR_RADIUS;
 
         // Subtle outer drop shadow behind the floating glass sidebar.
-        p.fill_rr(
-            Rect::new(sb.x - 1.0, sb.y + 3.0, sb.w + 2.0, sb.h + 2.0),
-            rad + 1.0,
-            Rgba::hex(0x000000, 0.24),
-        );
+        if !self.hc_palette.active {
+            p.fill_rr(
+                Rect::new(sb.x - 1.0, sb.y + 3.0, sb.w + 2.0, sb.h + 2.0),
+                rad + 1.0,
+                Rgba::hex(0x000000, 0.24),
+            );
+        }
 
         // Translucent Liquid Glass base fill over live DWM Acrylic.
-        let fill = if self.backdrop_active {
+        let fill = if self.backdrop_active && !self.hc_palette.active {
             p.pal.sidebar_glass_bg
         } else {
             p.pal.sidebar_bg
@@ -1836,47 +2257,49 @@ impl Win {
         p.fill_rr(sb, rad, fill);
 
         // Top inner glass gloss gradient clipped to the floating sidebar shape.
-        let rr = D2D1_ROUNDED_RECT {
-            rect: sb.to_d2d(),
-            radiusX: rad,
-            radiusY: rad,
-        };
-        unsafe {
-            if let Ok(clip_geom) = p.factory.CreateRoundedRectangleGeometry(&rr) {
-                let geom: ID2D1Geometry = clip_geom.into();
-                let params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: sb.to_d2d(),
-                    geometricMask: ManuallyDrop::new(Some(geom)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                };
-                p.ctx.PushLayer(&params, None);
-                let _ = ManuallyDrop::into_inner(params.geometricMask);
-                let _ = ManuallyDrop::into_inner(params.opacityBrush);
-
-                let gloss_stops = [
-                    D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.12).to_d2d() },
-                    D2D1_GRADIENT_STOP { position: 0.45, color: Rgba::hex(0xFFFFFF, 0.025).to_d2d() },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xFFFFFF, 0.0).to_d2d() },
-                ];
-                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                    p.ctx,
-                    &gloss_stops,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                ) {
-                    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F { x: sb.x, y: sb.y },
-                        endPoint: D2D_POINT_2F { x: sb.x, y: sb.y + 180.0 },
+        if !self.hc_palette.active {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: sb.to_d2d(),
+                radiusX: rad,
+                radiusY: rad,
+            };
+            unsafe {
+                if let Ok(clip_geom) = p.factory.CreateRoundedRectangleGeometry(&rr) {
+                    let geom: ID2D1Geometry = clip_geom.into();
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: sb.to_d2d(),
+                        geometricMask: ManuallyDrop::new(Some(geom)),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: 1.0,
+                        opacityBrush: ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
                     };
-                    if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                        p.ctx.FillRectangle(&Rect::new(sb.x, sb.y, sb.w, 180.0).to_d2d(), &grad);
+                    p.ctx.PushLayer(&params, None);
+                    let _ = ManuallyDrop::into_inner(params.geometricMask);
+                    let _ = ManuallyDrop::into_inner(params.opacityBrush);
+
+                    let gloss_stops = [
+                        D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.12).to_d2d() },
+                        D2D1_GRADIENT_STOP { position: 0.45, color: Rgba::hex(0xFFFFFF, 0.025).to_d2d() },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xFFFFFF, 0.0).to_d2d() },
+                    ];
+                    if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                        p.ctx,
+                        &gloss_stops,
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    ) {
+                        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: D2D_POINT_2F { x: sb.x, y: sb.y },
+                            endPoint: D2D_POINT_2F { x: sb.x, y: sb.y + 180.0 },
+                        };
+                        if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
+                            p.ctx.FillRectangle(&Rect::new(sb.x, sb.y, sb.w, 180.0).to_d2d(), &grad);
+                        }
                     }
+                    p.ctx.PopLayer();
                 }
-                p.ctx.PopLayer();
             }
         }
 
@@ -1889,8 +2312,13 @@ impl Win {
         let (mx, my) = (mr.x + mr.w * 0.5, mr.y + mr.h * 0.5);
         p.fill_circle(cx, cy, 6.0, D4::TRAFFIC_CLOSE);
         p.fill_circle(mx, my, 6.0, D4::TRAFFIC_MIN);
-        p.stroke_rr(cr, 6.0, Rgba::hex(0x000000, 0.22), 0.75);
-        p.stroke_rr(mr, 6.0, Rgba::hex(0x000000, 0.22), 0.75);
+        let traffic_rim = if self.hc_palette.active {
+            self.hc_palette.window_text
+        } else {
+            Rgba::hex(0x000000, 0.22)
+        };
+        p.stroke_rr(cr, 6.0, traffic_rim, 0.75);
+        p.stroke_rr(mr, 6.0, traffic_rim, 0.75);
         if self.hover_close || self.hover_min {
             let close_glyph = Rgba::hex(0x4D0000, 0.82);
             p.line(cx - 2.6, cy - 2.6, cx + 2.6, cy + 2.6, close_glyph, 1.35);
@@ -1908,12 +2336,21 @@ impl Win {
             p.pal.ctl_bg
         };
         let sr_border = if self.search_focus {
-            L::ACCENT.with_alpha(0.65)
+            if self.hc_palette.active {
+                self.hc_palette.highlight
+            } else {
+                L::ACCENT.with_alpha(0.65)
+            }
         } else {
             p.pal.ctl_border
         };
+        let sr_border_w = if self.search_focus && self.hc_palette.active {
+            2.0
+        } else {
+            1.0
+        };
         p.fill_rr(sr, sr_rad, sr_bg);
-        p.stroke_rr(sr, sr_rad, sr_border, 1.0);
+        p.stroke_rr(sr, sr_rad, sr_border, sr_border_w);
         let (search_effect, search_t) = match self.search_anim_t {
             Some(t) => (SymbolEffect::Bounce, t),
             None => (SymbolEffect::None, 0.0),
@@ -1987,6 +2424,9 @@ impl Win {
             p.squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0x1D2848, 1.0));
             p.stroke_squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
         }
+        if self.hc_palette.active {
+            p.stroke_rr(badge_r, 9.0, self.hc_palette.window_text, 1.0);
+        }
 
         // Identity text: custom profile name (or "Neux") + muted version caption.
         let display_name = self
@@ -1995,18 +2435,28 @@ impl Win {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("Neux");
+        let id_text_col = if self.hc_palette.active && id_active {
+            self.hc_palette.highlight_text
+        } else {
+            p.pal.text_primary
+        };
+        let id_sub_col = if self.hc_palette.active && id_active {
+            self.hc_palette.highlight_text
+        } else {
+            p.pal.text_dim
+        };
         p.text(
             display_name,
             Rect::new(id_r.x + 48.0, id_r.y + 7.0, id_r.w - 54.0, 18.0),
             &p.f.label_bold,
-            p.pal.text_primary,
+            id_text_col,
         );
         let subtitle = format!("Neux v{} \u{00B7} by neuxie", env!("CARGO_PKG_VERSION"));
         p.text(
             &subtitle,
             Rect::new(id_r.x + 48.0, id_r.y + 24.0, id_r.w - 54.0, 16.0),
             &p.f.small,
-            p.pal.text_dim,
+            id_sub_col,
         );
 
         // Scrollable Sidebar Categories list below the identity card.
@@ -2044,8 +2494,15 @@ impl Win {
                 None => (SymbolEffect::None, 0.0),
             };
             p.ios_badge_animated(badge, s.badge_color(), ic, effect, t, self.reduced_motion);
+            if self.hc_palette.active {
+                p.stroke_rr(badge, 6.5, self.hc_palette.window_text, 1.0);
+            }
             let col = if selected {
-                p.pal.text_primary
+                if self.hc_palette.active {
+                    self.hc_palette.highlight_text
+                } else {
+                    p.pal.text_primary
+                }
             } else {
                 p.pal.text_secondary
             };
@@ -2061,7 +2518,7 @@ impl Win {
         let sb_content_h = sidebar_content_h();
         if sb_content_h > list_vp.h && self.side_scroll + list_vp.h < sb_content_h - 1.0 {
             let fade_h = 18.0;
-            let fade_col = if self.backdrop_active {
+            let fade_col = if self.backdrop_active && !self.hc_palette.active {
                 p.pal.sidebar_fade_glass
             } else {
                 p.pal.sidebar_bg
@@ -2154,11 +2611,12 @@ impl Win {
 
     fn render(&mut self) {
         self.step_anim();
-        let pal = if self.is_light_mode {
+        let base_pal = if self.is_light_mode {
             SettingsPalette::light()
         } else {
             SettingsPalette::dark()
         };
+        let pal = apply_high_contrast_palette(base_pal, &self.hc_palette);
         let p = Painter {
             ctx: &self.gfx.ctx,
             factory: &self.gfx.factory,
@@ -2166,7 +2624,8 @@ impl Win {
             f: &self.gfx.fmts,
             pal,
         };
-        let clear_col = if self.backdrop_active {
+        let backdrop = self.backdrop_active && !self.hc_palette.active;
+        let clear_col = if backdrop {
             Rgba::new(0.0, 0.0, 0.0, 0.0)
         } else {
             pal.canvas_bg
@@ -2177,13 +2636,13 @@ impl Win {
         }
 
         // Full-window translucent canvas over live DWM Acrylic.
-        let canvas_bg = if self.backdrop_active {
+        let canvas_bg = if backdrop {
             pal.canvas_glass_bg
         } else {
             pal.canvas_bg
         };
         p.fill_rr(Rect::new(0.0, 0.0, L::WIN_W, L::WIN_H), 0.0, canvas_bg);
-        if self.backdrop_active {
+        if backdrop {
             let top_rim = if pal.is_light { Rgba::hex(0x000000, 0.08) } else { Rgba::hex(0xFFFFFF, 0.16) };
             p.line(0.0, 0.5, L::WIN_W, 0.5, top_rim, 1.0);
         }
@@ -2284,7 +2743,11 @@ impl Win {
                     p.pal.text_dim,
                 );
             }
-            let card_fill = if self.backdrop_active { p.pal.card_glass_bg } else { p.pal.card_bg };
+            let card_fill = if self.backdrop_active && !self.hc_palette.active {
+                p.pal.card_glass_bg
+            } else {
+                p.pal.card_bg
+            };
             p.fill_rr(card.rect, sections::CARD_RADIUS, card_fill);
             self.stroke_card_specular(p, card.rect, sections::CARD_RADIUS);
             // Inset horizontal dividers between rows inside the card (never below the last row).
@@ -2335,6 +2798,10 @@ impl Win {
                             selected,
                             hov,
                         );
+                        if self.hc_palette.active && selected {
+                            p.stroke_rr(sr, 11.0, self.hc_palette.window_text, 4.0);
+                            p.stroke_rr(sr, 11.0, self.hc_palette.highlight, 2.0);
+                        }
                     }
                     continue;
                 }
@@ -2354,6 +2821,14 @@ impl Win {
                             dragging,
                             sections::page_toggle_rect(pr),
                         );
+                        if self.hc_palette.active {
+                            p.stroke_rr(
+                                sections::page_toggle_rect(pr),
+                                L::TOGGLE_H * 0.5,
+                                self.hc_palette.window_text,
+                                1.5,
+                            );
+                        }
                         if k + 1 < order.len() {
                             p.line(pr.x + 38.0, pr.bottom(), pr.right(), pr.bottom(), p.pal.card_divider, 1.0);
                         }
@@ -2369,16 +2844,21 @@ impl Win {
                         ),
                     };
                     p.text(row.label, Rect::new(cl, lay.y + 4.0, 220.0, 32.0), &p.f.label, p.pal.text_primary);
-                    let (txt, col) = if saved { ("Saved", L::OK) } else { ("Not set", p.pal.text_dim) };
+                    let saved_col = if self.hc_palette.active { p.pal.text_primary } else { L::OK };
+                    let (txt, col) = if saved { ("Saved", saved_col) } else { ("Not set", p.pal.text_dim) };
                     p.text(txt, Rect::new(cr - 120.0, lay.y + 4.0, 120.0, 32.0), &p.f.label_right, col);
                     let (field, save, remove) = sections::key_rects(lay);
                     let focused = self.key_focus && self.key_target == kind;
                     let shown = if focused { mask(&self.key_buf) } else { String::new() };
                     p.text_field(field, &shown, placeholder, focused);
+                    if self.hc_palette.active && focused {
+                        p.stroke_rr(field, field.h * 0.5, self.hc_palette.window_text, 4.0);
+                        p.stroke_rr(field, field.h * 0.5, self.hc_palette.highlight, 2.0);
+                    }
                     let hs = matches!(hover, Some(Hit::KeySave(_)));
                     let hr = matches!(hover, Some(Hit::KeyRemove(_)));
-                    p.button(save, "Save", hs, true, false);
-                    p.button(remove, "Remove", hr, false, true);
+                    p.button(save, "Save", hs, !self.hc_palette.active, false);
+                    p.button(remove, "Remove", hr, false, !self.hc_palette.active);
                     continue;
                 }
                 _ => {}
@@ -2403,6 +2883,9 @@ impl Win {
                 Ctl::Toggle(path) => {
                     let t = self.anim.get(i).copied().unwrap_or_else(|| flag_at(&self.json, path) as u8 as f32);
                     p.toggle(rect, t, matches!(hover, Some(Hit::Toggle(h)) if h == i));
+                    if self.hc_palette.active {
+                        p.stroke_rr(rect, L::TOGGLE_H * 0.5, self.hc_palette.window_text, 1.5);
+                    }
                 }
                 Ctl::Slider { path, min, max, step, suffix } => {
                     let v = self.cur(path).and_then(|v| v.as_f64()).unwrap_or(min as f64) as f32;
@@ -2410,6 +2893,12 @@ impl Win {
                     let label = sections::format_slider(v as f64, step, suffix);
                     let hov = matches!(hover, Some(Hit::Slider(h)) if h == i) || self.drag == Drag::Slider(i);
                     p.slider(rect, t, &label, hov);
+                    if self.hc_palette.active {
+                        let kx = rect.x + t * rect.w;
+                        let end = (kx - L::SLIDER_KNOB_R).max(rect.x);
+                        let cy = rect.y + rect.h * 0.5;
+                        p.line(rect.x, cy, end, cy, self.hc_palette.highlight, L::SLIDER_TRACK_H);
+                    }
                 }
                 Ctl::Seg(..) => {
                     let labels = self.option_labels(i);
@@ -2418,14 +2907,49 @@ impl Win {
                         _ => None,
                     };
                     let pos = self.anim.get(i).copied().unwrap_or(0.0);
-                    p.segmented(rect, &labels, self.selected_option(i), pos, hs);
+                    let sel = self.selected_option(i);
+                    p.segmented(rect, &labels, sel, pos, hs);
+                    if self.hc_palette.active {
+                        if let Some(sel) = sel {
+                            let segs = controls::seg_rects(rect, labels.len());
+                            if let Some(sr) = segs.get(sel) {
+                                let inset = Rect::new(sr.x + 2.0, sr.y + 2.0, sr.w - 4.0, sr.h - 4.0);
+                                p.text(
+                                    &labels[sel],
+                                    inset,
+                                    &p.f.label_center,
+                                    self.hc_palette.highlight_text,
+                                );
+                            }
+                        }
+                    }
                 }
                 Ctl::Drop(..) | Ctl::Monitor => {
                     let text = self.dropdown_label(i);
                     let dim = matches!(row.ctl, Ctl::Monitor)
                         && self.cur("/display/monitorMode").and_then(|v| v.as_str()) != Some("specific");
                     let hov = matches!(hover, Some(Hit::Drop(h)) if h == i);
-                    p.dropdown(rect, &text, self.open_dd == Some(i), hov, dim);
+                    let open = self.open_dd == Some(i);
+                    p.dropdown(rect, &text, open, hov, dim);
+                    if self.hc_palette.active && open {
+                        p.text(
+                            &text,
+                            Rect::new(rect.x + 10.0, rect.y, (rect.w - 32.0).max(0.0), rect.h),
+                            &p.f.label_right,
+                            self.hc_palette.window_text,
+                        );
+                        icons::draw_icon_on_ctx(
+                            p.ctx,
+                            p.factory,
+                            Icon::ChevronDown,
+                            (rect.right() - 13.0, rect.y + rect.h * 0.5),
+                            10.5,
+                            self.hc_palette.window_text,
+                            1.0,
+                        );
+                        p.stroke_rr(rect, rect.h * 0.5, self.hc_palette.window_text, 4.0);
+                        p.stroke_rr(rect, rect.h * 0.5, self.hc_palette.highlight, 2.0);
+                    }
                 }
                 Ctl::Text(path, ph) => {
                     let focused = self.focus == Some(i);
@@ -2435,6 +2959,10 @@ impl Win {
                         self.cur(path).and_then(|v| v.as_str()).unwrap_or("").to_string()
                     };
                     p.text_field(rect, &txt, ph, focused);
+                    if self.hc_palette.active && focused {
+                        p.stroke_rr(rect, rect.h * 0.5, self.hc_palette.window_text, 4.0);
+                        p.stroke_rr(rect, rect.h * 0.5, self.hc_palette.highlight, 2.0);
+                    }
                 }
                 Ctl::FilePath(path, ph) => {
                     let (field, btn) = sections::file_path_rects(lay);
@@ -2454,6 +2982,10 @@ impl Win {
                         }
                     };
                     p.text_field(field, &txt, ph, focused);
+                    if self.hc_palette.active && focused {
+                        p.stroke_rr(field, field.h * 0.5, self.hc_palette.window_text, 4.0);
+                        p.stroke_rr(field, field.h * 0.5, self.hc_palette.highlight, 2.0);
+                    }
                     let hov_btn = matches!(hover, Some(Hit::Browse(h)) if h == i);
                     p.button(btn, "Browse", hov_btn, false, false);
                 }
@@ -2472,7 +3004,7 @@ impl Win {
                                 UpdateUiState::Installing(_) => ("Installing...".to_string(), true),
                                 _ => (label.to_string(), false),
                             };
-                            p.button(rect, &txt, hov, primary, false);
+                            p.button(rect, &txt, hov, primary && !self.hc_palette.active, false);
                         }
                         Action::Preview(_)
                         | Action::ResetWidgetOrder
@@ -2494,6 +3026,12 @@ impl Win {
             }
         }
 
+        if let Some(i) = self.kbd_focus {
+            if let Some((ring, radius)) = self.focus_ring_geometry(i) {
+                self.draw_focus_ring(p, ring, radius);
+            }
+        }
+
         // Open dropdown popup is drawn last so it overlays rows below.
         if let Some(i) = self.open_dd {
             let n = self.opts_len(i);
@@ -2504,14 +3042,27 @@ impl Win {
                 _ => None,
             };
             let check_progress = self.popup_anim_t.unwrap_or(1.0);
+            let sel = self.selected_option(i);
             p.popup(
                 popup,
                 &self.option_labels(i),
-                self.selected_option(i),
+                sel,
                 hov,
                 check_progress,
                 self.reduced_motion,
             );
+            if self.hc_palette.active {
+                if let Some(sel) = sel {
+                    let r = Rect::new(
+                        popup.x + 4.0,
+                        popup.y + 4.0 + sel as f32 * L::DROP_OPT_H,
+                        popup.w - 8.0,
+                        L::DROP_OPT_H,
+                    );
+                    p.stroke_rr(r, 9.0, self.hc_palette.window_text, 4.0);
+                    p.stroke_rr(r, 9.0, self.hc_palette.highlight, 2.0);
+                }
+            }
         }
     }
 }
@@ -3038,6 +3589,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             std::mem::size_of::<u32>() as u32,
         );
         let reduced_motion = flag_at(&json, "/appearance/reducedMotion");
+        let hc_palette = system_high_contrast_palette();
         let win = Win {
             hwnd,
             gfx,
@@ -3068,6 +3620,8 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             page_tmp: Vec::new(),
             open_dd: None,
             focus: None,
+            kbd_focus: None,
+            kbd_page: 0,
             text_buf: String::new(),
             search_focus: false,
             search_query: String::new(),
@@ -3110,6 +3664,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             opened_at: Instant::now(),
             is_light_mode,
             win_light_theme,
+            hc_palette,
             manual_update_check: false,
             pending_update_popup: None,
         };
@@ -3228,11 +3783,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             WM_KEYDOWN => {
                 w.on_key(wparam.0 as u16);
                 close = w.close_requested;
+                browse_path = w.pending_browse.take();
+                json_action = w.pending_json_action.take();
                 result = Some(LRESULT(0));
             }
             WM_KILLFOCUS => {
                 w.commit_text();
                 w.invalidate();
+            }
+            WM_SETFOCUS => {
+                w.refresh_high_contrast();
+                w.invalidate();
+                result = Some(LRESULT(0));
+            }
+            WM_SETTINGCHANGE => {
+                w.refresh_high_contrast();
+                w.sync_window_theme();
+                w.invalidate();
+                result = Some(LRESULT(0));
             }
             WM_TIMER if wparam.0 == TIMER_ANIM => {
                 w.invalidate();
@@ -3637,6 +4205,58 @@ mod tests {
             "appearance": { "themeId": "frost" }
         });
         assert!(resolve_light_mode(&frost_theme, Some(false)));
+    }
+
+    #[test]
+    fn high_contrast_palette_uses_system_colors_and_contrast_ring() {
+        // Win32 COLORREF is 0x00BBGGRR: 0x00FF0000 is pure blue, 0x000000FF is pure red.
+        let blue = colorref_to_rgba(0x00FF0000);
+        assert_eq!((blue.r, blue.g, blue.b, blue.a), (0.0, 0.0, 1.0, 1.0));
+        let red = colorref_to_rgba(0x000000FF);
+        assert_eq!((red.r, red.g, red.b, red.a), (1.0, 0.0, 0.0, 1.0));
+
+        let off = high_contrast_palette(false, 0x00FF0000, 0x00FFFFFF, 0x00000000, 0x00FFFFFF);
+        assert!(!off.active);
+        assert_eq!(off.focus_ring(), L::ACCENT);
+        assert_eq!(off.focus_ring_contrast(), None);
+
+        let hc = high_contrast_palette(true, 0x00FF0000, 0x00FFFFFF, 0x00000000, 0x00FFFFFF);
+        assert!(hc.active);
+        assert_eq!(hc.highlight, Rgba::hex(0x0000FF, 1.0));
+        assert_eq!(hc.highlight_text, Rgba::hex(0xFFFFFF, 1.0));
+        assert_eq!(hc.window, Rgba::hex(0x000000, 1.0));
+        assert_eq!(hc.window_text, Rgba::hex(0xFFFFFF, 1.0));
+        assert_eq!(hc.focus_ring(), hc.highlight);
+        assert_eq!(hc.focus_ring_contrast(), Some(hc.window_text));
+
+        let base = SettingsPalette::dark();
+        let pal = apply_high_contrast_palette(base, &hc);
+        assert_eq!(pal.canvas_bg, hc.window);
+        assert_eq!(pal.canvas_glass_bg, hc.window);
+        assert_eq!(pal.sidebar_bg, hc.window);
+        assert_eq!(pal.card_bg, hc.window);
+        assert_eq!(pal.popup_bg, hc.window);
+        assert_eq!(pal.text_primary, hc.window_text);
+        assert_eq!(pal.text_secondary, hc.window_text);
+        assert_eq!(pal.text_dim, hc.window_text);
+        assert_eq!(pal.ctl_border, hc.window_text);
+        assert_eq!(pal.card_border, hc.window_text);
+        assert_eq!(pal.popup_border, hc.window_text);
+        assert_eq!(pal.sidebar_sel_fill, hc.highlight);
+        assert_eq!(pal.sidebar_sel_rim, hc.highlight_text);
+        assert_eq!(pal.seg_thumb, hc.highlight);
+        assert_eq!(pal.seg_thumb_rim, hc.highlight_text);
+        assert!(!pal.is_light);
+
+        // A light system window color flips the palette's light-surface flag.
+        let light_hc = high_contrast_palette(true, 0x000000FF, 0x00FFFFFF, 0x00FFFFFF, 0x00000000);
+        let light_pal = apply_high_contrast_palette(base, &light_hc);
+        assert!(light_pal.is_light);
+        assert_eq!(light_pal.canvas_bg, Rgba::hex(0xFFFFFF, 1.0));
+        assert_eq!(light_pal.text_primary, Rgba::hex(0x000000, 1.0));
+
+        // Inactive helper leaves the normal palette untouched.
+        assert_eq!(apply_high_contrast_palette(base, &off), base);
     }
 
     #[test]
