@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use crate::platform::events::{AppEvent, EventBus};
+use crate::services::i18n::{self, Language};
 use crate::services::store::{SettingsState, SettingsStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,24 +168,33 @@ fn popup(kind: &str, title: &str, subtitle: String, level: Option<u8>, state: &s
 
 /// Pure battery transition -> popup (charger plugged/unplugged, low/critical, full).
 pub fn battery_popup(prev: &BatteryStatus, bat: &BatteryStatus) -> Option<PopupEventPayload> {
+    battery_popup_in(Language::En, prev, bat)
+}
+
+pub fn battery_popup_in(
+    lang: Language,
+    prev: &BatteryStatus,
+    bat: &BatteryStatus,
+) -> Option<PopupEventPayload> {
     if !bat.has_battery {
         return None;
     }
+    let s = i18n::strings(lang);
     let p = bat.percent.min(100);
     if (bat.plugged_in && !prev.plugged_in) || (bat.charging && !prev.charging && bat.plugged_in) {
         if p == 100 {
-            Some(popup("battery", "Fully charged", "100% · Charged".to_string(), Some(100), "full"))
+            Some(popup("battery", s.popup_fully_charged, s.popup_charged_sub.to_string(), Some(100), "full"))
         } else {
-            Some(popup("battery", "Charger connected", format!("{p}% · Charging"), Some(p), "charging"))
+            Some(popup("battery", s.popup_charger_connected, i18n::format(s.popup_charging_sub, &[&p]), Some(p), "charging"))
         }
     } else if !bat.plugged_in && prev.plugged_in {
-        Some(popup("battery", "Charger unplugged", format!("{p}% remaining"), Some(p), "discharging"))
+        Some(popup("battery", s.popup_charger_unplugged, i18n::format(s.popup_remaining_sub, &[&p]), Some(p), "discharging"))
     } else if !bat.plugged_in && p <= 10 && prev.percent > 10 {
-        Some(popup("battery", "Battery critical", format!("{p}% · Connect charger soon"), Some(p), "critical"))
+        Some(popup("battery", s.popup_battery_critical, i18n::format(s.popup_connect_charger_sub, &[&p]), Some(p), "critical"))
     } else if !bat.plugged_in && p <= 20 && prev.percent > 20 {
-        Some(popup("battery", "Low battery", format!("{p}% remaining"), Some(p), "low"))
+        Some(popup("battery", s.popup_low_battery, i18n::format(s.popup_remaining_sub, &[&p]), Some(p), "low"))
     } else if bat.plugged_in && p == 100 && prev.percent < 100 {
-        Some(popup("battery", "Fully charged", "You can unplug".to_string(), Some(100), "full"))
+        Some(popup("battery", s.popup_fully_charged, s.popup_you_can_unplug.to_string(), Some(100), "full"))
     } else {
         None
     }
@@ -218,20 +228,30 @@ pub fn is_charging_card(p: &PopupEventPayload) -> bool {
 
 /// Preview payload for the iOS MagSafe-style Charging Card (e.g. triggered from Settings).
 pub fn preview_charging_card(level: u8) -> PopupEventPayload {
+    preview_charging_card_in(Language::En, level)
+}
+
+pub fn preview_charging_card_in(lang: Language, level: u8) -> PopupEventPayload {
+    let s = i18n::strings(lang);
     let p = level.min(100);
     if p == 100 {
-        popup("battery", "Fully charged", "100% · Charged".to_string(), Some(100), "full")
+        popup("battery", s.popup_fully_charged, s.popup_charged_sub.to_string(), Some(100), "full")
     } else {
-        popup("battery", "Charging", format!("{p}% · Charging"), Some(p), "charging")
+        popup("battery", s.popup_charging_title, i18n::format(s.popup_charging_sub, &[&p]), Some(p), "charging")
     }
 }
 
 /// Wi-Fi popup from connectivity ("internet" | "no_internet" | other) and SSID/profile name.
 pub fn wifi_popup(connectivity: &str, ssid: &str) -> PopupEventPayload {
+    wifi_popup_in(Language::En, connectivity, ssid)
+}
+
+pub fn wifi_popup_in(lang: Language, connectivity: &str, ssid: &str) -> PopupEventPayload {
+    let s = i18n::strings(lang);
     let (title, state, fallback) = match connectivity {
-        "internet" => ("Wi-Fi connected", "connected", "Network"),
-        "no_internet" => ("No internet access", "limited", "Network"),
-        _ => ("Wi-Fi disconnected", "disconnected", "Not connected"),
+        "internet" => (s.popup_wifi_connected, "connected", s.popup_network),
+        "no_internet" => (s.popup_no_internet, "limited", s.popup_network),
+        _ => (s.popup_wifi_disconnected, "disconnected", s.popup_not_connected),
     };
     let subtitle = if ssid.is_empty() { fallback } else { ssid };
     popup("wifi", title, subtitle.to_string(), None, state)
@@ -246,26 +266,57 @@ pub fn bluetooth_popup(
     name: Option<&str>,
     battery: Option<u8>,
 ) -> Option<PopupEventPayload> {
-    let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Bluetooth audio");
+    bluetooth_popup_in(Language::En, prev_count, count, name, battery)
+}
+
+pub fn bluetooth_popup_in(
+    lang: Language,
+    prev_count: usize,
+    count: usize,
+    name: Option<&str>,
+    battery: Option<u8>,
+) -> Option<PopupEventPayload> {
+    let s = i18n::strings(lang);
+    let name = name
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(s.popup_bluetooth_audio);
     match count.cmp(&prev_count) {
-        std::cmp::Ordering::Greater => {
-            Some(popup("bluetooth", name, "Connected".to_string(), battery.map(|b| b.min(100)), "connected"))
-        }
-        std::cmp::Ordering::Less => {
-            Some(popup("bluetooth", &format!("{name} · Disconnected"), String::new(), None, "disconnected"))
-        }
+        std::cmp::Ordering::Greater => Some(popup(
+            "bluetooth",
+            name,
+            s.popup_connected.to_string(),
+            battery.map(|b| b.min(100)),
+            "connected",
+        )),
+        std::cmp::Ordering::Less => Some(popup(
+            "bluetooth",
+            &format!("{name} · {}", s.popup_disconnected),
+            String::new(),
+            None,
+            "disconnected",
+        )),
         std::cmp::Ordering::Equal => None,
     }
 }
 
 /// Build a Bluetooth low-battery alert card payload (`<= 20%`).
 pub fn bluetooth_low_battery_payload(device_name: &str, pct: u8) -> PopupEventPayload {
+    bluetooth_low_battery_payload_in(Language::En, device_name, pct)
+}
+
+pub fn bluetooth_low_battery_payload_in(
+    lang: Language,
+    device_name: &str,
+    pct: u8,
+) -> PopupEventPayload {
+    let s = i18n::strings(lang);
     let name = {
         let t = device_name.trim();
-        if t.is_empty() { "Bluetooth device" } else { t }
+        if t.is_empty() { s.popup_bluetooth_device } else { t }
     };
     let p = pct.min(100);
-    popup("bluetooth", name, format!("Low battery · {p}%"), Some(p), "low_battery")
+    popup("bluetooth", name, i18n::format(s.popup_low_battery_sub, &[&p]), Some(p), "low_battery")
 }
 
 /// True for the taller "device card" popup variant (Bluetooth connect or low battery).
@@ -367,15 +418,16 @@ pub fn emit_caps_lock_hud(bus: &EventBus, settings: &SettingsState, active: bool
     if !hud_enabled(settings, "caps_lock") {
         return;
     }
+    let s = i18n::strings(i18n::language_from_settings(settings));
     bus.emit(AppEvent::Hud(HudEventPayload {
         kind: "caps_lock".to_string(),
         value: if active { 1.0 } else { 0.0 },
         muted: None,
         active: Some(active),
         label: Some(if active {
-            "Caps Lock On".to_string()
+            s.hud_caps_lock_on.to_string()
         } else {
-            "Caps Lock Off".to_string()
+            s.hud_caps_lock_off.to_string()
         }),
         at_bound: None,
     }));
@@ -442,11 +494,12 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
                 let settings = settings_store.get();
 
                 // Battery telemetry & popups (every 3s)
+                let lang = i18n::language_from_settings(&settings);
                 let bat = query_battery_status();
                 if bat != prev_battery {
                     bus.emit(AppEvent::BatteryChanged(bat.clone()));
                     if popup_enabled(&settings, "battery") {
-                        if let Some(p) = battery_popup(&prev_battery, &bat) {
+                        if let Some(p) = battery_popup_in(lang, &prev_battery, &bat) {
                             bus.emit(AppEvent::Popup(p));
                         }
                     }
@@ -457,7 +510,11 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
                 let net = query_network_state();
                 if net != prev_net {
                     if popup_enabled(&settings, "wifi") {
-                        bus.emit(AppEvent::Popup(wifi_popup(&net.connectivity, &net.profile_name)));
+                        bus.emit(AppEvent::Popup(wifi_popup_in(
+                            lang,
+                            &net.connectivity,
+                            &net.profile_name,
+                        )));
                     }
                     prev_net = net;
                 }
@@ -478,7 +535,13 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
                             name = bt_names.get(id).cloned();
                         }
                         if popup_enabled(&settings, "bluetooth") {
-                            if let Some(p) = bluetooth_popup(prev_bt.len(), bt.len(), name.as_deref(), battery) {
+                            if let Some(p) = bluetooth_popup_in(
+                                lang,
+                                prev_bt.len(),
+                                bt.len(),
+                                name.as_deref(),
+                                battery,
+                            ) {
                                 bus.emit(AppEvent::Popup(p));
                             }
                         }
@@ -502,9 +565,9 @@ pub fn spawn_system_hud_watchers(bus: EventBus, settings_store: Arc<SettingsStor
                                     let label = n
                                         .as_deref()
                                         .or_else(|| bt_names.get(id).map(String::as_str))
-                                        .unwrap_or("Bluetooth device");
-                                    bus.emit(AppEvent::Popup(bluetooth_low_battery_payload(
-                                        label, pct,
+                                        .unwrap_or(i18n::strings(lang).popup_bluetooth_device);
+                                    bus.emit(AppEvent::Popup(bluetooth_low_battery_payload_in(
+                                        lang, label, pct,
                                     )));
                                 }
                             }
@@ -863,5 +926,38 @@ mod tests {
         assert_eq!(fallback.title, "Bluetooth device");
         assert_eq!(fallback.level, Some(100));
         assert_eq!(fallback.subtitle, "Low battery · 100%");
+    }
+
+    #[test]
+    fn indonesian_popup_copy_and_caps_lock_hud() {
+        let p = battery_popup_in(Language::Id, &bat(50, false), &bat(50, true)).unwrap();
+        assert_eq!(
+            (p.title.as_str(), p.subtitle.as_str(), p.state.as_str()),
+            ("Pengisi daya terhubung", "50% · Mengisi", "charging")
+        );
+        let p = battery_popup_in(Language::Id, &bat(50, true), &bat(49, false)).unwrap();
+        assert_eq!((p.title.as_str(), p.subtitle.as_str()), ("Pengisi daya dicabut", "Sisa 49%"));
+
+        let p = wifi_popup_in(Language::Id, "disconnected", "");
+        assert_eq!((p.title.as_str(), p.subtitle.as_str()), ("Wi-Fi terputus", "Tidak terhubung"));
+        let p = bluetooth_popup_in(Language::Id, 0, 1, None, None).unwrap();
+        assert_eq!((p.title.as_str(), p.subtitle.as_str()), ("Audio Bluetooth", "Terhubung"));
+        let p = bluetooth_low_battery_payload_in(Language::Id, "  ", 15);
+        assert_eq!(
+            (p.title.as_str(), p.subtitle.as_str()),
+            ("Perangkat Bluetooth", "Baterai lemah · 15%")
+        );
+        let p = preview_charging_card_in(Language::Id, 78);
+        assert_eq!((p.title.as_str(), p.subtitle.as_str()), ("Mengisi daya", "78% · Mengisi"));
+
+        let bus = EventBus::new();
+        let mut settings = SettingsState::default();
+        settings.general.language = "id".to_string();
+        emit_caps_lock_hud(&bus, &settings, true);
+        let events = bus.drain();
+        match &events[0] {
+            AppEvent::Hud(h) => assert_eq!(h.label.as_deref(), Some("Caps Lock Aktif")),
+            other => panic!("unexpected event {other:?}"),
+        }
     }
 }

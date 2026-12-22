@@ -13,6 +13,7 @@ use crate::platform::events::PreviewKind;
 use crate::render::icons::Icon;
 use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::Rgba;
+use crate::services::i18n::{self, Language};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
@@ -36,24 +37,30 @@ pub const SECTIONS: [Section; 7] = [
 ];
 
 impl Section {
+    #[allow(dead_code)]
     pub fn title(self) -> &'static str {
+        self.title_in(Language::En)
+    }
+
+    pub fn title_in(self, lang: Language) -> &'static str {
+        let s = i18n::strings(lang);
         match self {
-            Section::General => "General",
-            Section::Dock => "Dock",
-            Section::Notch => "Notch",
-            Section::Media => "Media",
-            Section::Productivity => "Productivity",
-            Section::Widgets => "Widgets",
-            Section::About => "About",
+            Section::General => s.section_general,
+            Section::Dock => s.section_dock,
+            Section::Notch => s.section_notch,
+            Section::Media => s.section_media,
+            Section::Productivity => s.section_productivity,
+            Section::Widgets => s.section_widgets,
+            Section::About => s.section_about,
         }
     }
 
     pub fn from_title(title: &str) -> Option<Section> {
         let t = title.trim();
-        SECTIONS
-            .iter()
-            .copied()
-            .find(|s| s.title().eq_ignore_ascii_case(t))
+        SECTIONS.iter().copied().find(|s| {
+            s.title_in(Language::En).eq_ignore_ascii_case(t)
+                || s.title_in(Language::Id).eq_ignore_ascii_case(t)
+        })
     }
 
     /// Sidebar SF-style Direct2D vector icon.
@@ -208,6 +215,29 @@ pub struct DockThemeSwatch {
     pub bg_hex: u32,
     pub accent_hex: u32,
     pub light_surface: bool,
+}
+
+impl DockThemeSwatch {
+    /// Localized swatch caption (falls back to the English `label` for unknown ids).
+    pub fn label_in(self, lang: Language) -> &'static str {
+        let s = i18n::strings(lang);
+        match self.id {
+            "tahoe_clear" => s.theme_tahoe_clear,
+            "tahoe_frosted" => s.theme_tahoe_frosted,
+            "obsidian_glass" => s.theme_obsidian_glass,
+            "aurora_glass" => s.theme_aurora_glass,
+            "sakura_glass" => s.theme_sakura_glass,
+            "ocean_glass" => s.theme_ocean_glass,
+            "warm_stone" => s.theme_warm_stone,
+            "slate_stone" => s.theme_slate_stone,
+            "sandstone" => s.theme_sandstone,
+            "graphite_solid" => s.theme_graphite_solid,
+            "midnight_solid" => s.theme_midnight_solid,
+            "snow_solid" => s.theme_snow_solid,
+            "nord_solid" => s.theme_nord_solid,
+            _ => self.label,
+        }
+    }
 }
 
 pub const DOCK_THEMES: [DockThemeSwatch; 13] = [
@@ -459,45 +489,113 @@ pub fn activation_for(ctl: &Ctl, key: NavKey) -> KeyAct {
 }
 
 pub const SIZE_OPTS: Opts = &[
-    ("Auto", "auto"),
-    ("Small (100%)", "100"),
-    ("Medium (115%)", "115"),
-    ("Large (130%)", "130"),
-    ("Extra large (150%)", "150"),
+    (i18n::EN.opt_auto, "auto"),
+    (i18n::EN.opt_small_100, "100"),
+    (i18n::EN.opt_medium_115, "115"),
+    (i18n::EN.opt_large_130, "130"),
+    (i18n::EN.opt_extra_large_150, "150"),
 ];
-const RING_OPTS: Opts = &[("Battery", "battery"), ("Water", "water"), ("Tasks", "tasks"), ("None", "none")];
-const STYLE_OPTS: Opts = &[("Notch", "classic"), ("Pill", "floating")];
-const GLASS_STYLE_OPTS: Opts = &[("Regular", "regular"), ("Clear", "clear")];
+const SIZE_OPTS_ID: Opts = &[
+    (i18n::ID.opt_auto, "auto"),
+    (i18n::ID.opt_small_100, "100"),
+    (i18n::ID.opt_medium_115, "115"),
+    (i18n::ID.opt_large_130, "130"),
+    (i18n::ID.opt_extra_large_150, "150"),
+];
+const RING_OPTS: Opts = &[
+    (i18n::EN.opt_battery, "battery"),
+    (i18n::EN.opt_water, "water"),
+    (i18n::EN.opt_tasks, "tasks"),
+    (i18n::EN.opt_none, "none"),
+];
+const RING_OPTS_ID: Opts = &[
+    (i18n::ID.opt_battery, "battery"),
+    (i18n::ID.opt_water, "water"),
+    (i18n::ID.opt_tasks, "tasks"),
+    (i18n::ID.opt_none, "none"),
+];
+const STYLE_OPTS: Opts = &[(i18n::EN.opt_notch, "classic"), (i18n::EN.opt_pill, "floating")];
+const STYLE_OPTS_ID: Opts = &[(i18n::ID.opt_notch, "classic"), (i18n::ID.opt_pill, "floating")];
+const GLASS_STYLE_OPTS: Opts = &[(i18n::EN.opt_regular, "regular"), (i18n::EN.opt_clear, "clear")];
+const GLASS_STYLE_OPTS_ID: Opts = &[(i18n::ID.opt_regular, "regular"), (i18n::ID.opt_clear, "clear")];
 const THEME_OPTS: Opts = &[
-    ("Obsidian", "obsidian"),
-    ("Frost", "frost"),
-    ("Midnight", "midnight"),
-    ("Custom", "custom"),
+    (i18n::EN.opt_obsidian, "obsidian"),
+    (i18n::EN.opt_frost, "frost"),
+    (i18n::EN.opt_midnight, "midnight"),
+    (i18n::EN.opt_custom, "custom"),
 ];
-const OPEN_OPTS: Opts = &[("Hover", "false"), ("Click", "true")];
-const SPEED_OPTS: Opts = &[("Normal", "false"), ("Fast", "true")];
+const THEME_OPTS_ID: Opts = &[
+    (i18n::ID.opt_obsidian, "obsidian"),
+    (i18n::ID.opt_frost, "frost"),
+    (i18n::ID.opt_midnight, "midnight"),
+    (i18n::ID.opt_custom, "custom"),
+];
+const OPEN_OPTS: Opts = &[(i18n::EN.opt_hover, "false"), (i18n::EN.opt_click, "true")];
+const OPEN_OPTS_ID: Opts = &[(i18n::ID.opt_hover, "false"), (i18n::ID.opt_click, "true")];
+const SPEED_OPTS: Opts = &[(i18n::EN.opt_normal, "false"), (i18n::EN.opt_fast, "true")];
+const SPEED_OPTS_ID: Opts = &[(i18n::ID.opt_normal, "false"), (i18n::ID.opt_fast, "true")];
 pub const MODE_OPTS: Opts = &[
-    ("Main display", "primary"),
-    ("Follow cursor", "follow_cursor"),
-    ("Specific", "specific"),
+    (i18n::EN.opt_main_display, "primary"),
+    (i18n::EN.opt_follow_cursor, "follow_cursor"),
+    (i18n::EN.opt_specific, "specific"),
 ];
-const LEAD_OPTS: Opts = &[("Off", "0.0"), ("0.3 s", "0.3"), ("0.6 s", "0.6"), ("1 s", "1.0")];
+const MODE_OPTS_ID: Opts = &[
+    (i18n::ID.opt_main_display, "primary"),
+    (i18n::ID.opt_follow_cursor, "follow_cursor"),
+    (i18n::ID.opt_specific, "specific"),
+];
+const LEAD_OPTS: Opts = &[
+    (i18n::EN.opt_off, "0.0"),
+    ("0.3 s", "0.3"),
+    ("0.6 s", "0.6"),
+    ("1 s", "1.0"),
+];
+const LEAD_OPTS_ID: Opts = &[
+    (i18n::ID.opt_off, "0.0"),
+    ("0.3 s", "0.3"),
+    ("0.6 s", "0.6"),
+    ("1 s", "1.0"),
+];
 const VOLUME_STEP_OPTS: Opts = &[("2%", "2"), ("4%", "4"), ("5%", "5")];
-const SNOOZE_OPTS: Opts = &[("5 min", "5"), ("10 min", "10"), ("15 min", "15")];
-const WEEK_OPTS: Opts = &[("Sunday", "false"), ("Monday", "true")];
-const VIEW_OPTS: Opts = &[("Month", "false"), ("Week", "true")];
-const LOC_OPTS: Opts = &[("City", "city"), ("My location", "auto")];
+const SNOOZE_OPTS: Opts = &[
+    (i18n::EN.opt_5_min, "5"),
+    (i18n::EN.opt_10_min, "10"),
+    (i18n::EN.opt_15_min, "15"),
+];
+const SNOOZE_OPTS_ID: Opts = &[
+    (i18n::ID.opt_5_min, "5"),
+    (i18n::ID.opt_10_min, "10"),
+    (i18n::ID.opt_15_min, "15"),
+];
+const WEEK_OPTS: Opts = &[(i18n::EN.opt_sunday, "false"), (i18n::EN.opt_monday, "true")];
+const WEEK_OPTS_ID: Opts = &[(i18n::ID.opt_sunday, "false"), (i18n::ID.opt_monday, "true")];
+const VIEW_OPTS: Opts = &[(i18n::EN.opt_month, "false"), (i18n::EN.opt_week, "true")];
+const VIEW_OPTS_ID: Opts = &[(i18n::ID.opt_month, "false"), (i18n::ID.opt_week, "true")];
+const LOC_OPTS: Opts = &[(i18n::EN.opt_city, "city"), (i18n::EN.opt_my_location, "auto")];
+const LOC_OPTS_ID: Opts = &[(i18n::ID.opt_city, "city"), (i18n::ID.opt_my_location, "auto")];
 const WIDGET_OPTS: Opts = &[
-    ("This week", "this_week"),
-    ("Next prayer", "next_prayer"),
-    ("System Pulse", "system_pulse"),
-    ("Water", "water"),
-    ("Focus today", "focus_today"),
-    ("World clock", "world_clock"),
-    ("Battery", "battery"),
-    ("Moon", "moon"),
-    ("Countdown", "countdown"),
-    ("Weather", "weather"),
+    (i18n::EN.opt_this_week, "this_week"),
+    (i18n::EN.opt_next_prayer, "next_prayer"),
+    (i18n::EN.opt_system_pulse, "system_pulse"),
+    (i18n::EN.opt_water, "water"),
+    (i18n::EN.opt_focus_today, "focus_today"),
+    (i18n::EN.opt_world_clock, "world_clock"),
+    (i18n::EN.opt_battery, "battery"),
+    (i18n::EN.opt_moon, "moon"),
+    (i18n::EN.opt_countdown, "countdown"),
+    (i18n::EN.opt_weather, "weather"),
+];
+const WIDGET_OPTS_ID: Opts = &[
+    (i18n::ID.opt_this_week, "this_week"),
+    (i18n::ID.opt_next_prayer, "next_prayer"),
+    (i18n::ID.opt_system_pulse, "system_pulse"),
+    (i18n::ID.opt_water, "water"),
+    (i18n::ID.opt_focus_today, "focus_today"),
+    (i18n::ID.opt_world_clock, "world_clock"),
+    (i18n::ID.opt_battery, "battery"),
+    (i18n::ID.opt_moon, "moon"),
+    (i18n::ID.opt_countdown, "countdown"),
+    (i18n::ID.opt_weather, "weather"),
 ];
 const CITY_OPTS: Opts = &[
     ("New York", "America/New_York"),
@@ -510,22 +608,42 @@ const CITY_OPTS: Opts = &[
     ("Sydney", "Australia/Sydney"),
 ];
 const EVENT_OPTS: Opts = &[
-    ("New Year", "new_year"),
-    ("Ramadan", "ramadan"),
-    ("Eid al-Fitr", "eid_fitr"),
-    ("Eid al-Adha", "eid_adha"),
-    ("Independence Day", "independence_day"),
-    ("Christmas", "christmas"),
+    (i18n::EN.opt_new_year, "new_year"),
+    (i18n::EN.opt_ramadan, "ramadan"),
+    (i18n::EN.opt_eid_fitr, "eid_fitr"),
+    (i18n::EN.opt_eid_adha, "eid_adha"),
+    (i18n::EN.opt_independence_day, "independence_day"),
+    (i18n::EN.opt_christmas, "christmas"),
+];
+const EVENT_OPTS_ID: Opts = &[
+    (i18n::ID.opt_new_year, "new_year"),
+    (i18n::ID.opt_ramadan, "ramadan"),
+    (i18n::ID.opt_eid_fitr, "eid_fitr"),
+    (i18n::ID.opt_eid_adha, "eid_adha"),
+    (i18n::ID.opt_independence_day, "independence_day"),
+    (i18n::ID.opt_christmas, "christmas"),
 ];
 const METHOD_OPTS: Opts = &[
     ("Kemenag (Indonesia)", "kemenag"),
     ("JAKIM (Malaysia)", "jakim"),
-    ("MUIS (Singapore)", "muis"),
+    (i18n::EN.opt_muis_singapore, "muis"),
     ("Umm al-Qura", "umm_al_qura"),
-    ("Gulf", "gulf"),
+    (i18n::EN.opt_gulf, "gulf"),
     ("Dubai", "dubai"),
-    ("Egyptian", "egyptian"),
-    ("Diyanet (Turkey)", "diyanet"),
+    (i18n::EN.opt_egyptian, "egyptian"),
+    (i18n::EN.opt_diyanet, "diyanet"),
+    ("Karachi (Hanafi)", "karachi_hanafi"),
+    ("Karachi (Shafi'i)", "karachi_shafii"),
+];
+const METHOD_OPTS_ID: Opts = &[
+    ("Kemenag (Indonesia)", "kemenag"),
+    ("JAKIM (Malaysia)", "jakim"),
+    (i18n::ID.opt_muis_singapore, "muis"),
+    ("Umm al-Qura", "umm_al_qura"),
+    (i18n::ID.opt_gulf, "gulf"),
+    ("Dubai", "dubai"),
+    (i18n::ID.opt_egyptian, "egyptian"),
+    (i18n::ID.opt_diyanet, "diyanet"),
     ("Karachi (Hanafi)", "karachi_hanafi"),
     ("Karachi (Shafi'i)", "karachi_shafii"),
 ];
@@ -540,51 +658,92 @@ const PROVIDER_OPTS: Opts = &[
     ("OpenAI", "openai"),
 ];
 const LANG_FROM_OPTS: Opts = &[
-    ("Auto-detect", "auto"),
-    ("English", "en"),
-    ("Indonesian", "id"),
-    ("Spanish", "es"),
-    ("French", "fr"),
-    ("German", "de"),
-    ("Japanese", "ja"),
-    ("Chinese", "zh"),
+    (i18n::EN.opt_auto_detect, "auto"),
+    (i18n::EN.opt_lang_english, "en"),
+    (i18n::EN.opt_lang_indonesian, "id"),
+    (i18n::EN.opt_lang_spanish, "es"),
+    (i18n::EN.opt_lang_french, "fr"),
+    (i18n::EN.opt_lang_german, "de"),
+    (i18n::EN.opt_lang_japanese, "ja"),
+    (i18n::EN.opt_lang_chinese, "zh"),
+];
+const LANG_FROM_OPTS_ID: Opts = &[
+    (i18n::ID.opt_auto_detect, "auto"),
+    (i18n::ID.opt_lang_english, "en"),
+    (i18n::ID.opt_lang_indonesian, "id"),
+    (i18n::ID.opt_lang_spanish, "es"),
+    (i18n::ID.opt_lang_french, "fr"),
+    (i18n::ID.opt_lang_german, "de"),
+    (i18n::ID.opt_lang_japanese, "ja"),
+    (i18n::ID.opt_lang_chinese, "zh"),
 ];
 const LANG_TO_OPTS: Opts = &[
-    ("English", "en"),
-    ("Indonesian", "id"),
-    ("Spanish", "es"),
-    ("French", "fr"),
-    ("German", "de"),
-    ("Japanese", "ja"),
-    ("Chinese", "zh"),
+    (i18n::EN.opt_lang_english, "en"),
+    (i18n::EN.opt_lang_indonesian, "id"),
+    (i18n::EN.opt_lang_spanish, "es"),
+    (i18n::EN.opt_lang_french, "fr"),
+    (i18n::EN.opt_lang_german, "de"),
+    (i18n::EN.opt_lang_japanese, "ja"),
+    (i18n::EN.opt_lang_chinese, "zh"),
 ];
-const CHANNEL_OPTS: Opts = &[("Stable", "stable"), ("Beta", "beta")];
+const LANG_TO_OPTS_ID: Opts = &[
+    (i18n::ID.opt_lang_english, "en"),
+    (i18n::ID.opt_lang_indonesian, "id"),
+    (i18n::ID.opt_lang_spanish, "es"),
+    (i18n::ID.opt_lang_french, "fr"),
+    (i18n::ID.opt_lang_german, "de"),
+    (i18n::ID.opt_lang_japanese, "ja"),
+    (i18n::ID.opt_lang_chinese, "zh"),
+];
+const CHANNEL_OPTS: Opts = &[(i18n::EN.opt_stable, "stable"), (i18n::EN.opt_beta, "beta")];
+const CHANNEL_OPTS_ID: Opts = &[(i18n::ID.opt_stable, "stable"), (i18n::ID.opt_beta, "beta")];
 const DOCK_EDGE_OPTS: Opts = &[
-    ("Bottom", "bottom"),
-    ("Top", "top"),
-    ("Left", "left"),
-    ("Right", "right"),
+    (i18n::EN.opt_bottom, "bottom"),
+    (i18n::EN.opt_top, "top"),
+    (i18n::EN.opt_left, "left"),
+    (i18n::EN.opt_right, "right"),
 ];
-const DOCK_MONITOR_OPTS: Opts = &[
-    ("Primary", "primary"),
-    ("All", "all"),
+const DOCK_EDGE_OPTS_ID: Opts = &[
+    (i18n::ID.opt_bottom, "bottom"),
+    (i18n::ID.opt_top, "top"),
+    (i18n::ID.opt_left, "left"),
+    (i18n::ID.opt_right, "right"),
 ];
+const DOCK_MONITOR_OPTS: Opts = &[(i18n::EN.opt_primary, "primary"), (i18n::EN.opt_all, "all")];
+const DOCK_MONITOR_OPTS_ID: Opts = &[(i18n::ID.opt_primary, "primary"), (i18n::ID.opt_all, "all")];
 const BAR_SIZE_PRESET_OPTS: Opts = &[
-    ("XS", "42"),
-    ("Compact", "48"),
-    ("Medium", "52"),
-    ("Large", "68"),
+    (i18n::EN.opt_xs, "42"),
+    (i18n::EN.opt_compact, "48"),
+    (i18n::EN.opt_medium, "52"),
+    (i18n::EN.opt_large, "68"),
+];
+const BAR_SIZE_PRESET_OPTS_ID: Opts = &[
+    (i18n::ID.opt_xs, "42"),
+    (i18n::ID.opt_compact, "48"),
+    (i18n::ID.opt_medium, "52"),
+    (i18n::ID.opt_large, "68"),
 ];
 const PHOTO_ASPECT_OPTS: Opts = &[
-    ("Auto", "auto"),
+    (i18n::EN.opt_photo_auto, "auto"),
+    ("1:1", "square"),
+    ("4:3", "wide43"),
+    ("16:9", "wide169"),
+];
+const PHOTO_ASPECT_OPTS_ID: Opts = &[
+    (i18n::ID.opt_photo_auto, "auto"),
     ("1:1", "square"),
     ("4:3", "wide43"),
     ("16:9", "wide169"),
 ];
 const SCENARIO_OPTS: Opts = &[
-    ("Normal", "normal"),
-    ("Work", "work"),
-    ("Gaming", "gaming"),
+    (i18n::EN.opt_normal, "normal"),
+    (i18n::EN.opt_work, "work"),
+    (i18n::EN.opt_gaming, "gaming"),
+];
+const SCENARIO_OPTS_ID: Opts = &[
+    (i18n::ID.opt_normal, "normal"),
+    (i18n::ID.opt_work, "work"),
+    (i18n::ID.opt_gaming, "gaming"),
 ];
 const SPOTLIGHT_HOTKEY_OPTS: Opts = &[
     ("Ctrl + Space", "ctrl_space"),
@@ -597,248 +756,307 @@ const FONT_OPTS: Opts = &[
     ("SF Pro", "sf_pro"),
     ("Segoe UI", "segoe"),
 ];
+const LANGUAGE_OPTS: Opts = &[("English", "en"), ("Bahasa Indonesia", "id")];
 const SHORTCUT_OPTS: Opts = &[
-    ("Ask Neux", "ask"),
-    ("Smart OCR", "ocr"),
-    ("Color Picker", "color_picker"),
-    ("Quick Mirror", "mirror"),
-    ("Caffeine", "caffeine"),
-    ("5m Timer", "timer_5m"),
-    ("Mute Audio", "mute"),
-    ("Settings", "settings"),
-    ("Focus", "focus_toggle"),
-    ("+Water", "water_drink"),
-    ("Quick Note", "new_note"),
-    ("QR Share", "qr_latest"),
+    (i18n::EN.opt_ask_neux, "ask"),
+    (i18n::EN.opt_smart_ocr, "ocr"),
+    (i18n::EN.opt_color_picker, "color_picker"),
+    (i18n::EN.opt_quick_mirror, "mirror"),
+    (i18n::EN.opt_caffeine, "caffeine"),
+    (i18n::EN.opt_timer_5m, "timer_5m"),
+    (i18n::EN.opt_mute_audio, "mute"),
+    (i18n::EN.opt_settings, "settings"),
+    (i18n::EN.opt_focus, "focus_toggle"),
+    (i18n::EN.opt_water_drink, "water_drink"),
+    (i18n::EN.opt_quick_note, "new_note"),
+    (i18n::EN.opt_qr_share, "qr_latest"),
+];
+const SHORTCUT_OPTS_ID: Opts = &[
+    (i18n::ID.opt_ask_neux, "ask"),
+    (i18n::ID.opt_smart_ocr, "ocr"),
+    (i18n::ID.opt_color_picker, "color_picker"),
+    (i18n::ID.opt_quick_mirror, "mirror"),
+    (i18n::ID.opt_caffeine, "caffeine"),
+    (i18n::ID.opt_timer_5m, "timer_5m"),
+    (i18n::ID.opt_mute_audio, "mute"),
+    (i18n::ID.opt_settings, "settings"),
+    (i18n::ID.opt_focus, "focus_toggle"),
+    (i18n::ID.opt_water_drink, "water_drink"),
+    (i18n::ID.opt_quick_note, "new_note"),
+    (i18n::ID.opt_qr_share, "qr_latest"),
 ];
 
+macro_rules! opts_for {
+    ($name:ident, $en:ident, $id:ident) => {
+        fn $name(lang: Language) -> Opts {
+            match lang {
+                Language::En => $en,
+                Language::Id => $id,
+            }
+        }
+    };
+}
+
+opts_for!(size_opts, SIZE_OPTS, SIZE_OPTS_ID);
+opts_for!(ring_opts, RING_OPTS, RING_OPTS_ID);
+opts_for!(style_opts, STYLE_OPTS, STYLE_OPTS_ID);
+opts_for!(glass_style_opts, GLASS_STYLE_OPTS, GLASS_STYLE_OPTS_ID);
+opts_for!(theme_opts, THEME_OPTS, THEME_OPTS_ID);
+opts_for!(open_opts, OPEN_OPTS, OPEN_OPTS_ID);
+opts_for!(speed_opts, SPEED_OPTS, SPEED_OPTS_ID);
+opts_for!(mode_opts, MODE_OPTS, MODE_OPTS_ID);
+opts_for!(lead_opts, LEAD_OPTS, LEAD_OPTS_ID);
+opts_for!(snooze_opts, SNOOZE_OPTS, SNOOZE_OPTS_ID);
+opts_for!(week_opts, WEEK_OPTS, WEEK_OPTS_ID);
+opts_for!(view_opts, VIEW_OPTS, VIEW_OPTS_ID);
+opts_for!(loc_opts, LOC_OPTS, LOC_OPTS_ID);
+opts_for!(widget_opts, WIDGET_OPTS, WIDGET_OPTS_ID);
+opts_for!(event_opts, EVENT_OPTS, EVENT_OPTS_ID);
+opts_for!(method_opts, METHOD_OPTS, METHOD_OPTS_ID);
+opts_for!(lang_from_opts, LANG_FROM_OPTS, LANG_FROM_OPTS_ID);
+opts_for!(lang_to_opts, LANG_TO_OPTS, LANG_TO_OPTS_ID);
+opts_for!(channel_opts, CHANNEL_OPTS, CHANNEL_OPTS_ID);
+opts_for!(dock_edge_opts, DOCK_EDGE_OPTS, DOCK_EDGE_OPTS_ID);
+opts_for!(dock_monitor_opts, DOCK_MONITOR_OPTS, DOCK_MONITOR_OPTS_ID);
+opts_for!(bar_size_preset_opts, BAR_SIZE_PRESET_OPTS, BAR_SIZE_PRESET_OPTS_ID);
+opts_for!(photo_aspect_opts, PHOTO_ASPECT_OPTS, PHOTO_ASPECT_OPTS_ID);
+opts_for!(scenario_opts, SCENARIO_OPTS, SCENARIO_OPTS_ID);
+opts_for!(shortcut_opts, SHORTCUT_OPTS, SHORTCUT_OPTS_ID);
+
+#[allow(dead_code)]
 pub fn rows(section: Section) -> Vec<Row> {
+    rows_in(section, Language::En)
+}
+
+pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
+    let s = i18n::strings(lang);
     match section {
         Section::General => vec![
-            badged_row(Some("USER PROFILE"), "Display name", Ctl::Text("/general/profileName", "Your name"), Icon::Settings, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, "Avatar image", Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF"), Icon::Camera, Rgba::hex(0x5E5CE6, 1.0)),
-            badged_toggle(Some("STARTUP & SIZE"), "Start with Windows", "/general/launchAtStartup", Icon::Storm, Rgba::hex(0x30D158, 1.0)),
-            row("Notch size", Ctl::Drop("/general/size", SIZE_OPTS)),
-            toggle("Minimal idle strip", "/general/minimal"),
-            toggle("Full mascot idle", "/general/mascotIdle"),
-            toggle("Compact System Pulse", "/general/compactSysPulse"),
-            badged_row(Some("DISPLAY & MONITOR"), "Notch screen", Ctl::Seg("/display/monitorMode", MODE_OPTS), Icon::Brightness, Rgba::hex(0x0A84FF, 1.0)),
-            row("Monitor", Ctl::Monitor),
-            badged_toggle(Some("EXPERIENCE"), "Neux mascot", "/general/mascot", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
-            toggle("Live Activities", "/general/liveActivities"),
-            toggle("Downloads as activities (restart)", "/general/downloadActivities"),
-            toggle("Local API (restart)", "/general/localApi"),
-            badged_toggle(Some("CLOCK & INTERACTION"), "Date & time", "/general/showClock", Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
-            row("Ring next to the clock", Ctl::Drop("/general/statusRing", RING_OPTS)),
-            toggle("Reminder sounds", "/general/sound"),
-            toggle("Island gestures", "/general/gestures"),
-            toggle("Context awareness", "/general/contextAware"),
-            toggle("Hide in full screen", "/general/hideFullscreen"),
-            toggle("Hide from screenshots", "/general/hideFromCapture"),
-            badged_toggle(Some("THEME & PROFILES"), "Follow Windows theme", "/general/followWindowsTheme", Icon::Sun, Rgba::hex(0xFFD60A, 1.0)),
-            badged_row(None, "App font", Ctl::Seg("/appearance/fontFamily", FONT_OPTS), Icon::Document, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, "Scenario profile", Ctl::Seg("/general/scenarioProfile", SCENARIO_OPTS), Icon::Grid, Rgba::hex(0x30D158, 1.0)),
-            toggle("Auto Gaming Mode in fullscreen", "/general/autoGamingMode"),
-            badged_row(Some("BACKUP & RESTORE"), "Export settings (.json)", Ctl::Button("Export", Action::ExportSettings), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, "Import settings (.json)", Ctl::Button("Import", Action::ImportSettings), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_row(Some(s.group_user_profile), s.row_display_name, Ctl::Text("/general/profileName", s.ph_your_name), Icon::Settings, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, s.row_avatar_image, Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF"), Icon::Camera, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_toggle(Some(s.group_startup_size), s.row_start_with_windows, "/general/launchAtStartup", Icon::Storm, Rgba::hex(0x30D158, 1.0)),
+            row(s.row_notch_size, Ctl::Drop("/general/size", size_opts(lang))),
+            toggle(s.row_minimal_idle_strip, "/general/minimal"),
+            toggle(s.row_full_mascot_idle, "/general/mascotIdle"),
+            toggle(s.row_compact_system_pulse, "/general/compactSysPulse"),
+            badged_row(Some(s.group_display_monitor), s.row_notch_screen, Ctl::Seg("/display/monitorMode", mode_opts(lang)), Icon::Brightness, Rgba::hex(0x0A84FF, 1.0)),
+            row(s.row_monitor, Ctl::Monitor),
+            badged_toggle(Some(s.group_experience), s.row_neux_mascot, "/general/mascot", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            toggle(s.row_live_activities, "/general/liveActivities"),
+            toggle(s.row_downloads_as_activities, "/general/downloadActivities"),
+            toggle(s.row_local_api, "/general/localApi"),
+            badged_toggle(Some(s.group_clock_interaction), s.row_date_time, "/general/showClock", Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
+            row(s.row_ring_next_to_clock, Ctl::Drop("/general/statusRing", ring_opts(lang))),
+            toggle(s.row_reminder_sounds, "/general/sound"),
+            toggle(s.row_island_gestures, "/general/gestures"),
+            toggle(s.row_context_awareness, "/general/contextAware"),
+            toggle(s.row_hide_in_fullscreen, "/general/hideFullscreen"),
+            toggle(s.row_hide_from_screenshots, "/general/hideFromCapture"),
+            badged_toggle(Some(s.group_theme_profiles), s.row_follow_windows_theme, "/general/followWindowsTheme", Icon::Sun, Rgba::hex(0xFFD60A, 1.0)),
+            badged_row(None, s.row_app_font, Ctl::Seg("/appearance/fontFamily", FONT_OPTS), Icon::Document, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, s.row_scenario_profile, Ctl::Seg("/general/scenarioProfile", scenario_opts(lang)), Icon::Grid, Rgba::hex(0x30D158, 1.0)),
+            toggle(s.row_auto_gaming_mode_fullscreen, "/general/autoGamingMode"),
+            badged_row(Some(s.group_language), s.row_language, Ctl::Seg("/general/language", LANGUAGE_OPTS), Icon::Globe, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_row(Some(s.group_backup_restore), s.row_export_settings, Ctl::Button(s.btn_export, Action::ExportSettings), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, s.row_import_settings, Ctl::Button(s.btn_import, Action::ImportSettings), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
         ],
         Section::Dock => vec![
-            badged_toggle(Some("DOCK & ISLAND"), "Enable Neux Dock", "/dock/enabled", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
-            toggle("Hide Windows taskbar", "/dock/hide_windows_taskbar"),
-            toggle("Show top Dynamic Island", "/general/islandEnabled"),
-            badged_row(Some("POSITION & AUTO-HIDE"), "Screen edge", Ctl::Seg("/dock/edge", DOCK_EDGE_OPTS), Icon::External, Rgba::hex(0x30D158, 1.0)),
-            row("Active monitors", Ctl::Seg("/dock/monitors", DOCK_MONITOR_OPTS)),
-            toggle("Auto-hide", "/dock/auto_hide"),
-            row("Bar size preset", Ctl::Seg("/dock/bar_size", BAR_SIZE_PRESET_OPTS)),
-            slider("Bar height", "/dock/bar_size", 36.0, 80.0, 2.0, " px"),
-            slider("Floating margin", "/dock/floating_margin", 0.0, 32.0, 1.0, " px"),
-            badged_toggle(Some("MOTION & INTERACTION"), "Hover magnification", "/dock/hover_magnification", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
-            slider("Magnification strength", "/dock/magnification_scale", 1.0, 2.0, 0.05, "x"),
-            toggle("Launch bounce", "/dock/launch_bounce"),
-            toggle("Alt+Tab Switcher", "/dock/alt_tab_switcher"),
-            toggle("Genie minimize", "/dock/genie_minimize"),
-            toggle("Per-app scroll volume", "/dock/per_app_scroll_volume"),
-            toggle("Hover live thumbnails", "/dock/hover_live_previews"),
-            toggle("24-hour clock", "/dock/widgets/clock_24h"),
-            toggle("Show seconds", "/dock/widgets/clock_seconds"),
-            badged_row(None, "Spotlight hotkey", Ctl::Seg("/general/spotlightHotkey", SPOTLIGHT_HOTKEY_OPTS), Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
-            row("Emergency restore", Ctl::KeyValue("Ctrl + Alt + Shift + R")),
-            group_row("DOCK GLASS OPTICS", "", Ctl::ThemeGrid("/dock/glass/theme")),
-            badged_row(None, "Export theme (.json)", Ctl::Button("Export theme…", Action::ExportTheme), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, "Import theme (.json)", Ctl::Button("Import theme…", Action::ImportTheme), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
-            group_slider("SURFACE OPTICS", "Frost", "/dock/glass/frost", 0.0, 1.0, 0.02, ""),
-            slider("Refraction", "/dock/glass/refraction", 0.0, 1.0, 0.02, ""),
-            slider("Clarity", "/dock/glass/clarity", 0.0, 1.0, 0.02, ""),
-            slider("Rim intensity", "/dock/glass/rim_intensity", 0.0, 1.0, 0.02, ""),
-            slider("Vibrancy", "/dock/glass/vibrancy", 0.0, 1.0, 0.02, ""),
-            slider("Opacity", "/dock/glass/opacity", 0.2, 1.0, 0.02, ""),
-            group_row("ACCENT & BRANDING", "Accent color", Ctl::Text("/dock/glass/accent_hex", "#RRGGBB")),
-            row("Custom Start icon / GIF", Ctl::FilePath("/dock/glass/custom_start_icon", "PNG / GIF")),
-            badged_toggle(Some("DOCK WIDGETS"), "Spotlight Search", "/dock/widgets/spotlight", Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
-            toggle("Media Pill", "/dock/widgets/media_pill"),
-            toggle("Audio-Reactive Wave", "/dock/widgets/audio_wave"),
-            toggle("Photo & GIF Widget", "/general/photoGifEnabled"),
-            row("Photo / GIF file", Ctl::FilePath("/general/photoGifPath", "PNG / JPG / GIF")),
-            row("Photo / GIF Dock size", Ctl::Seg("/dock/widgets/photo_gif_aspect", PHOTO_ASPECT_OPTS)),
-            toggle("File & Folder Shelf Stack", "/dock/widgets/file_shelf"),
-            toggle("Virtual Desktops (Spaces)", "/dock/widgets/workspaces"),
-            toggle("Ask Neux", "/dock/widgets/ask_neux"),
-            toggle("Calendar & World Clock", "/dock/widgets/calendar_agenda"),
-            toggle("Weather", "/dock/widgets/weather"),
-            toggle("Prayer Times", "/dock/widgets/prayer_times"),
-            toggle("System Stats (CPU/RAM)", "/dock/widgets/sys_stats"),
-            toggle("Clipboard History", "/dock/widgets/clipboard"),
-            toggle("Notifications", "/dock/widgets/notifications"),
-            toggle("Gaming Hub", "/dock/widgets/gaming_hub"),
-            toggle("Developer", "/dock/widgets/developer"),
-            toggle("Revenue", "/dock/widgets/revenue"),
-            toggle("Social", "/dock/widgets/social"),
-            toggle("Automations", "/dock/widgets/automations"),
-            group_row("DOCK ORDER", "Reset Dock item order", Ctl::Button("Reset", Action::ResetWidgetOrder)),
-            row("Drag any app, widget, or icon horizontally on the Dock bar to place it anywhere.", Ctl::Info),
+            badged_toggle(Some(s.group_dock_island), s.row_enable_neux_dock, "/dock/enabled", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
+            toggle(s.row_hide_windows_taskbar, "/dock/hide_windows_taskbar"),
+            toggle(s.row_show_top_dynamic_island, "/general/islandEnabled"),
+            badged_row(Some(s.group_position_autohide), s.row_screen_edge, Ctl::Seg("/dock/edge", dock_edge_opts(lang)), Icon::External, Rgba::hex(0x30D158, 1.0)),
+            row(s.row_active_monitors, Ctl::Seg("/dock/monitors", dock_monitor_opts(lang))),
+            toggle(s.row_auto_hide, "/dock/auto_hide"),
+            row(s.row_bar_size_preset, Ctl::Seg("/dock/bar_size", bar_size_preset_opts(lang))),
+            slider(s.row_bar_height, "/dock/bar_size", 36.0, 80.0, 2.0, " px"),
+            slider(s.row_floating_margin, "/dock/floating_margin", 0.0, 32.0, 1.0, " px"),
+            badged_toggle(Some(s.group_motion_interaction), s.row_hover_magnification, "/dock/hover_magnification", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            slider(s.row_magnification_strength, "/dock/magnification_scale", 1.0, 2.0, 0.05, "x"),
+            toggle(s.row_launch_bounce, "/dock/launch_bounce"),
+            toggle(s.row_alt_tab_switcher, "/dock/alt_tab_switcher"),
+            toggle(s.row_genie_minimize, "/dock/genie_minimize"),
+            toggle(s.row_per_app_scroll_volume, "/dock/per_app_scroll_volume"),
+            toggle(s.row_hover_live_thumbnails, "/dock/hover_live_previews"),
+            toggle(s.row_24h_clock, "/dock/widgets/clock_24h"),
+            toggle(s.row_show_seconds, "/dock/widgets/clock_seconds"),
+            badged_row(None, s.row_spotlight_hotkey, Ctl::Seg("/general/spotlightHotkey", SPOTLIGHT_HOTKEY_OPTS), Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
+            row(s.row_emergency_restore, Ctl::KeyValue("Ctrl + Alt + Shift + R")),
+            group_row(s.group_dock_glass_optics, "", Ctl::ThemeGrid("/dock/glass/theme")),
+            badged_row(None, s.row_export_theme, Ctl::Button(s.btn_export_theme, Action::ExportTheme), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, s.row_import_theme, Ctl::Button(s.btn_import_theme, Action::ImportTheme), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            group_slider(s.group_surface_optics, s.row_frost, "/dock/glass/frost", 0.0, 1.0, 0.02, ""),
+            slider(s.row_refraction, "/dock/glass/refraction", 0.0, 1.0, 0.02, ""),
+            slider(s.row_clarity, "/dock/glass/clarity", 0.0, 1.0, 0.02, ""),
+            slider(s.row_rim_intensity, "/dock/glass/rim_intensity", 0.0, 1.0, 0.02, ""),
+            slider(s.row_vibrancy, "/dock/glass/vibrancy", 0.0, 1.0, 0.02, ""),
+            slider(s.row_opacity, "/dock/glass/opacity", 0.2, 1.0, 0.02, ""),
+            group_row(s.group_accent_branding, s.row_accent_color, Ctl::Text("/dock/glass/accent_hex", "#RRGGBB")),
+            row(s.row_custom_start_icon, Ctl::FilePath("/dock/glass/custom_start_icon", "PNG / GIF")),
+            badged_toggle(Some(s.group_dock_widgets), s.row_spotlight_search, "/dock/widgets/spotlight", Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
+            toggle(s.row_media_pill, "/dock/widgets/media_pill"),
+            toggle(s.row_audio_reactive_wave, "/dock/widgets/audio_wave"),
+            toggle(s.row_photo_gif_widget, "/general/photoGifEnabled"),
+            row(s.row_photo_gif_file, Ctl::FilePath("/general/photoGifPath", "PNG / JPG / GIF")),
+            row(s.row_photo_gif_dock_size, Ctl::Seg("/dock/widgets/photo_gif_aspect", photo_aspect_opts(lang))),
+            toggle(s.row_file_folder_shelf, "/dock/widgets/file_shelf"),
+            toggle(s.row_virtual_desktops, "/dock/widgets/workspaces"),
+            toggle(s.row_ask_neux, "/dock/widgets/ask_neux"),
+            toggle(s.row_calendar_world_clock, "/dock/widgets/calendar_agenda"),
+            toggle(s.row_weather, "/dock/widgets/weather"),
+            toggle(s.row_prayer_times_dock, "/dock/widgets/prayer_times"),
+            toggle(s.row_system_stats, "/dock/widgets/sys_stats"),
+            toggle(s.row_clipboard_history_dock, "/dock/widgets/clipboard"),
+            toggle(s.row_notifications, "/dock/widgets/notifications"),
+            toggle(s.row_gaming_hub, "/dock/widgets/gaming_hub"),
+            toggle(s.row_developer, "/dock/widgets/developer"),
+            toggle(s.row_revenue, "/dock/widgets/revenue"),
+            toggle(s.row_social, "/dock/widgets/social"),
+            toggle(s.row_automations, "/dock/widgets/automations"),
+            group_row(s.group_dock_order, s.row_reset_dock_order, Ctl::Button(s.btn_reset, Action::ResetWidgetOrder)),
+            row(s.info_drag_dock, Ctl::Info),
         ],
         Section::Notch => vec![
-            badged_row(Some("SHAPE & LIQUID GLASS"), "Shape", Ctl::Seg("/appearance/notchStyle", STYLE_OPTS), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
-            toggle("Glass", "/appearance/glass"),
-            row("Glass style", Ctl::Seg("/appearance/glassStyle", GLASS_STYLE_OPTS)),
-            slider("Glass tint", "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
-            badged_row(Some("ACCENT & BRANDING"), "Theme", Ctl::Seg("/appearance/themeId", THEME_OPTS), Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
-            row("Accent color", Ctl::Text("/appearance/accentColor", "#RRGGBB")),
-            slider("Corner radius", "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
-            row("Open the notch", Ctl::Seg("/appearance/openClick", OPEN_OPTS)),
-            badged_toggle(Some("VISUAL EFFECTS & MOTION"), "Page icons", "/appearance/pageIcons", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
-            toggle("Idle micro-progress strip", "/appearance/idleProgressStrip"),
-            toggle("Context rim glow", "/appearance/contextRimGlow"),
-            toggle("Mascot moods", "/appearance/mascotMoods"),
-            toggle("Day tint", "/appearance/dayTint"),
-            toggle("Music pulse", "/appearance/musicPulse"),
-            row("Animation speed", Ctl::Seg("/appearance/fastAnimation", SPEED_OPTS)),
-            toggle("Motion blur", "/appearance/motionBlur"),
-            toggle("Reduce motion", "/appearance/reducedMotion"),
-            badged_preview_row(Some("PREVIEW STUDIO"), "Volume HUD", "Preview", PreviewKind::VolumeHud, Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
-            badged_preview_row(None, "Bluetooth Device Card", "Preview", PreviewKind::BluetoothCard, Icon::Bluetooth, Rgba::hex(0x5E5CE6, 1.0)),
-            badged_preview_row(None, "MagSafe Charging Card", "Preview", PreviewKind::ChargingCard, Icon::Storm, Rgba::hex(0x30D158, 1.0)),
-            badged_preview_row(None, "Download Live Activity", "Preview", PreviewKind::DownloadActivity, Icon::External, Rgba::hex(0x64D2FF, 1.0)),
-            badged_preview_row(None, "Prayer Time Card", "Preview", PreviewKind::PrayerCard, Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
-            badged_preview_row(None, "Notification Banner", "Preview", PreviewKind::Notification, Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
-            badged_preview_row(None, "Focus Summary Peek", "Preview", PreviewKind::FocusSummary, Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
-            badged_preview_row(None, "Color Picker (Eyedropper)", "Pick", PreviewKind::ColorPicker, Icon::WaterDrop, Rgba::hex(0xFF375F, 1.0)),
-            badged_preview_row(None, "Quick Mirror (Webcam)", "Toggle", PreviewKind::QuickMirror, Icon::Camera, Rgba::hex(0x30D158, 1.0)),
-            badged_preview_row(None, "Caffeine (Keep Awake)", "Toggle", PreviewKind::CaffeineToggle, Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
-            badged_toggle(Some("NOTCH ALERTS"), "Enable Notch notifications", "/general/notchAlerts", Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
-            toggle("Prayer reminders (Sholat)", "/prayer/reminder"),
-            toggle("Prayer 10 min early alert", "/prayer/earlyReminder"),
-            toggle("Water reminders", "/water/enabled"),
-            toggle("To-do reminders", "/todo/remindStart"),
-            toggle("Meeting countdown", "/todo/meetingCountdown"),
-            toggle("Windows notifications", "/today/notifications"),
-            toggle("Focus summary", "/pomodoro/focusSummary"),
-            row("Alerts for hidden pages (such as Prayer or Water) are automatically muted.", Ctl::Info),
-            badged_toggle(Some("HUD & POPUPS"), "Volume", "/hud/volume", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
-            toggle("Brightness", "/hud/brightness"),
-            toggle("Hide Windows volume & brightness OSD", "/hud/hideWindowsOsd"),
-            row("Volume key step", Ctl::Seg("/hud/volumeStep", VOLUME_STEP_OPTS)),
-            toggle("Caps Lock", "/hud/capsLock"),
-            toggle("Input language", "/hud/inputLanguage"),
-            toggle("Battery popup", "/hud/popupBattery"),
-            toggle("Wi-Fi popup", "/hud/popupWifi"),
-            toggle("Bluetooth popup", "/hud/popupBluetooth"),
-            group_row("PAGES", "Pages", Ctl::Pages),
-            row("Drag a page to reorder it. Use the switch to show or hide it.", Ctl::Info),
+            badged_row(Some(s.group_shape_liquid_glass), s.row_shape, Ctl::Seg("/appearance/notchStyle", style_opts(lang)), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            toggle(s.row_glass, "/appearance/glass"),
+            row(s.row_glass_style, Ctl::Seg("/appearance/glassStyle", glass_style_opts(lang))),
+            slider(s.row_glass_tint, "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
+            badged_row(Some(s.group_accent_branding), s.row_theme, Ctl::Seg("/appearance/themeId", theme_opts(lang)), Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
+            row(s.row_accent_color, Ctl::Text("/appearance/accentColor", "#RRGGBB")),
+            slider(s.row_corner_radius, "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
+            row(s.row_open_the_notch, Ctl::Seg("/appearance/openClick", open_opts(lang))),
+            badged_toggle(Some(s.group_visual_effects_motion), s.row_page_icons, "/appearance/pageIcons", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
+            toggle(s.row_idle_micro_progress, "/appearance/idleProgressStrip"),
+            toggle(s.row_context_rim_glow, "/appearance/contextRimGlow"),
+            toggle(s.row_mascot_moods, "/appearance/mascotMoods"),
+            toggle(s.row_day_tint, "/appearance/dayTint"),
+            toggle(s.row_music_pulse, "/appearance/musicPulse"),
+            row(s.row_animation_speed, Ctl::Seg("/appearance/fastAnimation", speed_opts(lang))),
+            toggle(s.row_motion_blur, "/appearance/motionBlur"),
+            toggle(s.row_reduce_motion, "/appearance/reducedMotion"),
+            badged_preview_row(Some(s.group_preview_studio), s.row_volume_hud, s.btn_preview, PreviewKind::VolumeHud, Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
+            badged_preview_row(None, s.row_bluetooth_device_card, s.btn_preview, PreviewKind::BluetoothCard, Icon::Bluetooth, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_preview_row(None, s.row_magsafe_charging_card, s.btn_preview, PreviewKind::ChargingCard, Icon::Storm, Rgba::hex(0x30D158, 1.0)),
+            badged_preview_row(None, s.row_download_live_activity, s.btn_preview, PreviewKind::DownloadActivity, Icon::External, Rgba::hex(0x64D2FF, 1.0)),
+            badged_preview_row(None, s.row_prayer_time_card, s.btn_preview, PreviewKind::PrayerCard, Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
+            badged_preview_row(None, s.row_notification_banner, s.btn_preview, PreviewKind::Notification, Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
+            badged_preview_row(None, s.row_focus_summary_peek, s.btn_preview, PreviewKind::FocusSummary, Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
+            badged_preview_row(None, s.row_color_picker, s.btn_pick, PreviewKind::ColorPicker, Icon::WaterDrop, Rgba::hex(0xFF375F, 1.0)),
+            badged_preview_row(None, s.row_quick_mirror, s.btn_toggle, PreviewKind::QuickMirror, Icon::Camera, Rgba::hex(0x30D158, 1.0)),
+            badged_preview_row(None, s.row_caffeine, s.btn_toggle, PreviewKind::CaffeineToggle, Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
+            badged_toggle(Some(s.group_notch_alerts), s.row_enable_notch_notifications, "/general/notchAlerts", Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
+            toggle(s.row_prayer_reminders, "/prayer/reminder"),
+            toggle(s.row_prayer_10min_early, "/prayer/earlyReminder"),
+            toggle(s.row_water_reminders, "/water/enabled"),
+            toggle(s.row_todo_reminders, "/todo/remindStart"),
+            toggle(s.row_meeting_countdown, "/todo/meetingCountdown"),
+            toggle(s.row_windows_notifications, "/today/notifications"),
+            toggle(s.row_focus_summary, "/pomodoro/focusSummary"),
+            row(s.info_hidden_pages_alerts, Ctl::Info),
+            badged_toggle(Some(s.group_hud_popups), s.row_volume, "/hud/volume", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
+            toggle(s.row_brightness, "/hud/brightness"),
+            toggle(s.row_hide_windows_osd, "/hud/hideWindowsOsd"),
+            row(s.row_volume_key_step, Ctl::Seg("/hud/volumeStep", VOLUME_STEP_OPTS)),
+            toggle(s.row_caps_lock, "/hud/capsLock"),
+            toggle(s.row_input_language, "/hud/inputLanguage"),
+            toggle(s.row_battery_popup, "/hud/popupBattery"),
+            toggle(s.row_wifi_popup, "/hud/popupWifi"),
+            toggle(s.row_bluetooth_popup, "/hud/popupBluetooth"),
+            group_row(s.group_pages, s.row_pages, Ctl::Pages),
+            row(s.info_drag_page, Ctl::Info),
         ],
         Section::Media => vec![
-            badged_toggle(Some("MUSIC & LYRICS"), "Show lyrics", "/music/showLyrics", Icon::MusicNote, Rgba::hex(0xFF375F, 1.0)),
-            toggle("Compact lyrics", "/music/compactLyrics"),
-            row("Show lyrics earlier by", Ctl::Seg("/music/lyricsEarlier", LEAD_OPTS)),
-            badged_toggle(Some("AUDIO"), "Audio output switcher", "/music/audioSwitcher", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
+            badged_toggle(Some(s.group_music_lyrics), s.row_show_lyrics, "/music/showLyrics", Icon::MusicNote, Rgba::hex(0xFF375F, 1.0)),
+            toggle(s.row_compact_lyrics, "/music/compactLyrics"),
+            row(s.row_lyrics_earlier, Ctl::Seg("/music/lyricsEarlier", lead_opts(lang))),
+            badged_toggle(Some(s.group_audio), s.row_audio_output_switcher, "/music/audioSwitcher", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
         ],
         Section::Productivity => vec![
-            badged_row(Some("SHORTCUTS"), "Slot 1", Ctl::Drop("/shortcuts/tiles/0", SHORTCUT_OPTS), Icon::Sparkle, Rgba::hex(0x5E5CE6, 1.0)),
-            row("Slot 2", Ctl::Drop("/shortcuts/tiles/1", SHORTCUT_OPTS)),
-            row("Slot 3", Ctl::Drop("/shortcuts/tiles/2", SHORTCUT_OPTS)),
-            row("Slot 4", Ctl::Drop("/shortcuts/tiles/3", SHORTCUT_OPTS)),
-            row("Slot 5", Ctl::Drop("/shortcuts/tiles/4", SHORTCUT_OPTS)),
-            row("Slot 6", Ctl::Drop("/shortcuts/tiles/5", SHORTCUT_OPTS)),
-            row("Slot 7", Ctl::Drop("/shortcuts/tiles/6", SHORTCUT_OPTS)),
-            row("Slot 8", Ctl::Drop("/shortcuts/tiles/7", SHORTCUT_OPTS)),
-            group_row("KEYBOARD & GESTURES", "Ask Neux", Ctl::KeyValue("Ctrl + Alt + Space")),
-            row("Smart OCR", Ctl::KeyValue("Ctrl + Alt + T")),
-            row("Play / Pause", Ctl::KeyValue("Middle Click")),
-            row("Prev / Next Track", Ctl::KeyValue("Swipe Left / Right")),
-            row("Ask Neux (Hold)", Ctl::KeyValue("Hold 550 ms")),
-            row("Switch Pages", Ctl::KeyValue("Scroll Wheel")),
-            badged_toggle(Some("SHELF & CLIPBOARD"), "Clear shelf on startup", "/shelf/clearOnStartup", Icon::Folder, Rgba::hex(0x0A84FF, 1.0)),
-            toggle("Clipboard history", "/shelf/clipboardEnabled"),
-            slider("Max clipboard items", "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
-            toggle("Keep history after restart", "/shelf/clipboardKeep"),
-            toggle("Smart clipboard suggestions", "/shelf/smartClipboard"),
-            toggle("Screenshot pill", "/shelf/screenshotPill"),
-            badged_toggle(Some("TO-DO & CALENDAR"), "Remind at start", "/todo/remindStart", Icon::CheckboxChecked, Rgba::hex(0xFF9F0A, 1.0)),
-            toggle("Remind at end", "/todo/remindEnd"),
-            row("Snooze", Ctl::Seg("/todo/snoozeMin", SNOOZE_OPTS)),
-            toggle("Ordered tasks", "/todo/ordered"),
-            row("Week starts on", Ctl::Seg("/todo/weekMonday", WEEK_OPTS)),
-            row("Default calendar view", Ctl::Seg("/todo/calendarWeek", VIEW_OPTS)),
-            row("Calendar (.ics) link", Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
-            toggle("Meeting countdown", "/todo/meetingCountdown"),
-            badged_row(Some("POMODORO"), "Focus", Ctl::Slider { path: "/pomodoro/focusMin", min: 5.0, max: 90.0, step: 5.0, suffix: " min" }, Icon::Timer, Rgba::hex(0xFF453A, 1.0)),
-            slider("Short break", "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
-            slider("Long break", "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
-            toggle("Smart Flow Mode", "/pomodoro/flowMode"),
-            toggle("Mute popups in Flow", "/pomodoro/flowMuteNotifications"),
-            toggle("Focus summary", "/pomodoro/focusSummary"),
-            badged_toggle(Some("TODAY & NOTIFICATIONS"), "Show notifications", "/today/notifications", Icon::Bell, Rgba::hex(0x30D158, 1.0)),
-            toggle("Show message preview", "/today/notificationPreview"),
-            badged_toggle(Some("WATER"), "Water reminders", "/water/enabled", Icon::WaterDrop, Rgba::hex(0x64D2FF, 1.0)),
-            slider("Daily goal", "/water/goalMl", 1000.0, 4000.0, 250.0, " ml"),
-            slider("Bottle size", "/water/bottleMl", 100.0, 1000.0, 50.0, " ml"),
-            slider("Active from", "/water/startHour", 0.0, 23.0, 1.0, " h"),
-            slider("Active until", "/water/endHour", 0.0, 23.0, 1.0, " h"),
+            badged_row(Some(s.group_shortcuts), "Slot 1", Ctl::Drop("/shortcuts/tiles/0", shortcut_opts(lang)), Icon::Sparkle, Rgba::hex(0x5E5CE6, 1.0)),
+            row("Slot 2", Ctl::Drop("/shortcuts/tiles/1", shortcut_opts(lang))),
+            row("Slot 3", Ctl::Drop("/shortcuts/tiles/2", shortcut_opts(lang))),
+            row("Slot 4", Ctl::Drop("/shortcuts/tiles/3", shortcut_opts(lang))),
+            row("Slot 5", Ctl::Drop("/shortcuts/tiles/4", shortcut_opts(lang))),
+            row("Slot 6", Ctl::Drop("/shortcuts/tiles/5", shortcut_opts(lang))),
+            row("Slot 7", Ctl::Drop("/shortcuts/tiles/6", shortcut_opts(lang))),
+            row("Slot 8", Ctl::Drop("/shortcuts/tiles/7", shortcut_opts(lang))),
+            group_row(s.group_keyboard_gestures, s.row_ask_neux, Ctl::KeyValue("Ctrl + Alt + Space")),
+            row(s.row_smart_ocr, Ctl::KeyValue("Ctrl + Alt + T")),
+            row(s.row_play_pause, Ctl::KeyValue(s.kv_middle_click)),
+            row(s.row_prev_next_track, Ctl::KeyValue(s.kv_swipe_lr)),
+            row(s.row_ask_neux_hold, Ctl::KeyValue(s.kv_hold_550ms)),
+            row(s.row_switch_pages, Ctl::KeyValue(s.kv_scroll_wheel)),
+            badged_toggle(Some(s.group_shelf_clipboard), s.row_clear_shelf_startup, "/shelf/clearOnStartup", Icon::Folder, Rgba::hex(0x0A84FF, 1.0)),
+            toggle(s.row_clipboard_history, "/shelf/clipboardEnabled"),
+            slider(s.row_max_clipboard_items, "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
+            toggle(s.row_keep_history_after_restart, "/shelf/clipboardKeep"),
+            toggle(s.row_smart_clipboard, "/shelf/smartClipboard"),
+            toggle(s.row_screenshot_pill, "/shelf/screenshotPill"),
+            badged_toggle(Some(s.group_todo_calendar), s.row_remind_at_start, "/todo/remindStart", Icon::CheckboxChecked, Rgba::hex(0xFF9F0A, 1.0)),
+            toggle(s.row_remind_at_end, "/todo/remindEnd"),
+            row(s.row_snooze, Ctl::Seg("/todo/snoozeMin", snooze_opts(lang))),
+            toggle(s.row_ordered_tasks, "/todo/ordered"),
+            row(s.row_week_starts_on, Ctl::Seg("/todo/weekMonday", week_opts(lang))),
+            row(s.row_default_calendar_view, Ctl::Seg("/todo/calendarWeek", view_opts(lang))),
+            row(s.row_calendar_ics_link, Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
+            toggle(s.row_meeting_countdown, "/todo/meetingCountdown"),
+            badged_row(Some(s.group_pomodoro), s.row_focus, Ctl::Slider { path: "/pomodoro/focusMin", min: 5.0, max: 90.0, step: 5.0, suffix: " min" }, Icon::Timer, Rgba::hex(0xFF453A, 1.0)),
+            slider(s.row_short_break, "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
+            slider(s.row_long_break, "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
+            toggle(s.row_smart_flow_mode, "/pomodoro/flowMode"),
+            toggle(s.row_mute_popups_flow, "/pomodoro/flowMuteNotifications"),
+            toggle(s.row_focus_summary, "/pomodoro/focusSummary"),
+            badged_toggle(Some(s.group_today_notifications), s.row_show_notifications, "/today/notifications", Icon::Bell, Rgba::hex(0x30D158, 1.0)),
+            toggle(s.row_show_message_preview, "/today/notificationPreview"),
+            badged_toggle(Some(s.group_water), s.row_water_reminders, "/water/enabled", Icon::WaterDrop, Rgba::hex(0x64D2FF, 1.0)),
+            slider(s.row_daily_goal, "/water/goalMl", 1000.0, 4000.0, 250.0, " ml"),
+            slider(s.row_bottle_size, "/water/bottleMl", 100.0, 1000.0, 50.0, " ml"),
+            slider(s.row_active_from, "/water/startHour", 0.0, 23.0, 1.0, " h"),
+            slider(s.row_active_until, "/water/endHour", 0.0, 23.0, 1.0, " h"),
         ],
         Section::Widgets => vec![
-            badged_row(Some("WIDGETS & WEATHER"), "Left widget", Ctl::Drop("/widgets/left", WIDGET_OPTS), Icon::Cloud, Rgba::hex(0x30D158, 1.0)),
-            row("Right widget", Ctl::Drop("/widgets/right", WIDGET_OPTS)),
-            row("World clock city 1", Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
-            row("World clock city 2", Ctl::Drop("/widgets/worldClockCities/1", CITY_OPTS)),
-            row("Countdown event", Ctl::Drop("/widgets/countdownEvent", EVENT_OPTS)),
-            badged_toggle(Some("PRAYER"), "Prayer times", "/prayer/enabled", Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
-            row("Location", Ctl::Seg("/prayer/locationMode", LOC_OPTS)),
-            row("City", Ctl::Text("/prayer/city", "Jakarta")),
-            row("Calculation method", Ctl::Drop("/prayer/method", METHOD_OPTS)),
-            toggle("Remind at prayer time", "/prayer/reminder"),
-            toggle("Remind 10 minutes early", "/prayer/earlyReminder"),
-            toggle("Reminder sound", "/prayer/sound"),
-            toggle("Pause media", "/prayer/pauseMedia"),
-            group_slider("PRAYER ADJUSTMENTS", "Subuh adjustment", "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
-            slider("Dzuhur adjustment", "/prayer/adjustments/dzuhur", -30.0, 30.0, 1.0, " min"),
-            slider("Ashar adjustment", "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
-            slider("Maghrib adjustment", "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
-            slider("Isya adjustment", "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
-            badged_row(Some("ASK NEUX"), "Provider", Ctl::Seg("/askXarr/provider", PROVIDER_OPTS), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
-            row("Gemini API key", Ctl::ApiKey(KeyTarget::Gemini)),
-            row("Gemini model", Ctl::Drop("/askXarr/model", MODEL_OPTS)),
-            row("Ollama base URL", Ctl::Text("/askXarr/ollamaUrl", "http://localhost:11434")),
-            row("Ollama model", Ctl::Text("/askXarr/ollamaModel", "llama3.2")),
-            row("OpenAI-compatible base URL", Ctl::Text("/askXarr/openaiUrl", "https://api.openai.com/v1")),
-            row("OpenAI-compatible model", Ctl::Text("/askXarr/openaiModel", "gpt-4o-mini")),
-            row("OpenAI-compatible API key", Ctl::ApiKey(KeyTarget::OpenAi)),
-            row("Translate from", Ctl::Drop("/askXarr/translateFrom", LANG_FROM_OPTS)),
-            row("Translate to", Ctl::Drop("/askXarr/translateTo", LANG_TO_OPTS)),
-            row("Shortcut: Ctrl + Alt + Space opens Ask Neux", Ctl::Info),
-            row("Gemini and OpenAI-compatible keys are encrypted with Windows DPAPI and never stored in settings.json. Ollama runs locally without a key.", Ctl::Info),
+            badged_row(Some(s.group_widgets_weather), s.row_left_widget, Ctl::Drop("/widgets/left", widget_opts(lang)), Icon::Cloud, Rgba::hex(0x30D158, 1.0)),
+            row(s.row_right_widget, Ctl::Drop("/widgets/right", widget_opts(lang))),
+            row(s.row_world_clock_city_1, Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
+            row(s.row_world_clock_city_2, Ctl::Drop("/widgets/worldClockCities/1", CITY_OPTS)),
+            row(s.row_countdown_event, Ctl::Drop("/widgets/countdownEvent", event_opts(lang))),
+            badged_toggle(Some(s.group_prayer), s.row_prayer_times, "/prayer/enabled", Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
+            row(s.row_location, Ctl::Seg("/prayer/locationMode", loc_opts(lang))),
+            row(s.row_city, Ctl::Text("/prayer/city", "Jakarta")),
+            row(s.row_calculation_method, Ctl::Drop("/prayer/method", method_opts(lang))),
+            toggle(s.row_remind_at_prayer_time, "/prayer/reminder"),
+            toggle(s.row_remind_10_min_early, "/prayer/earlyReminder"),
+            toggle(s.row_reminder_sound, "/prayer/sound"),
+            toggle(s.row_pause_media, "/prayer/pauseMedia"),
+            group_slider(s.group_prayer_adjustments, s.row_subuh_adjustment, "/prayer/adjustments/subuh", -30.0, 30.0, 1.0, " min"),
+            slider(s.row_dzuhur_adjustment, "/prayer/adjustments/dzuhur", -30.0, 30.0, 1.0, " min"),
+            slider(s.row_ashar_adjustment, "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
+            slider(s.row_maghrib_adjustment, "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
+            slider(s.row_isya_adjustment, "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
+            badged_row(Some(s.group_ask_neux), s.row_provider, Ctl::Seg("/askXarr/provider", PROVIDER_OPTS), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            row(s.row_gemini_api_key, Ctl::ApiKey(KeyTarget::Gemini)),
+            row(s.row_gemini_model, Ctl::Drop("/askXarr/model", MODEL_OPTS)),
+            row(s.row_ollama_base_url, Ctl::Text("/askXarr/ollamaUrl", "http://localhost:11434")),
+            row(s.row_ollama_model, Ctl::Text("/askXarr/ollamaModel", "llama3.2")),
+            row(s.row_openai_base_url, Ctl::Text("/askXarr/openaiUrl", "https://api.openai.com/v1")),
+            row(s.row_openai_model, Ctl::Text("/askXarr/openaiModel", "gpt-4o-mini")),
+            row(s.row_openai_api_key, Ctl::ApiKey(KeyTarget::OpenAi)),
+            row(s.row_translate_from, Ctl::Drop("/askXarr/translateFrom", lang_from_opts(lang))),
+            row(s.row_translate_to, Ctl::Drop("/askXarr/translateTo", lang_to_opts(lang))),
+            row(s.info_ask_shortcut, Ctl::Info),
+            row(s.info_api_keys, Ctl::Info),
         ],
         Section::About => vec![
-            group_row("NEUX", "", Ctl::Version),
-            row("Pure native Rust Dynamic Island & Liquid Glass Dock for Windows.", Ctl::Info),
-            badged_toggle(Some("UPDATES"), "Check for updates automatically", "/updates/autoCheck", Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            toggle("Auto-install updates on startup", "/updates/autoInstall"),
-            row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
-            row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
-            row("Install update", Ctl::Button("Install update", Action::InstallUpdate)),
-            row("Diagnostics", Ctl::Button("Export diagnostics", Action::ExportDiagnostics)),
-            badged_row(Some("BACKUP & RESTORE"), "Backup all data (.zip)", Ctl::Button("Backup all data…", Action::BackupData), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, "Restore backup (.zip)", Ctl::Button("Restore backup…", Action::RestoreBackup), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
-            row("Includes settings and local data. API keys and logs are never included.", Ctl::Info),
+            group_row(s.group_neux, "", Ctl::Version),
+            row(s.row_tagline_about, Ctl::Info),
+            badged_toggle(Some(s.group_updates), s.row_check_updates_auto, "/updates/autoCheck", Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            toggle(s.row_auto_install_updates, "/updates/autoInstall"),
+            row(s.row_update_channel, Ctl::Seg("/updates/channel", channel_opts(lang))),
+            row(s.row_check_updates, Ctl::Button(s.btn_check_now, Action::CheckUpdates)),
+            row(s.row_install_update, Ctl::Button(s.btn_install_update, Action::InstallUpdate)),
+            row(s.row_diagnostics, Ctl::Button(s.btn_export_diagnostics, Action::ExportDiagnostics)),
+            badged_row(Some(s.group_backup_restore), s.row_backup_all_data, Ctl::Button(s.btn_backup_all_data, Action::BackupData), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, s.row_restore_backup, Ctl::Button(s.btn_restore_backup, Action::RestoreBackup), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            row(s.info_backup_includes, Ctl::Info),
         ],
     }
 }
@@ -859,10 +1077,14 @@ fn ctl_path(ctl: &Ctl) -> Option<&'static str> {
 /// Flat list of searchable Settings rows for Spotlight settings search.
 /// Returns `(title, section_title, keywords)` for every configurable row.
 pub fn search_entries() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+    search_entries_in(Language::En)
+}
+
+pub fn search_entries_in(lang: Language) -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     let mut out = Vec::new();
     for section in SECTIONS {
-        let sec_title = section.title();
-        for row in rows(section) {
+        let sec_title = section.title_in(lang);
+        for row in rows_in(section, lang) {
             if row.label.trim().is_empty() {
                 continue;
             }
@@ -966,19 +1188,25 @@ pub fn pages_patch(order: &[String], hidden: &[String]) -> Value {
     serde_json::json!({ "pages": { "order": order, "hidden": hidden } })
 }
 
+#[allow(dead_code)]
 pub fn page_label(id: &str) -> &'static str {
+    page_label_in(id, Language::En)
+}
+
+pub fn page_label_in(id: &str, lang: Language) -> &'static str {
+    let s = i18n::strings(lang);
     match id {
-        "music" => "Music",
-        "shortcuts" => "Shortcuts",
-        "shelf" => "Shelf & Clipboard",
-        "notes" => "Quick Notes",
-        "pomodoro" => "Pomodoro",
-        "todo" => "To-do & Calendar",
-        "water" => "Water",
-        "today" => "Today",
-        "widgets" => "Widgets",
-        "prayer" => "Prayer",
-        _ => "Page",
+        "music" => s.page_music,
+        "shortcuts" => s.page_shortcuts,
+        "shelf" => s.page_shelf_clipboard,
+        "notes" => s.page_quick_notes,
+        "pomodoro" => s.page_pomodoro,
+        "todo" => s.page_todo_calendar,
+        "water" => s.page_water,
+        "today" => s.page_today,
+        "widgets" => s.page_widgets,
+        "prayer" => s.page_prayer,
+        _ => s.page_default,
     }
 }
 
@@ -1017,7 +1245,14 @@ pub fn preview_mode_switcher_rect(area: Rect) -> Rect {
 /// Filter all settings rows across every section by case-insensitive substring `query`.
 /// Matching rows are grouped by their owning section name (first match in each section gets
 /// `group = Some(section.title())`), and the parallel `Vec<Section>` records each row's section.
+#[allow(dead_code)]
 pub fn search_rows(query: &str) -> (Vec<Row>, Vec<Section>) {
+    search_rows_in(query, Language::En)
+}
+
+/// Language-aware search: matches labels/groups/section titles in the active language and also
+/// against their English counterparts so both "bahasa" and "language" find the same row.
+pub fn search_rows_in(query: &str, lang: Language) -> (Vec<Row>, Vec<Section>) {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
         return (Vec::new(), Vec::new());
@@ -1025,18 +1260,26 @@ pub fn search_rows(query: &str) -> (Vec<Row>, Vec<Section>) {
     let mut out_rows = Vec::new();
     let mut out_secs = Vec::new();
     for s in SECTIONS {
-        let sec_title = s.title();
-        let sec_matches = sec_title.to_ascii_lowercase().contains(&q);
+        let sec_title = s.title_in(lang);
+        let sec_title_en = s.title_in(Language::En);
+        let sec_matches = sec_title.to_ascii_lowercase().contains(&q)
+            || sec_title_en.to_ascii_lowercase().contains(&q);
         let mut first_in_sec = true;
-        for r in rows(s) {
+        let localized = rows_in(s, lang);
+        let english = rows_in(s, Language::En);
+        for (r, en) in localized.into_iter().zip(english.into_iter()) {
             if matches!(r.ctl, Ctl::Info | Ctl::KeyValue(_) | Ctl::Version | Ctl::ThemeGrid(_)) {
                 continue;
             }
-            let label_matches = r.label.to_ascii_lowercase().contains(&q);
+            let label_matches = r.label.to_ascii_lowercase().contains(&q)
+                || en.label.to_ascii_lowercase().contains(&q);
             let group_matches = r
                 .group
                 .map(|g| g.to_ascii_lowercase().contains(&q))
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || en.group
+                    .map(|g| g.to_ascii_lowercase().contains(&q))
+                    .unwrap_or(false);
             if sec_matches || label_matches || group_matches {
                 out_rows.push(Row {
                     label: r.label,
@@ -1124,11 +1367,43 @@ fn is_card_row(ctl: &Ctl) -> bool {
     !matches!(ctl, Ctl::Info)
 }
 
+/// Approximate characters that fit on one line of a `Ctl::Info` caption at 11.5 px in the
+/// 484 px content column. Used only for row-height estimation; rendering wraps by real width.
+pub const INFO_CHARS_PER_LINE: usize = 84;
+/// Line height for wrapped `Ctl::Info` captions.
+pub const INFO_LINE_H: f32 = 16.0;
+
+/// Estimated wrapped line count for an info caption.
+pub fn info_line_count(label: &str) -> usize {
+    let mut lines = 1usize;
+    let mut cur = 0usize;
+    for word in label.split_whitespace() {
+        let w = word.chars().count();
+        if cur == 0 {
+            cur = w;
+        } else if cur + 1 + w <= INFO_CHARS_PER_LINE {
+            cur += 1 + w;
+        } else {
+            lines += 1;
+            cur = w;
+        }
+    }
+    lines
+}
+
+#[allow(dead_code)]
 pub fn row_height(ctl: &Ctl) -> f32 {
+    row_height_for(ctl, "")
+}
+
+pub fn row_height_for(ctl: &Ctl, label: &str) -> f32 {
     match ctl {
         Ctl::Pages => PAGE_COUNT as f32 * L::PAGE_ROW_H + 8.0,
         Ctl::ApiKey(_) => L::KEY_ROW_H,
-        Ctl::Info => L::INFO_ROW_H,
+        Ctl::Info => {
+            let extra = info_line_count(label).saturating_sub(1) as f32;
+            L::INFO_ROW_H + extra * INFO_LINE_H
+        }
         Ctl::Version => 42.0,
         Ctl::ThemeGrid(_) => {
             let rows = DOCK_THEMES.len().div_ceil(THEME_GRID_COLS) as f32;
@@ -1153,7 +1428,7 @@ pub fn layout_rows(rows: &[Row]) -> (Vec<RowLayout>, f32) {
                 y += 8.0;
             }
         }
-        let h = row_height(&r.ctl);
+        let h = row_height_for(&r.ctl, r.label);
         out.push(RowLayout { y, h });
         y += h;
     }
@@ -2222,5 +2497,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn indonesian_section_titles_and_language_row() {
+        assert_eq!(Section::General.title_in(Language::Id), "Umum");
+        assert_eq!(Section::Dock.title_in(Language::Id), "Dock");
+        assert_eq!(Section::Productivity.title_in(Language::Id), "Produktivitas");
+        assert_eq!(Section::Widgets.title_in(Language::Id), "Widget");
+        assert_eq!(Section::About.title_in(Language::Id), "Tentang");
+        assert_eq!(Section::from_title("Umum"), Some(Section::General));
+        assert_eq!(Section::from_title("Tentang"), Some(Section::About));
+        assert_eq!(Section::from_title("General"), Some(Section::General));
+
+        let rs = rows_in(Section::General, Language::Id);
+        let lang_row = rs
+            .iter()
+            .find(|r| matches!(r.ctl, Ctl::Seg("/general/language", _)))
+            .expect("language row in General");
+        assert_eq!(lang_row.label, "Bahasa");
+        if let Ctl::Seg(_, opts) = lang_row.ctl {
+            assert!(opts.iter().any(|(label, value)| *label == "English" && *value == "en"));
+            assert!(opts
+                .iter()
+                .any(|(label, value)| *label == "Bahasa Indonesia" && *value == "id"));
+        }
+    }
+
+    #[test]
+    fn indonesian_rows_keep_structure_and_translate_labels() {
+        for s in SECTIONS {
+            let en = rows_in(s, Language::En);
+            let id = rows_in(s, Language::Id);
+            assert_eq!(en.len(), id.len(), "row count mismatch in {s:?}");
+            for (a, b) in en.iter().zip(id.iter()) {
+                assert_eq!(ctl_path(&a.ctl), ctl_path(&b.ctl), "ctl path mismatch in {s:?}");
+                if !a.label.trim().is_empty() {
+                    assert!(!b.label.trim().is_empty(), "empty ID label in {s:?}");
+                }
+                if let Some(g) = b.group {
+                    assert!(!g.trim().is_empty(), "empty ID group in {s:?}");
+                }
+                match (a.ctl, b.ctl) {
+                    (Ctl::Seg(_, ao), Ctl::Seg(_, bo)) | (Ctl::Drop(_, ao), Ctl::Drop(_, bo)) => {
+                        assert_eq!(ao.len(), bo.len(), "option count mismatch in {s:?}");
+                        for ((_, av), (bl, bv)) in ao.iter().zip(bo.iter()) {
+                            assert_eq!(av, bv, "option value mismatch in {s:?}");
+                            assert!(!bl.trim().is_empty(), "empty ID option label in {s:?}");
+                        }
+                    }
+                    (Ctl::Button(al, aa), Ctl::Button(bl, ba)) => {
+                        assert_eq!(aa, ba);
+                        assert!(!al.is_empty() && !bl.is_empty());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let general = rows_in(Section::General, Language::Id);
+        assert!(general.iter().any(|r| r.label == "Nama tampilan"));
+        assert!(general.iter().any(|r| r.label == "Ikuti tema Windows"));
+        let about = rows_in(Section::About, Language::Id);
+        assert!(about
+            .iter()
+            .any(|r| matches!(r.ctl, Ctl::Button("Cek sekarang", Action::CheckUpdates))));
+        assert!(about
+            .iter()
+            .any(|r| matches!(r.ctl, Ctl::Button("Perbarui", Action::InstallUpdate))));
+        let dock = rows_in(Section::Dock, Language::Id);
+        assert!(dock.iter().any(|r| r.label == "Aktifkan Neux Dock"));
+        assert!(dock
+            .iter()
+            .any(|r| matches!(r.ctl, Ctl::Button("Atur ulang", Action::ResetWidgetOrder))));
+    }
+
+    #[test]
+    fn search_matches_active_language_and_english_fallback() {
+        let (rows_id, secs_id) = search_rows_in("bahasa", Language::Id);
+        assert!(secs_id.contains(&Section::General));
+        assert!(rows_id.iter().any(|r| r.label == "Bahasa"));
+
+        let (rows_fallback, secs_fallback) = search_rows_in("language", Language::Id);
+        assert!(secs_fallback.contains(&Section::General));
+        assert!(rows_fallback.iter().any(|r| r.label == "Bahasa"));
+
+        let (rows_en, _) = search_rows_in("language", Language::En);
+        assert!(rows_en.iter().any(|r| r.label == "Language"));
+
+        let (_, secs_sound) = search_rows_in("sound", Language::Id);
+        assert!(secs_sound.contains(&Section::General));
+        assert!(secs_sound.contains(&Section::Widgets));
+
+        let (rows_glass, secs_glass) = search_rows_in("glass", Language::Id);
+        assert!(secs_glass.contains(&Section::Notch));
+        assert_eq!(rows_glass[0].group, Some("Notch"));
+        assert!(rows_glass.iter().any(|r| r.label == "Kaca"));
+    }
+
+    #[test]
+    fn indonesian_info_rows_wrap_to_multiple_lines() {
+        let id = rows_in(Section::Widgets, Language::Id);
+        let idx = id
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Info) && r.label.contains("DPAPI"))
+            .unwrap();
+        assert!(info_line_count(id[idx].label) >= 2);
+        assert!(row_height_for(&id[idx].ctl, id[idx].label) > L::INFO_ROW_H);
+        let (lay, total) = layout_rows(&id);
+        assert!(lay[idx].h > L::INFO_ROW_H);
+        assert!(total > lay[idx].y + lay[idx].h);
+    }
+
+    #[test]
+    fn localized_theme_and_page_labels() {
+        let swatch = DOCK_THEMES.iter().find(|s| s.id == "warm_stone").unwrap();
+        assert_eq!(swatch.label_in(Language::En), "Warm Stone");
+        assert_eq!(swatch.label_in(Language::Id), "Batu Hangat");
+        assert_eq!(page_label_in("music", Language::Id), "Musik");
+        assert_eq!(page_label_in("todo", Language::Id), "To-do & Kalender");
+        assert_eq!(page_label_in("unknown", Language::Id), "Halaman");
     }
 }

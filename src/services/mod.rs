@@ -7,6 +7,7 @@ pub mod day_tint;
 pub mod dpapi;
 pub mod focus;
 pub mod gemini;
+pub mod i18n;
 pub mod ical;
 pub mod log;
 pub mod lrclib;
@@ -31,6 +32,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::platform::events::EventBus;
 use crate::services::store::SettingsState;
+
+pub use i18n::{
+    active_language, language_from_json, language_from_settings, strings, text, Language, Strings,
+};
 
 /// Uniform lifecycle contract for background widget services.
 pub trait WidgetService: Send + Sync {

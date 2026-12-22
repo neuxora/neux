@@ -781,6 +781,9 @@ pub fn migrate_settings(mut raw: Value) -> SettingsState {
 
 fn sanitize_settings(state: &mut SettingsState) {
     state.schema_version = CURRENT_SCHEMA_VERSION;
+    state.general.language = crate::services::i18n::Language::parse(&state.general.language)
+        .code()
+        .to_string();
     if !matches!(state.general.scenario_profile.as_str(), "normal" | "work" | "gaming") {
         state.general.scenario_profile = "normal".to_string();
     }

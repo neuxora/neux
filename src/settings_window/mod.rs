@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use windows::core::{w, Interface};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -74,7 +74,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, KillTimer, LoadCursorW,
     PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW,
     SPI_GETHIGHCONTRAST, SWP_NOACTIVATE, SWP_NOZORDER, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
@@ -94,6 +94,7 @@ use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::Rgba;
 use crate::services::backup;
 use crate::services::dpapi;
+use crate::services::i18n::{self, Language, Strings};
 use crate::services::store::SettingsStore;
 use crate::services::updater::{self, ReleaseInfo, UpdateStatus};
 use controls::{
@@ -293,10 +294,15 @@ fn system_high_contrast_palette() -> HighContrastPalette {
 }
 
 /// Pure formatting helper for the running version status (performs no network I/O).
+#[allow(dead_code)]
 pub fn check_for_updates() -> String {
-    format!(
-        "Neux v{} - checking GitHub Releases...",
-        env!("CARGO_PKG_VERSION")
+    check_for_updates_in(Language::En)
+}
+
+pub fn check_for_updates_in(lang: Language) -> String {
+    i18n::format(
+        i18n::strings(lang).checking_updates,
+        &[&env!("CARGO_PKG_VERSION")],
     )
 }
 
@@ -312,12 +318,18 @@ enum UpdateUiState {
 }
 
 /// Brief header status shown after firing an inline Settings feature preview.
+#[allow(dead_code)]
 pub const PREVIEW_SENT_STATUS: &str = "Preview sent to Neux";
 
 /// Emit a typed feature preview event to the overlay and return the header status text.
+#[allow(dead_code)]
 pub fn dispatch_preview(bus: &EventBus, kind: PreviewKind) -> String {
+    dispatch_preview_in(Language::En, bus, kind)
+}
+
+pub fn dispatch_preview_in(lang: Language, bus: &EventBus, kind: PreviewKind) -> String {
     bus.emit(AppEvent::Preview(kind));
-    PREVIEW_SENT_STATUS.to_string()
+    i18n::strings(lang).preview_sent.to_string()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -727,11 +739,17 @@ fn sidebar_item_rect(i: usize, side_scroll: f32) -> Rect {
     )
 }
 
+#[allow(dead_code)]
 fn monitor_title(idx: usize, m: &MonitorInfo) -> String {
+    monitor_title_in(idx, m, Language::En)
+}
+
+fn monitor_title_in(idx: usize, m: &MonitorInfo, lang: Language) -> String {
+    let s = i18n::strings(lang);
     if m.is_primary {
-        format!("Display {} ({}x{}, Primary)", idx + 1, m.width, m.height)
+        i18n::format(s.display_primary, &[&(idx + 1), &m.width, &m.height])
     } else {
-        format!("Display {} ({}x{})", idx + 1, m.width, m.height)
+        i18n::format(s.display, &[&(idx + 1), &m.width, &m.height])
     }
 }
 
@@ -788,6 +806,14 @@ pub(crate) fn step_smooth_scroll(
 }
 
 impl Win {
+    fn lang(&self) -> Language {
+        i18n::language_from_json(&self.json)
+    }
+
+    fn s(&self) -> &'static Strings {
+        i18n::strings(self.lang())
+    }
+
     fn is_searching(&self) -> bool {
         !self.search_query.trim().is_empty()
     }
@@ -837,7 +863,7 @@ impl Win {
         self.search_focus = false;
         self.search_sections.clear();
         self.section = s;
-        self.rows = sections::rows(s);
+        self.rows = sections::rows_in(s, self.lang());
         let (lay, h) = sections::layout_rows(&self.rows);
         self.lay = lay;
         self.content_h = h;
@@ -883,37 +909,36 @@ impl Win {
     }
 
     fn sync_update_state(&mut self) {
+        let lang = self.lang();
+        let s = i18n::strings(lang);
         match self.current_update_state() {
             UpdateUiState::Idle => {}
             UpdateUiState::Checking => {
-                self.status = check_for_updates();
+                self.status = check_for_updates_in(lang);
             }
             UpdateUiState::UpToDate(cur) => {
                 self.manual_update_check = false;
-                self.status = format!("Neux v{cur} is up to date");
+                self.status = i18n::format(s.up_to_date, &[&cur]);
             }
             UpdateUiState::Available(info) => {
                 let badge = if info.prerelease { " (Beta)" } else { "" };
-                self.status = format!(
-                    "Update available: v{}{badge} — click Install update",
-                    info.version
-                );
+                self.status = i18n::format(s.update_available, &[&info.version, &badge]);
                 if self.manual_update_check {
                     self.manual_update_check = false;
                     self.pending_update_popup = Some(info);
                 }
             }
             UpdateUiState::Downloading(ver) => {
-                self.status = format!("Downloading v{ver}...");
+                self.status = i18n::format(s.downloading_version, &[&ver]);
             }
             UpdateUiState::Installing(ver) => {
-                self.status = format!("Installing v{ver}...");
+                self.status = i18n::format(s.installing_version, &[&ver]);
                 self.close_requested = true;
                 self.bus.emit(AppEvent::RequestExit);
             }
             UpdateUiState::Error(err) => {
                 self.manual_update_check = false;
-                self.status = format!("Update failed: {err}");
+                self.status = format!("{}: {err}", s.update_failed);
             }
         }
     }
@@ -929,7 +954,7 @@ impl Win {
             *guard = UpdateUiState::Checking;
         }
         self.manual_update_check = true;
-        self.status = check_for_updates();
+        self.status = check_for_updates_in(self.lang());
         let channel = updater::UpdateChannel::from_setting(&self.store.get().updates.channel);
         let state = Arc::clone(&self.update_state);
         let raw_hwnd = self.hwnd.0 as isize;
@@ -973,7 +998,7 @@ impl Win {
         if let Ok(mut guard) = self.update_state.lock() {
             *guard = UpdateUiState::Downloading(info.version.clone());
         }
-        self.status = format!("Downloading v{}...", info.version);
+        self.status = i18n::format(self.s().downloading_version, &[&info.version]);
         let state = Arc::clone(&self.update_state);
         let bus = self.bus.clone();
         let raw_hwnd = self.hwnd.0 as isize;
@@ -1015,18 +1040,10 @@ impl Win {
         });
     }
 
-    fn refresh_search(&mut self) {
-        self.commit_text();
-        self.open_dd = None;
-        self.focus = None;
-        self.kbd_focus = None;
-        self.kbd_page = 0;
-        self.key_focus = false;
-        self.hover = None;
-        self.scroll = 0.0;
-        self.scroll_target = 0.0;
+    fn rebuild_rows(&mut self) {
+        let lang = self.lang();
         if self.is_searching() {
-            let (rows, secs) = sections::search_rows(&self.search_query);
+            let (rows, secs) = sections::search_rows_in(&self.search_query, lang);
             let (lay, h) = sections::layout_rows(&rows);
             self.rows = rows;
             self.search_sections = secs;
@@ -1040,12 +1057,25 @@ impl Win {
             }
         } else {
             self.search_sections.clear();
-            self.rows = sections::rows(self.section);
+            self.rows = sections::rows_in(self.section, lang);
             let (lay, h) = sections::layout_rows(&self.rows);
             self.lay = lay;
             self.content_h = h;
         }
         self.invalidate();
+    }
+
+    fn refresh_search(&mut self) {
+        self.commit_text();
+        self.open_dd = None;
+        self.focus = None;
+        self.kbd_focus = None;
+        self.kbd_page = 0;
+        self.key_focus = false;
+        self.hover = None;
+        self.scroll = 0.0;
+        self.scroll_target = 0.0;
+        self.rebuild_rows();
     }
 
     fn clear_search(&mut self) {
@@ -1061,6 +1091,7 @@ impl Win {
     }
 
     fn reload_json(&mut self) {
+        let prev_lang = self.lang();
         self.json = serde_json::to_value(self.store.get()).unwrap_or(Value::Null);
         self.sync_window_theme();
         let font_id = self
@@ -1070,6 +1101,12 @@ impl Win {
         let _ = self
             .gfx
             .set_font_preference(fonts::FontPreference::from_setting(font_id));
+        let next_lang = self.lang();
+        if next_lang != prev_lang {
+            set_window_title(self.hwnd, i18n::strings(next_lang).window_settings_title);
+            self.open_dd = None;
+            self.rebuild_rows();
+        }
     }
 
     fn refresh_high_contrast(&mut self) {
@@ -1134,11 +1171,13 @@ impl Win {
         match action {
             Action::CheckUpdates => self.start_update_check(),
             Action::InstallUpdate => self.start_update_install(),
-            Action::Preview(kind) => self.status = dispatch_preview(&self.bus, kind),
+            Action::Preview(kind) => {
+                self.status = dispatch_preview_in(self.lang(), &self.bus, kind)
+            }
             Action::ResetWidgetOrder => {
                 self.apply("/dock/widget_order", Value::Array(Vec::new()));
                 self.apply("/dock/item_order", Value::Array(Vec::new()));
-                self.status = "Dock item order reset".to_string();
+                self.status = self.s().dock_order_reset.to_string();
             }
             Action::ExportSettings => self.pending_json_action = Some(Action::ExportSettings),
             Action::ImportSettings => self.pending_json_action = Some(Action::ImportSettings),
@@ -1167,7 +1206,12 @@ impl Win {
     fn option_labels(&self, i: usize) -> Vec<String> {
         match self.rows[i].ctl {
             Ctl::Seg(_, o) | Ctl::Drop(_, o) => o.iter().map(|(l, _)| (*l).to_string()).collect(),
-            Ctl::Monitor => self.monitors.iter().enumerate().map(|(k, m)| monitor_title(k, m)).collect(),
+            Ctl::Monitor => self
+                .monitors
+                .iter()
+                .enumerate()
+                .map(|(k, m)| monitor_title_in(k, m, self.lang()))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1240,7 +1284,7 @@ impl Win {
                     if (path.ends_with("accentColor") || path.ends_with("accent_hex"))
                         && !valid_hex_color(&new)
                     {
-                        self.status = "Accent color must look like #RRGGBB".to_string();
+                        self.status = self.s().accent_color_invalid.to_string();
                     } else if path == "/dock/glass/custom_start_icon" {
                         let val = if new.trim().is_empty() {
                             Value::Null
@@ -1275,12 +1319,12 @@ impl Win {
 
     fn save_key(&mut self, target: KeyTarget) {
         if self.key_target != target {
-            self.status = "Click the key field first".to_string();
+            self.status = self.s().click_key_field_first.to_string();
             return;
         }
         let typed = std::mem::take(&mut self.key_buf);
         if typed.trim().is_empty() {
-            self.status = "Paste a key first".to_string();
+            self.status = self.s().paste_key_first.to_string();
             return;
         }
         // DPAPI only: the key never touches settings.json.
@@ -1289,7 +1333,7 @@ impl Win {
             KeyTarget::OpenAi => dpapi::save_openai_key(&typed),
         };
         match res {
-            Ok(_) => self.status = "API key saved".to_string(),
+            Ok(_) => self.status = self.s().api_key_saved.to_string(),
             Err(e) => self.status = e,
         }
         self.refresh_key_saved();
@@ -1305,7 +1349,7 @@ impl Win {
             KeyTarget::OpenAi => dpapi::save_openai_key(""),
         };
         match res {
-            Ok(_) => self.status = "API key removed".to_string(),
+            Ok(_) => self.status = self.s().api_key_removed.to_string(),
             Err(e) => self.status = e,
         }
         self.refresh_key_saved();
@@ -1337,7 +1381,7 @@ impl Win {
         } else if hidden.len() + 1 < order.len() {
             hidden.push(id);
         } else {
-            self.status = "At least one page must stay visible".to_string();
+            self.status = self.s().at_least_one_page_visible.to_string();
             return;
         }
         self.apply_patch(sections::pages_patch(&order, &hidden));
@@ -1350,7 +1394,7 @@ impl Win {
         match self.selected_option(i) {
             Some(k) => labels[k].clone(),
             None => match self.rows[i].ctl {
-                Ctl::Monitor => "Choose a display".to_string(),
+                Ctl::Monitor => self.s().choose_display.to_string(),
                 Ctl::Drop(path, _) => self
                     .cur(path)
                     .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
@@ -2238,6 +2282,8 @@ impl Win {
     fn draw_floating_sidebar(&self, p: &Painter) {
         let sb = floating_sidebar_rect();
         let rad = L::SIDEBAR_RADIUS;
+        let lang = self.lang();
+        let t = i18n::strings(lang);
 
         // Subtle outer drop shadow behind the floating glass sidebar.
         if !self.hc_palette.active {
@@ -2372,7 +2418,7 @@ impl Win {
         let text_right_pad = if self.search_query.is_empty() { 10.0 } else { 26.0 };
         let sr_text_r = Rect::new(sr.x + 28.0, sr.y, sr.w - 28.0 - text_right_pad, sr.h);
         if self.search_query.is_empty() && !self.search_focus {
-            p.text("Search", sr_text_r, &p.f.small, p.pal.text_faint);
+            p.text(t.search_placeholder, sr_text_r, &p.f.small, p.pal.text_faint);
         } else if self.search_focus {
             let shown = format!("{}|", self.search_query);
             p.text(&shown, sr_text_r, &p.f.small, p.pal.text_primary);
@@ -2451,7 +2497,7 @@ impl Win {
             &p.f.label_bold,
             id_text_col,
         );
-        let subtitle = format!("Neux v{} \u{00B7} by neuxie", env!("CARGO_PKG_VERSION"));
+        let subtitle = i18n::format(t.version_byline, &[&env!("CARGO_PKG_VERSION")]);
         p.text(
             &subtitle,
             Rect::new(id_r.x + 48.0, id_r.y + 24.0, id_r.w - 54.0, 16.0),
@@ -2473,12 +2519,12 @@ impl Win {
             p.stroke_rr(sel_rect, 10.0, p.pal.sidebar_sel_rim, 1.0);
         }
 
-        for (i, s) in SECTIONS.iter().enumerate() {
+        for (i, sec) in SECTIONS.iter().enumerate() {
             let r = sidebar_item_rect(i, self.side_scroll);
             if r.bottom() < list_vp.y || r.y > list_vp.bottom() {
                 continue;
             }
-            let selected = !self.is_searching() && *s == self.section;
+            let selected = !self.is_searching() && *sec == self.section;
             if !selected && self.hover_side == Some(i) {
                 p.fill_rr(r, 10.0, p.pal.sidebar_hover);
             }
@@ -2488,12 +2534,12 @@ impl Win {
                 BADGE_SIZE,
                 BADGE_SIZE,
             );
-            let ic = s.icon();
-            let (effect, t) = match self.side_anim_t[i] {
+            let ic = sec.icon();
+            let (effect, anim_t) = match self.side_anim_t[i] {
                 Some(progress) => (sidebar_icon_effect(ic, progress), progress),
                 None => (SymbolEffect::None, 0.0),
             };
-            p.ios_badge_animated(badge, s.badge_color(), ic, effect, t, self.reduced_motion);
+            p.ios_badge_animated(badge, sec.badge_color(), ic, effect, anim_t, self.reduced_motion);
             if self.hc_palette.active {
                 p.stroke_rr(badge, 6.5, self.hc_palette.window_text, 1.0);
             }
@@ -2507,7 +2553,7 @@ impl Win {
                 p.pal.text_secondary
             };
             p.text(
-                s.title(),
+                sec.title_in(lang),
                 Rect::new(r.x + 38.0, r.y, r.w - 42.0, r.h),
                 if selected { &p.f.label_bold } else { &p.f.label },
                 col,
@@ -2590,10 +2636,11 @@ impl Win {
         }
 
         // Large Bold iOS Page Title (26 px Bold).
+        let lang = self.lang();
         let title = if self.is_searching() {
-            "Search"
+            i18n::strings(lang).search_title
         } else {
-            self.section.title()
+            self.section.title_in(lang)
         };
         let l = sections::inner_left();
         let r = sections::inner_right();
@@ -2724,9 +2771,11 @@ impl Win {
         let r = sections::inner_right();
         let cl = sections::card_inner_left();
         let cr = sections::card_inner_right();
+        let lang = self.lang();
+        let t = i18n::strings(lang);
 
         if self.is_searching() && self.rows.is_empty() {
-            let msg = format!("No results for \"{}\"", self.search_query.trim());
+            let msg = i18n::format(t.no_results, &[&self.search_query.trim()]);
             p.text(&msg, Rect::new(l, L::HEADER_H + 24.0, r - l, 28.0), &p.f.label_center, p.pal.text_dim);
             return;
         }
@@ -2775,11 +2824,27 @@ impl Win {
             let label_rect = Rect::new(cl, lay.y, label_w, lay.h);
             match row.ctl {
                 Ctl::Info => {
-                    p.text(row.label, Rect::new(l + sections::CARD_PAD_X, lay.y, r - l - sections::CARD_PAD_X, lay.h), &p.f.small, p.pal.text_dim);
+                    let max_w = r - l - sections::CARD_PAD_X;
+                    let lines = wrap_text(|s| self.gfx.measure_text(s, &p.f.small), row.label, max_w);
+                    let total_h = lines.len() as f32 * sections::INFO_LINE_H;
+                    let start_y = lay.y + ((lay.h - total_h) * 0.5).max(0.0);
+                    for (line_idx, line) in lines.iter().enumerate() {
+                        p.text(
+                            line,
+                            Rect::new(
+                                l + sections::CARD_PAD_X,
+                                start_y + line_idx as f32 * sections::INFO_LINE_H,
+                                max_w,
+                                sections::INFO_LINE_H,
+                            ),
+                            &p.f.small,
+                            p.pal.text_dim,
+                        );
+                    }
                     continue;
                 }
                 Ctl::Version => {
-                    let v = format!("Neux v{} \u{00B7} by neuxie", env!("CARGO_PKG_VERSION"));
+                    let v = i18n::format(t.version_byline, &[&env!("CARGO_PKG_VERSION")]);
                     p.text(&v, Rect::new(cl, lay.y, cr - cl, lay.h), &p.f.label, p.pal.text_primary);
                     continue;
                 }
@@ -2791,7 +2856,7 @@ impl Win {
                         let hov = matches!(hover, Some(Hit::ThemeSwatch(h, s)) if h == i && s == idx);
                         p.theme_swatch(
                             sr,
-                            swatch.label,
+                            swatch.label_in(lang),
                             swatch.bg_hex,
                             swatch.accent_hex,
                             swatch.light_surface,
@@ -2814,7 +2879,7 @@ impl Win {
                         let hov = matches!(hover, Some(Hit::PageRow(h)) if h == k);
                         p.page_row(
                             pr,
-                            sections::page_label(id),
+                            sections::page_label_in(id, lang),
                             !hidden.contains(id),
                             self.page_anim.get(k).copied().unwrap_or(1.0),
                             hov,
@@ -2837,15 +2902,12 @@ impl Win {
                 }
                 Ctl::ApiKey(kind) => {
                     let (placeholder, saved) = match kind {
-                        KeyTarget::Gemini => ("Paste your Gemini API key", self.key_saved),
-                        KeyTarget::OpenAi => (
-                            "Paste your OpenAI-compatible API key (optional)",
-                            self.openai_key_saved,
-                        ),
+                        KeyTarget::Gemini => (t.paste_gemini_key, self.key_saved),
+                        KeyTarget::OpenAi => (t.paste_openai_key, self.openai_key_saved),
                     };
                     p.text(row.label, Rect::new(cl, lay.y + 4.0, 220.0, 32.0), &p.f.label, p.pal.text_primary);
                     let saved_col = if self.hc_palette.active { p.pal.text_primary } else { L::OK };
-                    let (txt, col) = if saved { ("Saved", saved_col) } else { ("Not set", p.pal.text_dim) };
+                    let (txt, col) = if saved { (t.saved, saved_col) } else { (t.not_set, p.pal.text_dim) };
                     p.text(txt, Rect::new(cr - 120.0, lay.y + 4.0, 120.0, 32.0), &p.f.label_right, col);
                     let (field, save, remove) = sections::key_rects(lay);
                     let focused = self.key_focus && self.key_target == kind;
@@ -2857,8 +2919,8 @@ impl Win {
                     }
                     let hs = matches!(hover, Some(Hit::KeySave(_)));
                     let hr = matches!(hover, Some(Hit::KeyRemove(_)));
-                    p.button(save, "Save", hs, !self.hc_palette.active, false);
-                    p.button(remove, "Remove", hr, false, !self.hc_palette.active);
+                    p.button(save, t.save, hs, !self.hc_palette.active, false);
+                    p.button(remove, t.remove, hr, false, !self.hc_palette.active);
                     continue;
                 }
                 _ => {}
@@ -2987,21 +3049,21 @@ impl Win {
                         p.stroke_rr(field, field.h * 0.5, self.hc_palette.highlight, 2.0);
                     }
                     let hov_btn = matches!(hover, Some(Hit::Browse(h)) if h == i);
-                    p.button(btn, "Browse", hov_btn, false, false);
+                    p.button(btn, t.browse, hov_btn, false, false);
                 }
                 Ctl::Button(label, action) => {
                     let hov = matches!(hover, Some(Hit::Button(h)) if h == i);
                     match action {
                         Action::CheckUpdates => {
                             let checking = matches!(self.current_update_state(), UpdateUiState::Checking);
-                            let txt = if checking { "Checking..." } else { label };
+                            let txt = if checking { t.checking } else { label };
                             p.button(rect, txt, hov, false, false);
                         }
                         Action::InstallUpdate => {
                             let (txt, primary) = match self.current_update_state() {
-                                UpdateUiState::Available(info) => (format!("Install v{}", info.version), true),
-                                UpdateUiState::Downloading(_) => ("Downloading...".to_string(), true),
-                                UpdateUiState::Installing(_) => ("Installing...".to_string(), true),
+                                UpdateUiState::Available(info) => (i18n::format(t.install_version, &[&info.version]), true),
+                                UpdateUiState::Downloading(_) => (t.downloading.to_string(), true),
+                                UpdateUiState::Installing(_) => (t.installing.to_string(), true),
                                 _ => (label.to_string(), false),
                             };
                             p.button(rect, &txt, hov, primary && !self.hc_palette.active, false);
@@ -3101,17 +3163,20 @@ extern "system" {
 }
 
 /// Native Win32 file picker for PNG / JPG / GIF assets using `GetOpenFileNameW`.
-pub(crate) fn pick_image_file(owner: HWND) -> Option<String> {
+pub(crate) fn pick_image_file(owner: HWND, lang: Language) -> Option<String> {
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
     const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
     const OFN_EXPLORER: u32 = 0x0008_0000;
 
-    let filter: Vec<u16> =
-        "Images & GIFs (*.png;*.jpg;*.jpeg;*.gif)\0*.png;*.jpg;*.jpeg;*.gif\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-    let title: Vec<u16> = "Choose Image or GIF\0".encode_utf16().collect();
+    let s = i18n::strings(lang);
+    let filter: Vec<u16> = format!(
+        "{}\0*.png;*.jpg;*.jpeg;*.gif\0{}\0*.*\0\0",
+        s.filter_images_gif, s.filter_all_files
+    )
+    .encode_utf16()
+    .collect();
+    let title: Vec<u16> = format!("{}\0", s.dialog_choose_image).encode_utf16().collect();
     let mut file_buf = vec![0u16; 4096];
 
     let mut ofn = OpenFileNameW {
@@ -3160,6 +3225,7 @@ fn pick_file_save_as(
     filter_label: &str,
     filter_pattern: &str,
     default_ext: &str,
+    all_files_label: &str,
 ) -> Option<String> {
     const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
@@ -3167,7 +3233,7 @@ fn pick_file_save_as(
     const OFN_EXPLORER: u32 = 0x0008_0000;
 
     let filter: Vec<u16> = format!(
-        "{filter_label} ({filter_pattern})\0{filter_pattern}\0All Files (*.*)\0*.*\0\0"
+        "{filter_label} ({filter_pattern})\0{filter_pattern}\0{all_files_label}\0*.*\0\0"
     )
     .encode_utf16()
     .collect();
@@ -3213,47 +3279,69 @@ fn pick_file_save_as(
     (!path.trim().is_empty()).then_some(path)
 }
 
-fn pick_json_save_file_as(owner: HWND, title_text: &str, default_name: &str) -> Option<String> {
-    pick_file_save_as(owner, title_text, default_name, "JSON Files", "*.json", "json")
+fn pick_json_save_file_as(
+    owner: HWND,
+    title_text: &str,
+    default_name: &str,
+    lang: Language,
+) -> Option<String> {
+    let s = i18n::strings(lang);
+    pick_file_save_as(
+        owner,
+        title_text,
+        default_name,
+        s.filter_json_files,
+        "*.json",
+        "json",
+        s.filter_all_files,
+    )
 }
 
 /// Native Win32 save dialog for a full Neux backup archive (`GetSaveFileNameW`).
-pub(crate) fn pick_backup_save_file(owner: HWND) -> Option<String> {
+pub(crate) fn pick_backup_save_file(owner: HWND, lang: Language) -> Option<String> {
+    let s = i18n::strings(lang);
     let default_name = format!(
         "neux-backup-{}.zip",
         chrono::Local::now().format("%Y-%m-%d")
     );
     pick_file_save_as(
         owner,
-        "Backup Neux Data",
+        s.dialog_backup_save,
         &default_name,
-        "Neux Backup (*.zip)",
+        s.filter_neux_backup,
         "*.zip",
         "zip",
+        s.filter_all_files,
     )
 }
 
 /// Native Win32 save dialog for exporting Settings JSON (`GetSaveFileNameW`).
-pub(crate) fn pick_json_save_file(owner: HWND) -> Option<String> {
-    pick_json_save_file_as(owner, "Export Neux Settings", "neux-settings.json")
+pub(crate) fn pick_json_save_file(owner: HWND, lang: Language) -> Option<String> {
+    let s = i18n::strings(lang);
+    pick_json_save_file_as(owner, s.dialog_settings_export, "neux-settings.json", lang)
 }
 
 /// Native Win32 save dialog for exporting a portable Dock theme JSON (`GetSaveFileNameW`).
-pub(crate) fn pick_theme_save_file(owner: HWND) -> Option<String> {
-    pick_json_save_file_as(owner, "Export Neux Theme", "neux-theme.json")
+pub(crate) fn pick_theme_save_file(owner: HWND, lang: Language) -> Option<String> {
+    let s = i18n::strings(lang);
+    pick_json_save_file_as(owner, s.dialog_theme_export, "neux-theme.json", lang)
 }
 
 /// Native Win32 save dialog for exporting diagnostics text (`GetSaveFileNameW`).
-pub(crate) fn pick_diagnostics_save_file(owner: HWND) -> Option<String> {
+pub(crate) fn pick_diagnostics_save_file(owner: HWND, lang: Language) -> Option<String> {
     const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
     const OFN_EXPLORER: u32 = 0x0008_0000;
 
-    let filter: Vec<u16> = "Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "Export Neux Diagnostics\0".encode_utf16().collect();
+    let s = i18n::strings(lang);
+    let filter: Vec<u16> = format!(
+        "{}\0*.txt\0{}\0*.*\0\0",
+        s.filter_text_files, s.filter_all_files
+    )
+    .encode_utf16()
+    .collect();
+    let title: Vec<u16> = format!("{}\0", s.dialog_diagnostics_export).encode_utf16().collect();
     let def_ext: Vec<u16> = "txt\0".encode_utf16().collect();
     let default_name = format!(
         "neux-diagnostics-{}.txt",
@@ -3304,6 +3392,7 @@ fn pick_file_open_as(
     title_text: &str,
     filter_label: &str,
     filter_pattern: &str,
+    all_files_label: &str,
 ) -> Option<String> {
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
@@ -3311,7 +3400,7 @@ fn pick_file_open_as(
     const OFN_EXPLORER: u32 = 0x0008_0000;
 
     let filter: Vec<u16> = format!(
-        "{filter_label} ({filter_pattern})\0{filter_pattern}\0All Files (*.*)\0*.*\0\0"
+        "{filter_label} ({filter_pattern})\0{filter_pattern}\0{all_files_label}\0*.*\0\0"
     )
     .encode_utf16()
     .collect();
@@ -3353,23 +3442,33 @@ fn pick_file_open_as(
     (!path.trim().is_empty()).then_some(path)
 }
 
-fn pick_json_open_file_as(owner: HWND, title_text: &str) -> Option<String> {
-    pick_file_open_as(owner, title_text, "JSON Files", "*.json")
+fn pick_json_open_file_as(owner: HWND, title_text: &str, lang: Language) -> Option<String> {
+    let s = i18n::strings(lang);
+    pick_file_open_as(owner, title_text, s.filter_json_files, "*.json", s.filter_all_files)
 }
 
 /// Native Win32 open dialog for a full Neux backup archive (`GetOpenFileNameW`).
-pub(crate) fn pick_backup_open_file(owner: HWND) -> Option<String> {
-    pick_file_open_as(owner, "Restore Neux Backup", "Neux Backup (*.zip)", "*.zip")
+pub(crate) fn pick_backup_open_file(owner: HWND, lang: Language) -> Option<String> {
+    let s = i18n::strings(lang);
+    pick_file_open_as(
+        owner,
+        s.dialog_backup_restore,
+        s.filter_neux_backup,
+        "*.zip",
+        s.filter_all_files,
+    )
 }
 
 /// Native Win32 open dialog for importing Settings JSON (`GetOpenFileNameW`).
-pub(crate) fn pick_json_open_file(owner: HWND) -> Option<String> {
-    pick_json_open_file_as(owner, "Import Neux Settings")
+pub(crate) fn pick_json_open_file(owner: HWND, lang: Language) -> Option<String> {
+    let s = i18n::strings(lang);
+    pick_json_open_file_as(owner, s.dialog_settings_import, lang)
 }
 
 /// Native Win32 open dialog for importing a portable Dock theme JSON (`GetOpenFileNameW`).
-pub(crate) fn pick_theme_open_file(owner: HWND) -> Option<String> {
-    pick_json_open_file_as(owner, "Import Neux Theme")
+pub(crate) fn pick_theme_open_file(owner: HWND, lang: Language) -> Option<String> {
+    let s = i18n::strings(lang);
+    pick_json_open_file_as(owner, s.dialog_theme_import, lang)
 }
 
 /// Serialize the active Dock glass optics to `dest` as a portable `neux-theme` JSON file.
@@ -3425,6 +3524,39 @@ fn clipboard_text() -> Option<String> {
 
 fn lparam_xy(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
+}
+
+fn set_window_title(hwnd: HWND, title: &str) {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+    }
+}
+
+/// Greedy word-wrap using a real text-width measurement callback.
+fn wrap_text(measure: impl Fn(&str) -> f32, text: &str, max_w: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let candidate = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if !cur.is_empty() && measure(&candidate) > max_w {
+            lines.push(std::mem::take(&mut cur));
+            cur = word.to_string();
+        } else {
+            cur = candidate;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 /// Request that the next Settings open (or the already-open window) switches to `section`.
@@ -3510,6 +3642,10 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
 
         let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon_small.0 as isize));
         let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon_big.0 as isize));
+        set_window_title(
+            hwnd,
+            i18n::strings(i18n::active_language(&store)).window_settings_title,
+        );
 
         // Windows 11 dark mode, rounded corners (DWMWCP_ROUND = 2), specular border, and
         // dark translucent Transient/Acrylic backdrop (DWMSBT_TRANSIENTWINDOW = 3);
@@ -3568,10 +3704,11 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             }
         };
 
-        let section = pending_section.unwrap_or(SECTIONS[0]);
-        let rows = sections::rows(section);
-        let (lay, content_h) = sections::layout_rows(&rows);
         let json = serde_json::to_value(store.get()).unwrap_or(Value::Null);
+        let lang = i18n::language_from_json(&json);
+        let section = pending_section.unwrap_or(SECTIONS[0]);
+        let rows = sections::rows_in(section, lang);
+        let (lay, content_h) = sections::layout_rows(&rows);
         let win_light_theme = windows_apps_use_light_theme();
         let is_light_mode = resolve_light_mode(&json, win_light_theme);
         let dark_mode: i32 = if is_light_mode { 0 } else { 1 };
@@ -3703,12 +3840,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     let mut browse_path: Option<&'static str> = None;
     let mut json_action: Option<Action> = None;
     let mut popup_req: Option<(ReleaseInfo, Arc<SettingsStore>, EventBus)> = None;
+    let mut active_lang = Language::En;
 
     WIN.with(|cell| {
         // Win32 calls made while we are borrowed (SetWindowPos, SetCapture, ...) re-enter here.
         let Ok(mut borrow) = cell.try_borrow_mut() else { return };
         let Some(w) = borrow.as_mut() else { return };
         let s = w.scale;
+        active_lang = w.lang();
         match msg {
             WM_PAINT => {
                 w.render();
@@ -3854,7 +3993,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         SetCapture(hwnd);
     }
     if let Some(path) = browse_path {
-        if let Some(chosen) = pick_image_file(hwnd) {
+        if let Some(chosen) = pick_image_file(hwnd, active_lang) {
             WIN.with(|cell| {
                 if let Ok(mut borrow) = cell.try_borrow_mut() {
                     if let Some(w) = borrow.as_mut() {
@@ -3868,13 +4007,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     if let Some(act) = json_action {
         match act {
             Action::ExportSettings => {
-                if let Some(dest) = pick_json_save_file(hwnd) {
+                if let Some(dest) = pick_json_save_file(hwnd, active_lang) {
                     WIN.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(w) = borrow.as_mut() {
+                                let t = i18n::strings(w.lang());
                                 match w.store.export_to_path(std::path::Path::new(&dest)) {
-                                    Ok(()) => w.status = "Settings exported".to_string(),
-                                    Err(e) => w.status = format!("Export failed: {e}"),
+                                    Ok(()) => w.status = t.settings_exported.to_string(),
+                                    Err(e) => w.status = format!("{}: {e}", t.export_failed),
                                 }
                                 w.invalidate();
                             }
@@ -3883,17 +4023,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             Action::ImportSettings => {
-                if let Some(src) = pick_json_open_file(hwnd) {
+                if let Some(src) = pick_json_open_file(hwnd, active_lang) {
                     WIN.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(w) = borrow.as_mut() {
+                                let t = i18n::strings(w.lang());
                                 match w.store.import_from_path(std::path::Path::new(&src)) {
                                     Ok(_) => {
                                         w.reload_json();
                                         w.bus.emit(AppEvent::SettingsChanged);
-                                        w.status = "Settings imported".to_string();
+                                        w.status = i18n::strings(w.lang()).settings_imported.to_string();
                                     }
-                                    Err(e) => w.status = format!("Import failed: {e}"),
+                                    Err(e) => w.status = format!("{}: {e}", t.import_failed),
                                 }
                                 w.invalidate();
                             }
@@ -3902,10 +4043,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             Action::BackupData => {
-                if let Some(dest) = pick_backup_save_file(hwnd) {
+                if let Some(dest) = pick_backup_save_file(hwnd, active_lang) {
                     WIN.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(w) = borrow.as_mut() {
+                                let t = i18n::strings(w.lang());
                                 let base = crate::services::store::app_data_dir();
                                 match backup::create_backup_zip_at(
                                     std::path::Path::new(&dest),
@@ -3920,14 +4062,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                                 summary.data_files, summary.total_bytes
                                             ),
                                         );
-                                        w.status = "Backup saved".to_string();
+                                        w.status = t.backup_saved.to_string();
                                     }
                                     Err(e) => {
                                         crate::services::log::error(
                                             "backup",
                                             format!("Backup failed: {e}"),
                                         );
-                                        w.status = format!("Backup failed: {e}");
+                                        w.status = format!("{}: {e}", t.backup_failed);
                                     }
                                 }
                                 w.invalidate();
@@ -3937,10 +4079,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             Action::RestoreBackup => {
-                if let Some(src) = pick_backup_open_file(hwnd) {
+                if let Some(src) = pick_backup_open_file(hwnd, active_lang) {
                     WIN.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(w) = borrow.as_mut() {
+                                let t = i18n::strings(w.lang());
                                 match backup::restore_backup_zip(
                                     std::path::Path::new(&src),
                                     &w.store,
@@ -3955,16 +4098,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                                 summary.data_files, summary.total_bytes
                                             ),
                                         );
-                                        w.status =
-                                            "Backup restored — restart Neux to load all data"
-                                                .to_string();
+                                        w.status = i18n::strings(w.lang())
+                                            .backup_restored_restart
+                                            .to_string();
                                     }
                                     Err(e) => {
                                         crate::services::log::error(
                                             "backup",
                                             format!("Restore failed: {e}"),
                                         );
-                                        w.status = format!("Restore failed: {e}");
+                                        w.status = format!("{}: {e}", t.restore_failed);
                                     }
                                 }
                                 w.invalidate();
@@ -3974,13 +4117,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             Action::ExportTheme => {
-                if let Some(dest) = pick_theme_save_file(hwnd) {
+                if let Some(dest) = pick_theme_save_file(hwnd, active_lang) {
                     WIN.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(w) = borrow.as_mut() {
+                                let t = i18n::strings(w.lang());
                                 match export_theme_to_path(&w.store, std::path::Path::new(&dest)) {
-                                    Ok(()) => w.status = "Theme exported".to_string(),
-                                    Err(e) => w.status = format!("Export failed: {e}"),
+                                    Ok(()) => w.status = t.theme_exported.to_string(),
+                                    Err(e) => w.status = format!("{}: {e}", t.export_failed),
                                 }
                                 w.invalidate();
                             }
@@ -3989,17 +4133,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             Action::ImportTheme => {
-                if let Some(src) = pick_theme_open_file(hwnd) {
+                if let Some(src) = pick_theme_open_file(hwnd, active_lang) {
                     WIN.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(w) = borrow.as_mut() {
+                                let t = i18n::strings(w.lang());
                                 match import_theme_from_path(&w.store, std::path::Path::new(&src)) {
                                     Ok(_) => {
                                         w.reload_json();
                                         w.bus.emit(AppEvent::SettingsChanged);
-                                        w.status = "Theme imported".to_string();
+                                        w.status = i18n::strings(w.lang()).theme_imported.to_string();
                                     }
-                                    Err(e) => w.status = format!("Import failed: {e}"),
+                                    Err(e) => w.status = format!("{}: {e}", t.import_failed),
                                 }
                                 w.invalidate();
                             }
@@ -4008,10 +4153,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 }
             }
             Action::ExportDiagnostics => {
-                if let Some(dest) = pick_diagnostics_save_file(hwnd) {
+                if let Some(dest) = pick_diagnostics_save_file(hwnd, active_lang) {
                     WIN.with(|cell| {
                         if let Ok(mut borrow) = cell.try_borrow_mut() {
                             if let Some(w) = borrow.as_mut() {
+                                let t = i18n::strings(w.lang());
                                 match crate::services::log::export_diagnostics(
                                     std::path::Path::new(&dest),
                                     &w.store.get(),
@@ -4021,14 +4167,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                             "diagnostics",
                                             "Diagnostics exported",
                                         );
-                                        w.status = "Diagnostics exported".to_string();
+                                        w.status = t.diagnostics_exported.to_string();
                                     }
                                     Err(e) => {
                                         crate::services::log::error(
                                             "diagnostics",
                                             format!("Diagnostics export failed: {e}"),
                                         );
-                                        w.status = format!("Export failed: {e}");
+                                        w.status = format!("{}: {e}", t.export_failed);
                                     }
                                 }
                                 w.invalidate();
@@ -4390,5 +4536,43 @@ mod tests {
         let err = import_theme_from_path(&store, &missing).unwrap_err();
         assert!(err.contains("read theme file failed"), "{err}");
         let _ = std::fs::remove_file(&store_path);
+    }
+
+    #[test]
+    fn localized_update_preview_and_monitor_helpers_follow_language() {
+        let en = check_for_updates_in(Language::En);
+        let id = check_for_updates_in(Language::Id);
+        assert!(en.contains(env!("CARGO_PKG_VERSION")));
+        assert!(id.contains(env!("CARGO_PKG_VERSION")));
+        assert!(en.contains("checking GitHub Releases"));
+        assert!(id.contains("memeriksa GitHub Releases"));
+
+        let bus = EventBus::new();
+        assert_eq!(
+            dispatch_preview_in(Language::Id, &bus, PreviewKind::VolumeHud),
+            "Pratinjau dikirim ke Neux"
+        );
+        assert_eq!(
+            dispatch_preview_in(Language::En, &bus, PreviewKind::VolumeHud),
+            PREVIEW_SENT_STATUS
+        );
+        assert_eq!(bus.drain().len(), 2);
+
+        let m = MonitorInfo {
+            id: "m1".to_string(),
+            name: "Primary".to_string(),
+            friendly_name: "Primary".to_string(),
+            is_primary: true,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+            dpi_scale: 1.0,
+            logical_width: 1920.0,
+            auto_scale: 1.0,
+        };
+        assert_eq!(monitor_title_in(0, &m, Language::En), "Display 1 (1920x1080, Primary)");
+        assert_eq!(monitor_title_in(0, &m, Language::Id), "Layar 1 (1920x1080, Utama)");
     }
 }
