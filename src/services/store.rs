@@ -1025,24 +1025,6 @@ impl SettingsStore {
         &self.path
     }
 
-    /// Export the current settings snapshot as pretty-printed JSON to `dest`.
-    pub fn export_to_path(&self, dest: &Path) -> Result<(), String> {
-        let snapshot = self.get();
-        write_json_atomic(dest, &snapshot)
-    }
-
-    /// Import and migrate settings JSON from `src`, persisting atomically to this store.
-    pub fn import_from_path(&self, src: &Path) -> Result<SettingsState, String> {
-        let raw_text = fs::read_to_string(src).map_err(|e| format!("read import file failed: {e}"))?;
-        let val: Value =
-            serde_json::from_str(&raw_text).map_err(|e| format!("invalid JSON file: {e}"))?;
-        if !val.is_object() {
-            return Err("settings JSON root must be an object".to_string());
-        }
-        let next = migrate_settings(val);
-        self.replace_state(next)
-    }
-
     /// Replace the active settings with an already-migrated state, persisting atomically.
     pub fn replace_state(&self, next: SettingsState) -> Result<SettingsState, String> {
         let mut guard = self
@@ -1324,42 +1306,6 @@ mod tests {
         }));
         assert_eq!(valid.general.scenario_profile, "gaming");
         assert_eq!(valid.general.spotlight_hotkey, "alt_space");
-    }
-
-    #[test]
-    fn export_and_import_settings_json_roundtrip() {
-        let pid = std::process::id();
-        let store_path = std::env::temp_dir().join(format!("neux_exp_store_{pid}.json"));
-        let backup_path = std::env::temp_dir().join(format!("neux_exp_backup_{pid}.json"));
-        let _ = fs::remove_file(&store_path);
-        let _ = fs::remove_file(&backup_path);
-
-        let store = SettingsStore::open_at(store_path.clone());
-        store
-            .update_patch(json!({
-                "general": {
-                    "followWindowsTheme": true,
-                    "scenarioProfile": "work",
-                    "autoGamingMode": true,
-                    "spotlightHotkey": "ctrl_alt_l"
-                }
-            }))
-            .expect("patch");
-        store.export_to_path(&backup_path).expect("export");
-        assert!(backup_path.exists());
-
-        store.reset().expect("reset");
-        assert_eq!(store.get().general.scenario_profile, "normal");
-
-        let imported = store.import_from_path(&backup_path).expect("import");
-        assert!(imported.general.follow_windows_theme);
-        assert_eq!(imported.general.scenario_profile, "work");
-        assert!(imported.general.auto_gaming_mode);
-        assert_eq!(imported.general.spotlight_hotkey, "ctrl_alt_l");
-        assert_eq!(store.get(), imported);
-
-        let _ = fs::remove_file(&store_path);
-        let _ = fs::remove_file(&backup_path);
     }
 
     #[test]
@@ -1889,95 +1835,21 @@ mod tests {
     }
 
     #[test]
-    fn store_import_rejects_invalid_files_and_keeps_state() {
-        let pid = std::process::id();
-        let store_path = std::env::temp_dir().join(format!("neux_store_import_{pid}.json"));
-        let bad_json = std::env::temp_dir().join(format!("neux_import_bad_json_{pid}.json"));
-        let array_json = std::env::temp_dir().join(format!("neux_import_array_{pid}.json"));
-        let partial_json = std::env::temp_dir().join(format!("neux_import_partial_{pid}.json"));
-        let legacy_json = std::env::temp_dir().join(format!("neux_import_legacy_{pid}.json"));
-        for p in [&store_path, &bad_json, &array_json, &partial_json, &legacy_json] {
-            let _ = fs::remove_file(p);
-        }
-
-        let store = SettingsStore::open_at(store_path.clone());
-        let patched = store
-            .update_patch(json!({
-                "general": { "scenarioProfile": "work" },
-                "appearance": { "glassTint": 42 }
-            }))
-            .expect("patch");
-        assert_eq!(patched.general.scenario_profile, "work");
-        assert_eq!(patched.appearance.glass_tint, 42);
-
-        let missing = std::env::temp_dir().join(format!("neux_import_missing_{pid}.json"));
-        let _ = fs::remove_file(&missing);
-        let err = store.import_from_path(&missing).expect_err("missing file");
-        assert!(err.contains("read import file failed"), "{err}");
-        assert_eq!(store.get(), patched);
-
-        fs::write(&bad_json, "{ nope").unwrap();
-        let err = store.import_from_path(&bad_json).expect_err("invalid json");
-        assert!(err.contains("invalid JSON file"), "{err}");
-        assert_eq!(store.get(), patched);
-
-        fs::write(&array_json, "[1,2,3]").unwrap();
-        let err = store.import_from_path(&array_json).expect_err("array root");
-        assert_eq!(err, "settings JSON root must be an object");
-        assert_eq!(store.get(), patched);
-
-        fs::write(&partial_json, r#"{"schemaVersion":2,"general":{"profileName":"Imported"}}"#).unwrap();
-        let imported = store.import_from_path(&partial_json).expect("partial import");
-        assert_eq!(imported.general.profile_name, "Imported");
-        assert_eq!(imported.general.scenario_profile, "normal");
-        assert_eq!(imported.appearance.glass_tint, 85);
-        assert_eq!(store.get(), imported);
-        assert_eq!(SettingsStore::open_at(store_path.clone()).get(), imported);
-
-        fs::write(
-            &legacy_json,
-            r#"{"schemaVersion":0,"appearance":{"glassTint":255,"cornerRadiusScale":9.0},"general":{"scenarioProfile":"bogus","spotlightHotkey":"nope"},"shelf":{"clipboardMax":1},"dock":{"bar_size":5.0,"glass":{"opacity":0.0}}}"#,
-        )
-        .unwrap();
-        let sanitized = store.import_from_path(&legacy_json).expect("legacy import");
-        assert_eq!(sanitized.schema_version, 2);
-        assert_eq!(sanitized.appearance.glass_tint, 100);
-        assert_eq!(sanitized.appearance.corner_radius_scale, 2.0);
-        assert_eq!(sanitized.general.scenario_profile, "normal");
-        assert_eq!(sanitized.general.spotlight_hotkey, "ctrl_space");
-        assert_eq!(sanitized.shelf.clipboard_max, 5);
-        assert_eq!(sanitized.dock.bar_size, 36.0);
-        assert_eq!(sanitized.dock.glass.opacity, 0.2);
-        assert_eq!(sanitized.pages.hidden.len(), DEFAULT_HIDDEN_PAGES.len());
-        assert_eq!(SettingsStore::open_at(store_path.clone()).get(), sanitized);
-
-        for p in [&store_path, &bad_json, &array_json, &partial_json, &legacy_json] {
-            let _ = fs::remove_file(p);
-        }
-    }
-
-    #[test]
-    fn store_reset_persists_defaults_and_export_creates_parent_dirs() {
+    fn store_reset_persists_defaults() {
         let pid = std::process::id();
         let base = std::env::temp_dir().join(format!("neux_store_reset_{pid}"));
         let _ = fs::remove_dir_all(&base);
         let store_path = base.join("settings.json");
-        let export_path = base.join("nested").join("backup").join("settings-export.json");
 
         let store = SettingsStore::open_at(store_path.clone());
-        store
+        let patched = store
             .update_patch(json!({
                 "general": { "minimal": false, "scenarioProfile": "gaming" },
                 "appearance": { "glassTint": 30 }
             }))
             .expect("patch");
-        store.export_to_path(&export_path).expect("export creates dirs");
-        assert!(export_path.exists());
-        let exported: SettingsState =
-            serde_json::from_str(&fs::read_to_string(&export_path).unwrap()).unwrap();
-        assert_eq!(exported, store.get());
-        assert!(!exported.general.minimal);
-        assert_eq!(exported.general.scenario_profile, "gaming");
+        assert!(!patched.general.minimal);
+        assert_eq!(patched.general.scenario_profile, "gaming");
 
         let reset = store.reset().expect("reset");
         assert_eq!(reset, SettingsState::default());
@@ -1998,12 +1870,11 @@ mod tests {
     }
 
     #[test]
-    fn export_import_roundtrip_preserves_all_sections() {
+    fn patch_persists_all_sections_across_reopen() {
         let pid = std::process::id();
         let base = std::env::temp_dir().join(format!("neux_store_full_roundtrip_{pid}"));
         let _ = fs::remove_dir_all(&base);
         let store_path = base.join("settings.json");
-        let backup_path = base.join("backup.json");
 
         let store = SettingsStore::open_at(store_path.clone());
         let patched = store
@@ -2078,12 +1949,6 @@ mod tests {
         assert_eq!(patched.prayer.adjustments.subuh, 2);
         assert_eq!(patched.prayer.adjustments.dzuhur, -1);
 
-        store.export_to_path(&backup_path).expect("export");
-        store.reset().expect("reset");
-        assert_eq!(store.get(), SettingsState::default());
-
-        let imported = store.import_from_path(&backup_path).expect("import");
-        assert_eq!(imported, patched);
         assert_eq!(store.get(), patched);
         assert_eq!(SettingsStore::open_at(store_path.clone()).get(), patched);
 
