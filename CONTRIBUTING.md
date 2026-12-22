@@ -21,7 +21,7 @@ Thanks for your interest in Neux. Neux is a Windows-only, pure native Rust deskt
 Run commands from the repository root in PowerShell.
 
 ```powershell
-# Run the full workspace unit test suite (636 tests)
+# Run the full workspace unit test suite (648 tests)
 cargo test --workspace
 
 # Build the optimized release binary (target\release\neux.exe)
@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
 - `scripts\build-installer.ps1` reads the version from `Cargo.toml`, runs `cargo test` and `cargo build --release`, compiles `installer\neux.iss` with Inno Setup 6 (`ISCC.exe`), copies the portable binary to `dist\`, and prints each artifact's size and SHA-256. Pass `-SkipBuild` to reuse an existing `target\release\neux.exe`.
-- The workspace has three crates: the root `neux` binary, `crates/neux-dock`, and `crates/neux-glass-wgpu`. The test suite currently contains 638 test functions (466 in `src\`, 161 in `crates\neux-dock`, 11 in `crates\neux-glass-wgpu`); `cargo test --workspace` runs 636 of them (2 ignored by default).
+- The workspace has three crates: the root `neux` binary, `crates/neux-dock`, and `crates/neux-glass-wgpu`. The test suite currently contains 650 test functions (476 in `src\`, 163 in `crates\neux-dock` — 161 unit plus 2 integration tests — and 11 in `crates\neux-glass-wgpu`); `cargo test --workspace` runs 648 of them (2 ignored by default).
 - One GPU visual QA test is ignored by default. Run it explicitly on a Windows machine with a DX12-capable GPU:
   ```powershell
   cargo test -p neux-dock --test visual_qa_popups -- --ignored --nocapture

@@ -8,13 +8,13 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Stable Release](https://img.shields.io/badge/Release-v1.3.1-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Stable Release](https://img.shields.io/badge/Release-v1.3.2-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-636%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-648%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.3.1 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.3.1.exe)**
+**[Download Windows Installer (v1.3.2 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.3.2.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -28,11 +28,11 @@
 
 ---
 
-## What's New in v1.3.1
+## What's New in v1.3.2
 
-- **Japanese & Korean Lyrics Romanization:** Offline Hepburn romaji for Japanese kana and Revised Romanization for Korean Hangul, shown alongside the original lyrics with per-line timestamps preserved. Japanese Kanji readings are not romanized yet — kana segments are converted and Kanji is passed through as-is.
-- **Lyrics Settings:** A new **Settings → Media → Lyrics** group with display mode (`Original`, `Romaji`, `Both`), per-language Japanese/Korean toggles, line order, global sync offset (`−3000..+3000 ms` with Reset), strict duration matching (`±5 s` tolerance), unsynced plain-lyrics fallback, and romaji opacity.
-- **Better YouTube Music Matching & Sync:** Normalized YouTube Music metadata, both `Artist – Title` and `Title – Artist` orientations, a 6-tier LRCLIB fallback, duration-aware strict matching, per-track offset chips (`±100 ms` / `Reset`) in the expanded Music lyrics column, and detached Dock lyrics that follow the display mode and offset.
+- **Offline Kanji → Romaji:** Full Hepburn romaji for Kanji + Kana lyrics via an embedded IPADIC-derived reading table (138,075 entries, loaded lazily with no new dependencies). `夜に駆ける` → `yorunikakeru`, `日本語` → `nihongo`, with a safe fallback to kana-only if the table fails to load. NAIST/ICOT credit in **Settings → About** and `THIRD-PARTY-NOTICES.md`.
+- **Cleaner Notch & Dock Lyrics:** The expanded notch lyrics column shows two lines (current + next) at normal text sizes when romaji is present, compact lyrics shows the romaji line in `Both` mode, Dock LRC honors **Show lyrics** (clears when off, no stale lines), the **Line order** segmented control fits its labels, and the per-track offset chips were removed from the expanded notch (the **Settings → Media → Lyrics** offset slider and Reset remain).
+- **Faster Rendering & Lower Idle CPU:** Cached text layout/measure, Liquid Glass gradient brushes, and squircle geometry in the compositor; debounced animation safety timer; shared stroke and text caches in settings, onboarding, and update popup; and lightweight Dock audio ticks that skip unchanged palette extraction and LRC parsing. Measured on Xarr: expanded lyrics frame time −44%, compact lyrics −31%, settings render −42%, idle mascot CPU −15%.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -251,7 +251,7 @@ Disabled by default for security. Enable **Settings → General → Local API** 
 - `timer`: `seconds` is an integer from `1` to `86400`; `label` is optional (up to 80 characters).
 - `page`: use either `direction` (`next` or `prev`) or `name` (one of `music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Unknown names are rejected.
 - `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
-- `ping`: replies with `{"ok":true,"version":"1.3.1"}` (the running Neux version) and does not change any state.
+- `ping`: replies with `{"ok":true,"version":"1.3.2"}` (the running Neux version) and does not change any state.
 
 **PowerShell Client:**
 
@@ -262,7 +262,7 @@ $writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($pipe)
 
 $writer.WriteLine('{"type":"ping"}')
-$reader.ReadLine()  # {"ok":true,"version":"1.3.1"}
+$reader.ReadLine()  # {"ok":true,"version":"1.3.2"}
 
 $writer.WriteLine('{"type":"timer","seconds":300,"label":"Tea"}')
 $reader.ReadLine()  # ok
@@ -294,7 +294,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.3.1.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.3.1.exe)**.
+Download and run **[Neux-Setup-1.3.2.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.3.2.exe)**.
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -319,13 +319,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for commit conventions, PR guidelines, an
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (636 tests across workspace)
+# Run the full unit test suite (648 tests across workspace)
 cargo test --workspace
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.3.1.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.3.2.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 

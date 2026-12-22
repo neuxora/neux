@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-22
+
+### Added
+
+- Offline Kanji → Romaji readings via an embedded IPADIC-derived table (`src/services/kanji_table.zip`, 138,075 entries) loaded lazily with the existing `zip` crate and no new dependencies. `romanize_japanese()` now produces full Hepburn romaji for Kanji + Kana lines (`夜に駆ける` → `yorunikakeru`, `日本語` → `nihongo`), with a safe fallback to kana-only if the table fails to load.
+- NAIST/ICOT license notice for the embedded reading table in `THIRD-PARTY-NOTICES.md` and a credit row in **Settings → About** (English and Bahasa Indonesia).
+
+### Changed
+
+- Expanded notch lyrics column shows two lines (current + next) at normal text sizes when romaji secondaries are present (Japanese/Korean): current `Title` + romaji `Caption`, next `Body` + romaji `Caption`, with an adjusted panel height (`MUSIC_LYRIC_EXTRA` 40 → 20; plain fallback keeps 40).
+- Compact lyrics shows the romaji line when display mode is `Both` (`primary · secondary`), and the **Line order** segmented control width now fits its labels.
+- Performance: cached text layout/measure, Liquid Glass gradient brushes, and squircle geometry in the compositor; debounced animation safety timer; shared stroke and text caches in settings, onboarding, and update popup; Dock 30 Hz audio ticks now send lightweight audio level and progress instead of rebuilding full media/LRC/album art, and skip palette extraction/LRC parsing when unchanged. Measured on Xarr: expanded lyrics frame time −44%, compact lyrics −31%, settings render −42%, idle mascot CPU −15%.
+
+### Fixed
+
+- Dock LRC now honors **Show lyrics** (clears when off, no stale lines from the previous track, and updates when the toggle or display mode changes).
+- Lyrics display mode now works consistently with **Show lyrics** on or off.
+
+### Removed
+
+- Removed the per-track `−100 ms` / `+100 ms` / `Reset` offset chips from the expanded notch lyrics column. The **Settings → Media → Lyrics** offset slider and Reset remain, and per-track offsets in settings still apply.
+
 ## [1.3.1] - 2026-12-22
 
 ### Added
@@ -239,7 +261,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/neuxora/neux/releases/tag/v1.3.2
 [1.3.1]: https://github.com/neuxora/neux/releases/tag/v1.3.1
 [1.3.0]: https://github.com/neuxora/neux/releases/tag/v1.3.0
 [1.2.5]: https://github.com/neuxora/neux/releases/tag/v1.2.5
