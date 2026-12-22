@@ -135,7 +135,7 @@ impl AppState {
                     photo_gif_path: Some(self.settings.general.photo_gif_path.clone()),
                     dnd_enabled: Some(self.dock_dnd_active),
                     scenario_profile: Some(self.applied_scenario.clone()),
-                    settings_entries: Some(Self::build_dock_settings_entries()),
+                    settings_entries: Some(self.build_dock_settings_entries()),
                     ..Default::default()
                 });
             } else {
@@ -340,15 +340,10 @@ impl AppState {
         self.clip_items.iter().map(|it| it.text.clone()).collect()
     }
 
-    pub(super) fn build_dock_settings_entries() -> Vec<neux_dock::DockLiveSettingsEntry> {
-        crate::settings_window::sections::search_entries()
-            .into_iter()
-            .map(|(title, section, keywords)| neux_dock::DockLiveSettingsEntry {
-                title: title.to_string(),
-                section: section.to_string(),
-                keywords: keywords.into_iter().map(|k| k.to_string()).collect(),
-            })
-            .collect()
+    pub(super) fn build_dock_settings_entries(&self) -> Vec<neux_dock::DockLiveSettingsEntry> {
+        dock_settings_entries_for_lang(crate::services::i18n::language_from_settings(
+            &self.settings,
+        ))
     }
 
     pub(super) fn build_dock_prayer_schedule(&self) -> Vec<(String, String, bool)> {
@@ -387,7 +382,7 @@ impl AppState {
             master_volume: None,
             master_muted: None,
             clipboard_items: Some(self.build_dock_clipboard()),
-            settings_entries: Some(Self::build_dock_settings_entries()),
+            settings_entries: Some(self.build_dock_settings_entries()),
             prayer_schedule: Some(self.build_dock_prayer_schedule()),
             user_profile_name: Some(self.settings.general.profile_name.clone()),
             user_profile_avatar: Some(self.settings.general.profile_avatar_path.clone()),
@@ -488,6 +483,24 @@ impl AppState {
     }
 }
 
+fn dock_settings_entries_for_lang(
+    lang: crate::services::i18n::Language,
+) -> Vec<neux_dock::DockLiveSettingsEntry> {
+    use crate::services::i18n::Language;
+    let entries = match lang {
+        Language::En => crate::settings_window::sections::search_entries(),
+        Language::Id => crate::settings_window::sections::search_entries_in(lang),
+    };
+    entries
+        .into_iter()
+        .map(|(title, section, keywords)| neux_dock::DockLiveSettingsEntry {
+            title: title.to_string(),
+            section: section.to_string(),
+            keywords: keywords.into_iter().map(|k| k.to_string()).collect(),
+        })
+        .collect()
+}
+
 fn map_weather_condition(
     symbol_code: &str,
     condition: &str,
@@ -565,6 +578,7 @@ fn decode_album_art_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::i18n::Language;
     use crate::services::lrclib::LyricLine;
 
     fn ll(t: u64, s: &str) -> LyricLine {
@@ -596,5 +610,17 @@ mod tests {
         assert_eq!(ja_off, "[00:01.00]夜に駆ける\n[00:02.00]Hello\n");
         let clamped = format_dock_lrc(&lines, &romaji, "original", "originalTop", true, true, 5000);
         assert_eq!(clamped, "[00:00.00]夜に駆ける\n[00:00.00]Hello\n");
+    }
+
+    #[test]
+    fn dock_settings_entries_follow_selected_language() {
+        let en = dock_settings_entries_for_lang(Language::En);
+        let id = dock_settings_entries_for_lang(Language::Id);
+        assert!(!en.is_empty());
+        assert_eq!(en.len(), id.len());
+        assert_ne!(en, id);
+        assert!(en.iter().any(|e| e.title == "Language" && e.section == "General"));
+        assert!(id.iter().any(|e| e.title == "Bahasa" && e.section == "Umum"));
+        assert!(!id.iter().any(|e| e.section == "General"));
     }
 }
