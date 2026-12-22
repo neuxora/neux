@@ -1414,6 +1414,18 @@ impl Win {
         sections::dropdown_pill_width(tw)
     }
 
+    /// Full width of row `i`'s segmented control fitted to its widest localized label.
+    fn seg_control_w(&self, i: usize) -> f32 {
+        let Ctl::Seg(_, opts) = self.rows[i].ctl else {
+            return 0.0;
+        };
+        let max_label_w = opts
+            .iter()
+            .map(|(l, _)| self.gfx.measure_text(l, &self.gfx.fmts.label_center))
+            .fold(0.0_f32, f32::max);
+        sections::seg_width_for_labels(opts.len(), max_label_w)
+    }
+
     fn hit_at(&self, lx: f32, ly: f32) -> Option<Hit> {
         let searching = self.is_searching();
         if lx < L::SIDEBAR_W || ly < sections::scroll_view_top(searching) {
@@ -1422,11 +1434,13 @@ impl Win {
         let cy = ly - sections::content_top_offset(searching) + self.scroll;
         let n = |i: usize| self.opts_len(i);
         let dw = |i: usize| self.dropdown_pill_w(i);
-        sections::hit_test_with_drop_w(
+        let sw = |i: usize| self.seg_control_w(i);
+        sections::hit_test_with_widths(
             &self.rows,
             &self.lay,
             &n,
             &dw,
+            &sw,
             self.open_dd,
             lx,
             cy,
@@ -2821,6 +2835,7 @@ impl Win {
             let n = self.opts_len(i);
             let rect = match row.ctl {
                 Ctl::Drop(..) | Ctl::Monitor => sections::dropdown_rect(lay, self.dropdown_pill_w(i)),
+                Ctl::Seg(..) => sections::control_rect_with_seg_w(&row.ctl, n, lay, Some(self.seg_control_w(i))),
                 _ => sections::control_rect(&row.ctl, n, lay),
             };
             let hover = self.hover;

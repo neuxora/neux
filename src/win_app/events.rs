@@ -540,6 +540,7 @@ impl AppState {
                         || prev_music.show_lyrics != next_music.show_lyrics;
                     let lyrics_display_changed = prev_music.lyrics_display_mode
                         != next_music.lyrics_display_mode
+                        || prev_music.show_lyrics != next_music.show_lyrics
                         || prev_music.romanize_japanese != next_music.romanize_japanese
                         || prev_music.romanize_korean != next_music.romanize_korean
                         || prev_music.lyrics_line_order != next_music.lyrics_line_order

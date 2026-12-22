@@ -1506,10 +1506,23 @@ pub fn layout_cards(rows: &[Row], lay: &[RowLayout]) -> Vec<CardGroup> {
     cards
 }
 
-/// Segment width per option so the control never exceeds `SEG_MAX_W`.
-fn seg_width(n: usize) -> f32 {
+/// Horizontal breathing room reserved around the widest segment label (2 px inset per side plus
+/// 6 px gap per side).
+pub const SEG_LABEL_PAD: f32 = 16.0;
+
+/// Total segmented-control width for `n` options: every segment is at least 88 px wide, grows to
+/// fit `max_label_w` plus [`SEG_LABEL_PAD`], and the whole control stays within
+/// `SEG_MAX_W - CARD_PAD_X` so it never collides with the row label.
+pub fn seg_width_for_labels(n: usize, max_label_w: f32) -> f32 {
+    let n = n.max(1) as f32;
     let max_w = (L::SEG_MAX_W - CARD_PAD_X).max(160.0);
-    (max_w / n.max(1) as f32).min(88.0) * n as f32
+    let per = (max_label_w + SEG_LABEL_PAD).max(88.0).min(max_w / n);
+    per * n
+}
+
+/// Segment width per option so the control never exceeds `SEG_MAX_W` (label-agnostic estimate).
+fn seg_width(n: usize) -> f32 {
+    seg_width_for_labels(n, 0.0)
 }
 
 /// Compact inline picker pill width: value text width + 20 px chevron space + 24 px horizontal
@@ -1527,6 +1540,17 @@ pub fn dropdown_rect(lay: RowLayout, pill_w: f32) -> Rect {
 
 /// Main interactive rectangle of a row's control (inset inside card padding).
 pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
+    control_rect_with_seg_w(ctl, n_opts, lay, None)
+}
+
+/// Like [`control_rect`], but `Ctl::Seg` uses `seg_w` (the full measured control width) when given
+/// so the drawn thumb, label clipping and hit-test area all share one geometry.
+pub fn control_rect_with_seg_w(
+    ctl: &Ctl,
+    n_opts: usize,
+    lay: RowLayout,
+    seg_w: Option<f32>,
+) -> Rect {
     let r = card_inner_right();
     let l = card_inner_left();
     let cy = |h: f32| lay.y + (lay.h - h) * 0.5;
@@ -1537,7 +1561,7 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
             Rect::new(r - L::SLIDER_LABEL_W - sw, cy(L::SLIDER_H), sw, L::SLIDER_H)
         }
         Ctl::Seg(..) => {
-            let w = seg_width(n_opts);
+            let w = seg_w.unwrap_or_else(|| seg_width(n_opts));
             Rect::new(r - w, cy(L::SEG_H), w, L::SEG_H)
         }
         Ctl::Drop(..) | Ctl::Monitor => dropdown_rect(lay, 190.0),
@@ -1635,11 +1659,38 @@ pub fn hit_test(
 }
 
 /// Hit-test content-space point (`cx`, `cy`) using per-row measured compact dropdown pill widths.
+#[cfg(test)]
 pub fn hit_test_with_drop_w(
     rows: &[Row],
     lay: &[RowLayout],
     n_opts: &dyn Fn(usize) -> usize,
     drop_w: &dyn Fn(usize) -> f32,
+    open: Option<usize>,
+    cx: f32,
+    cy: f32,
+    view_bottom: f32,
+) -> Option<Hit> {
+    hit_test_with_widths(
+        rows,
+        lay,
+        n_opts,
+        drop_w,
+        &|i| seg_width(n_opts(i)),
+        open,
+        cx,
+        cy,
+        view_bottom,
+    )
+}
+
+/// Hit-test content-space point (`cx`, `cy`) using per-row measured dropdown pill and segmented
+/// control widths.
+pub fn hit_test_with_widths(
+    rows: &[Row],
+    lay: &[RowLayout],
+    n_opts: &dyn Fn(usize) -> usize,
+    drop_w: &dyn Fn(usize) -> f32,
+    seg_w: &dyn Fn(usize) -> f32,
     open: Option<usize>,
     cx: f32,
     cy: f32,
@@ -1659,6 +1710,7 @@ pub fn hit_test_with_drop_w(
         let n = n_opts(i);
         let rect = match r.ctl {
             Ctl::Drop(..) | Ctl::Monitor => dropdown_rect(*l, drop_w(i)),
+            Ctl::Seg(..) => control_rect_with_seg_w(&r.ctl, n, *l, Some(seg_w(i))),
             _ => control_rect(&r.ctl, n, *l),
         };
         match r.ctl {
@@ -2795,5 +2847,114 @@ mod tests {
         assert_eq!(page_label_in("music", Language::Id), "Musik");
         assert_eq!(page_label_in("todo", Language::Id), "To-do & Kalender");
         assert_eq!(page_label_in("unknown", Language::Id), "Halaman");
+    }
+
+    #[test]
+    fn seg_width_fits_measured_labels_and_caps_at_max() {
+        // Short labels keep the 88 px minimum per segment (capped by the card budget).
+        assert_eq!(seg_width_for_labels(2, 40.0), 88.0 * 2.0);
+        assert_eq!(seg_width_for_labels(3, 40.0), L::SEG_MAX_W - CARD_PAD_X);
+        assert_eq!(seg_width_for_labels(3, 0.0), L::SEG_MAX_W - CARD_PAD_X);
+        // Wide labels widen each segment to label + padding ("Original on top").
+        let wide = seg_width_for_labels(2, 105.0);
+        assert_eq!(wide, (105.0 + SEG_LABEL_PAD) * 2.0);
+        assert!(wide > 176.0 && wide <= L::SEG_MAX_W - CARD_PAD_X);
+        // Never wider than the card's inner control budget.
+        assert_eq!(seg_width_for_labels(2, 400.0), L::SEG_MAX_W - CARD_PAD_X);
+        // Degenerate option counts still produce a sane width.
+        assert_eq!(seg_width_for_labels(0, 0.0), 88.0);
+    }
+
+    #[test]
+    fn media_lyrics_seg_hit_testing_uses_measured_widths() {
+        let rs = rows(Section::Media);
+        let (lay, _) = layout_rows(&rs);
+        let display_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Seg("/music/lyricsDisplayMode", _)))
+            .unwrap();
+        let order_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Seg("/music/lyricsLineOrder", _)))
+            .unwrap();
+        let n = |i: usize| match rs[i].ctl {
+            Ctl::Seg(_, o) | Ctl::Drop(_, o) => o.len(),
+            _ => 0,
+        };
+        // Stand-in for DWrite text measurement: 7 px per character.
+        let measure = |s: &str| s.chars().count() as f32 * 7.0;
+        let sw = |i: usize| match rs[i].ctl {
+            Ctl::Seg(_, o) => {
+                let max_w = o.iter().map(|(l, _)| measure(l)).fold(0.0_f32, f32::max);
+                seg_width_for_labels(o.len(), max_w)
+            }
+            _ => 0.0,
+        };
+        let dw = |_i: usize| 190.0;
+
+        let display_rect = control_rect_with_seg_w(
+            &rs[display_idx].ctl,
+            n(display_idx),
+            lay[display_idx],
+            Some(sw(display_idx)),
+        );
+        for (opt, expected) in [(0usize, "original"), (1, "romaji"), (2, "both")] {
+            let seg = crate::settings_window::controls::seg_rects(display_rect, 3)[opt];
+            assert_eq!(
+                hit_test_with_widths(
+                    &rs,
+                    &lay,
+                    &n,
+                    &dw,
+                    &sw,
+                    None,
+                    seg.x + seg.w * 0.5,
+                    seg.y + seg.h * 0.5,
+                    3000.0,
+                ),
+                Some(Hit::Seg(display_idx, opt)),
+                "Lyrics display option {expected}"
+            );
+        }
+
+        let order_rect = control_rect_with_seg_w(
+            &rs[order_idx].ctl,
+            n(order_idx),
+            lay[order_idx],
+            Some(sw(order_idx)),
+        );
+        let order_labels: Vec<&str> = match &rs[order_idx].ctl {
+            Ctl::Seg(_, o) => o.iter().map(|(l, _)| *l).collect(),
+            _ => unreachable!(),
+        };
+        let order_segs = crate::settings_window::controls::seg_rects(order_rect, 2);
+        for (opt, seg) in order_segs.iter().enumerate() {
+            // The label fits inside its segment with the reserved padding (no clipping).
+            let label_w = measure(order_labels[opt]);
+            assert!(
+                seg.w >= label_w + SEG_LABEL_PAD - 0.01,
+                "label {:?} overflows its segment",
+                order_labels[opt]
+            );
+            assert_eq!(
+                hit_test_with_widths(
+                    &rs,
+                    &lay,
+                    &n,
+                    &dw,
+                    &sw,
+                    None,
+                    seg.x + seg.w * 0.5,
+                    seg.y + seg.h * 0.5,
+                    3000.0,
+                ),
+                Some(Hit::Seg(order_idx, opt)),
+                "Line order option {opt}"
+            );
+        }
+        // The measured control is wider than the label-agnostic 88 px/segment estimate and stays
+        // right-aligned to the card's inner edge.
+        assert!(order_rect.w > 176.0);
+        assert!((order_rect.right() - card_inner_right()).abs() < 1e-4);
     }
 }

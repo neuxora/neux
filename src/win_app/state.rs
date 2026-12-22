@@ -92,8 +92,9 @@ impl AppState {
         self.lyrics.as_ref().is_some_and(|r| !r.synced.is_empty())
     }
 
-    /// `(current non-empty lyric, next non-empty lyric)` for compact lyric mode.
-    pub(super) fn compact_lyric_pair(&self) -> (Option<&str>, Option<&str>) {
+    /// `(current non-empty lyric, next non-empty lyric)` for compact lyric mode. The current line
+    /// carries the secondary romanization line when the display mode shows both.
+    pub(super) fn compact_lyric_pair(&self) -> (Option<String>, Option<String>) {
         if !self.settings.music.show_lyrics || !self.media.has_session {
             return (None, None);
         }
@@ -111,7 +112,8 @@ impl AppState {
                 return None;
             }
             let romaji = res.romaji.get(i).and_then(|r| r.as_deref());
-            Some(self.display_pair_for(text, romaji).0)
+            let (primary, secondary) = self.display_pair_for(text, romaji);
+            Some(crate::render::ui_compact::compact_lyric_text(primary, secondary))
         });
         let start_next = cur_idx.map_or(0, |i| i + 1);
         let next = res.synced[start_next..]
@@ -124,7 +126,8 @@ impl AppState {
                 }
                 let idx = start_next + off;
                 let romaji = res.romaji.get(idx).and_then(|r| r.as_deref());
-                Some(self.display_pair_for(text, romaji).0)
+                let (primary, secondary) = self.display_pair_for(text, romaji);
+                Some(crate::render::ui_compact::compact_lyric_text(primary, secondary))
             });
         (cur, next)
     }
@@ -138,7 +141,7 @@ impl AppState {
             let (cur, _) = self.compact_lyric_pair();
             match cur {
                 Some(c) => {
-                    let wc = self.compositor.measure_text(c, TextStyle::Compact, false);
+                    let wc = self.compositor.measure_text(&c, TextStyle::Compact, false);
                     (lyric_mode_width(wc, COMPACT_LYRIC_CHROME_W), true)
                 }
                 None => (LYRIC_W_MIN, false),
