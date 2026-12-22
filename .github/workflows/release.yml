@@ -1,0 +1,169 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.2.5). Defaults to v<Cargo.toml version>."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build & publish Windows release
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Resolve and verify release tag
+        id: version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          function Get-CargoVersion {
+            $cargo = Get-Content -Path Cargo.toml -Raw
+            if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+              throw "Could not parse package version from Cargo.toml"
+            }
+            return $Matches[1]
+          }
+
+          $version = Get-CargoVersion
+
+          if ($env:EVENT_NAME -eq "push") {
+            $tag = $env:REF_NAME
+          } elseif ([string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = "v$version"
+          } else {
+            $tag = $env:INPUT_TAG.Trim()
+          }
+
+          $previousEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          git rev-parse -q --verify "refs/tags/$tag" *> $null
+          $tagExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $previousEap
+
+          if ($tagExists) {
+            $tagCommit = (git rev-parse "$tag^{commit}").Trim()
+            $headCommit = (git rev-parse HEAD).Trim()
+            if ($tagCommit -ne $headCommit) {
+              Write-Host "Tag $tag exists at $tagCommit; checking out tagged commit (HEAD was $headCommit)."
+              git -c advice.detachedHead=false checkout --detach $tagCommit
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to check out tag $tag ($tagCommit)"
+              }
+              $version = Get-CargoVersion
+            }
+          } elseif ($env:EVENT_NAME -eq "push") {
+            throw "Tag '$tag' was not found in the checkout; cannot release."
+          }
+
+          if ($tag -ne "v$version") {
+            throw "Tag '$tag' does not match Cargo.toml version '$version' (expected 'v$version'). Bump Cargo.toml before tagging."
+          }
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "tag_exists=$($tagExists.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing $tag (version $version, existing tag: $tagExists)"
+
+      - name: Build installer and portable binary
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/build-installer.ps1
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $artifacts = @(
+            "dist/neux.exe",
+            "dist/Neux-Setup-$env:APP_VERSION.exe"
+          )
+          $lines = foreach ($artifact in $artifacts) {
+            if (-not (Test-Path -LiteralPath $artifact)) {
+              throw "Expected release artifact missing: $artifact"
+            }
+            $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $artifact)"
+          }
+          $sumsPath = Join-Path (Get-Location) "dist/SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText(
+            $sumsPath,
+            (($lines -join "`n") + "`n"),
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          Get-Content -LiteralPath $sumsPath
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TAG_EXISTS: ${{ steps.version.outputs.tag_exists }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          $assets = @(
+            "dist/neux.exe",
+            "dist/Neux-Setup-$env:APP_VERSION.exe",
+            "dist/SHA256SUMS.txt"
+          )
+
+          $previousEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $env:TAG --json tagName *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $previousEap
+
+          if ($releaseExists) {
+            Write-Host "Release $env:TAG already exists; uploading assets with --clobber."
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            $ghArgs = @("release", "create", $env:TAG) + $assets + @(
+              "--title", "Neux $env:TAG",
+              "--generate-notes"
+            )
+            if ($env:TAG_EXISTS -ne "true") {
+              $ghArgs += @("--target", $env:TARGET_SHA)
+            }
+            if ($env:TAG -match "-") {
+              $ghArgs += "--prerelease"
+            }
+            gh @ghArgs
+          }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to publish GitHub Release $env:TAG"
+          }
