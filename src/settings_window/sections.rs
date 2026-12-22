@@ -93,6 +93,8 @@ pub enum Action {
     ResetWidgetOrder,
     ExportSettings,
     ImportSettings,
+    BackupData,
+    RestoreBackup,
     ExportTheme,
     ImportTheme,
     ExportDiagnostics,
@@ -677,6 +679,9 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
             row("Install update", Ctl::Button("Install update", Action::InstallUpdate)),
             row("Diagnostics", Ctl::Button("Export diagnostics", Action::ExportDiagnostics)),
+            badged_row(Some("BACKUP & RESTORE"), "Backup all data (.zip)", Ctl::Button("Backup all data…", Action::BackupData), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, "Restore backup (.zip)", Ctl::Button("Restore backup…", Action::RestoreBackup), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            row("Includes settings and local data. API keys and logs are never included.", Ctl::Info),
         ],
     }
 }
@@ -1074,7 +1079,14 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
             let (field, btn) = file_path_rects(lay);
             Rect::new(field.x, field.y, btn.right() - field.x, field.h)
         }
-        Ctl::Button(_, Action::ExportDiagnostics | Action::ExportTheme | Action::ImportTheme) => {
+        Ctl::Button(
+            _,
+            Action::ExportDiagnostics
+            | Action::ExportTheme
+            | Action::ImportTheme
+            | Action::BackupData
+            | Action::RestoreBackup,
+        ) => {
             Rect::new(r - 148.0, cy(L::BUTTON_H), 148.0, L::BUTTON_H)
         }
         Ctl::Button(..) => Rect::new(r - 112.0, cy(L::BUTTON_H), 112.0, L::BUTTON_H),
@@ -1792,5 +1804,29 @@ mod tests {
             hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 2000.0),
             Some(Hit::Button(idx))
         );
+    }
+
+    #[test]
+    fn about_section_exposes_backup_and_restore_buttons() {
+        let rs = rows(Section::About);
+        let backup_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Button("Backup all data…", Action::BackupData)))
+            .expect("missing Backup all data button in About");
+        let restore_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Button("Restore backup…", Action::RestoreBackup)))
+            .expect("missing Restore backup button in About");
+        assert_eq!(restore_idx, backup_idx + 1);
+        let (lay, _) = layout_rows(&rs);
+        let n = |_i: usize| 0usize;
+        for idx in [backup_idx, restore_idx] {
+            let btn = control_rect(&rs[idx].ctl, 0, lay[idx]);
+            assert_eq!(btn.w, 148.0);
+            assert_eq!(
+                hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 2000.0),
+                Some(Hit::Button(idx))
+            );
+        }
     }
 }

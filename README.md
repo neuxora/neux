@@ -354,6 +354,7 @@ All user data stays locally on your machine under `%APPDATA%\Neux` and `%LOCALAP
 | Path | Purpose |
 | :--- | :--- |
 | `%APPDATA%\Neux\settings.json` | Atomic JSON configuration (`schemaVersion: 2`) |
+| `%APPDATA%\Neux\settings.json.bak` | Previous settings snapshot saved before a backup restore |
 | `%APPDATA%\Neux\ai.key.bin` | Windows DPAPI-encrypted Gemini API key (`CryptProtectData`, current-user scope) |
 | `%APPDATA%\Neux\data\` | Local JSON stores and caches for Notes, To-dos, Focus, Water, Clipboard history, File Shelf metadata, calendar, weather, and currency |
 | `%APPDATA%\Neux\shell_restore.json` | Dock taskbar auto-hide restore backup |
@@ -362,6 +363,7 @@ All user data stays locally on your machine under `%APPDATA%\Neux` and `%LOCALAP
 - **Zero Telemetry:** Neux collects no analytics, crash dumps, or usage metrics.
 - **Minimal Network Footprint:** Network requests are only made when you actively use optional online features (LRCLIB lyrics, MET Norway weather, Frankfurter exchange rates, your `.ics` calendar URL, or BYOK Gemini chat/translation).
 - **Encrypted Secrets:** Your Gemini API key is never written in plaintext to `settings.json` and cannot be decrypted by other Windows user accounts.
+- **Backup & Restore:** Settings → About → *Backup all data…* writes a `.zip` containing `manifest.json`, `settings.json`, and `data/*.json` (notes, to-dos, focus, water, clipboard, shelf, caches). *Restore backup…* validates the archive (format/version, path traversal, symlinks, entry count and 50 MB size limit, JSON) before writing anything, migrates older settings schemas, and keeps existing data files that are not in the archive. API keys (`ai.key.bin`, `ai.openai.key.bin`) and `logs/` are never included.
 
 ---
 

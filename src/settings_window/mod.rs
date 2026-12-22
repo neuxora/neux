@@ -88,6 +88,7 @@ use crate::render::motion::{Motion, MotionPreset};
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
 use crate::render::tokens::Rgba;
+use crate::services::backup;
 use crate::services::dpapi;
 use crate::services::store::SettingsStore;
 use crate::services::updater::{self, ReleaseInfo, UpdateStatus};
@@ -1483,6 +1484,12 @@ impl Win {
                 Ctl::Button(_, Action::ImportSettings) => {
                     self.pending_json_action = Some(Action::ImportSettings);
                 }
+                Ctl::Button(_, Action::BackupData) => {
+                    self.pending_json_action = Some(Action::BackupData);
+                }
+                Ctl::Button(_, Action::RestoreBackup) => {
+                    self.pending_json_action = Some(Action::RestoreBackup);
+                }
                 Ctl::Button(_, Action::ExportTheme) => {
                     self.pending_json_action = Some(Action::ExportTheme);
                 }
@@ -2471,6 +2478,8 @@ impl Win {
                         | Action::ResetWidgetOrder
                         | Action::ExportSettings
                         | Action::ImportSettings
+                        | Action::BackupData
+                        | Action::RestoreBackup
                         | Action::ExportTheme
                         | Action::ImportTheme
                         | Action::ExportDiagnostics => {
@@ -2593,17 +2602,26 @@ pub(crate) fn pick_image_file(owner: HWND) -> Option<String> {
     }
 }
 
-fn pick_json_save_file_as(owner: HWND, title_text: &str, default_name: &str) -> Option<String> {
+fn pick_file_save_as(
+    owner: HWND,
+    title_text: &str,
+    default_name: &str,
+    filter_label: &str,
+    filter_pattern: &str,
+    default_ext: &str,
+) -> Option<String> {
     const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
     const OFN_EXPLORER: u32 = 0x0008_0000;
 
-    let filter: Vec<u16> = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
+    let filter: Vec<u16> = format!(
+        "{filter_label} ({filter_pattern})\0{filter_pattern}\0All Files (*.*)\0*.*\0\0"
+    )
+    .encode_utf16()
+    .collect();
     let title: Vec<u16> = format!("{title_text}\0").encode_utf16().collect();
-    let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = format!("{default_ext}\0").encode_utf16().collect();
     let mut file_buf = vec![0u16; 4096];
     for (dst, src) in file_buf.iter_mut().zip(default_name.encode_utf16()) {
         *dst = src;
@@ -2642,6 +2660,26 @@ fn pick_json_save_file_as(owner: HWND, title_text: &str, default_name: &str) -> 
     let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
     let path = String::from_utf16_lossy(&file_buf[..end]);
     (!path.trim().is_empty()).then_some(path)
+}
+
+fn pick_json_save_file_as(owner: HWND, title_text: &str, default_name: &str) -> Option<String> {
+    pick_file_save_as(owner, title_text, default_name, "JSON Files", "*.json", "json")
+}
+
+/// Native Win32 save dialog for a full Neux backup archive (`GetSaveFileNameW`).
+pub(crate) fn pick_backup_save_file(owner: HWND) -> Option<String> {
+    let default_name = format!(
+        "neux-backup-{}.zip",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    pick_file_save_as(
+        owner,
+        "Backup Neux Data",
+        &default_name,
+        "Neux Backup (*.zip)",
+        "*.zip",
+        "zip",
+    )
 }
 
 /// Native Win32 save dialog for exporting Settings JSON (`GetSaveFileNameW`).
@@ -2710,15 +2748,22 @@ pub(crate) fn pick_diagnostics_save_file(owner: HWND) -> Option<String> {
     (!path.trim().is_empty()).then_some(path)
 }
 
-fn pick_json_open_file_as(owner: HWND, title_text: &str) -> Option<String> {
+fn pick_file_open_as(
+    owner: HWND,
+    title_text: &str,
+    filter_label: &str,
+    filter_pattern: &str,
+) -> Option<String> {
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
     const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
     const OFN_EXPLORER: u32 = 0x0008_0000;
 
-    let filter: Vec<u16> = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
+    let filter: Vec<u16> = format!(
+        "{filter_label} ({filter_pattern})\0{filter_pattern}\0All Files (*.*)\0*.*\0\0"
+    )
+    .encode_utf16()
+    .collect();
     let title: Vec<u16> = format!("{title_text}\0").encode_utf16().collect();
     let mut file_buf = vec![0u16; 4096];
 
@@ -2755,6 +2800,15 @@ fn pick_json_open_file_as(owner: HWND, title_text: &str) -> Option<String> {
     let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
     let path = String::from_utf16_lossy(&file_buf[..end]);
     (!path.trim().is_empty()).then_some(path)
+}
+
+fn pick_json_open_file_as(owner: HWND, title_text: &str) -> Option<String> {
+    pick_file_open_as(owner, title_text, "JSON Files", "*.json")
+}
+
+/// Native Win32 open dialog for a full Neux backup archive (`GetOpenFileNameW`).
+pub(crate) fn pick_backup_open_file(owner: HWND) -> Option<String> {
+    pick_file_open_as(owner, "Restore Neux Backup", "Neux Backup (*.zip)", "*.zip")
 }
 
 /// Native Win32 open dialog for importing Settings JSON (`GetOpenFileNameW`).
@@ -3272,6 +3326,78 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                         w.status = "Settings imported".to_string();
                                     }
                                     Err(e) => w.status = format!("Import failed: {e}"),
+                                }
+                                w.invalidate();
+                            }
+                        }
+                    });
+                }
+            }
+            Action::BackupData => {
+                if let Some(dest) = pick_backup_save_file(hwnd) {
+                    WIN.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(w) = borrow.as_mut() {
+                                let base = crate::services::store::app_data_dir();
+                                match backup::create_backup_zip_at(
+                                    std::path::Path::new(&dest),
+                                    &base,
+                                    &w.store.get(),
+                                ) {
+                                    Ok(summary) => {
+                                        crate::services::log::info(
+                                            "backup",
+                                            format!(
+                                                "Backup saved ({} data files, {} bytes)",
+                                                summary.data_files, summary.total_bytes
+                                            ),
+                                        );
+                                        w.status = "Backup saved".to_string();
+                                    }
+                                    Err(e) => {
+                                        crate::services::log::error(
+                                            "backup",
+                                            format!("Backup failed: {e}"),
+                                        );
+                                        w.status = format!("Backup failed: {e}");
+                                    }
+                                }
+                                w.invalidate();
+                            }
+                        }
+                    });
+                }
+            }
+            Action::RestoreBackup => {
+                if let Some(src) = pick_backup_open_file(hwnd) {
+                    WIN.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(w) = borrow.as_mut() {
+                                match backup::restore_backup_zip(
+                                    std::path::Path::new(&src),
+                                    &w.store,
+                                ) {
+                                    Ok(summary) => {
+                                        w.reload_json();
+                                        w.bus.emit(AppEvent::SettingsChanged);
+                                        crate::services::log::info(
+                                            "backup",
+                                            format!(
+                                                "Backup restored ({} data files, {} bytes)",
+                                                summary.data_files, summary.total_bytes
+                                            ),
+                                        );
+                                        w.status =
+                                            "Backup restored — restart Neux to load all data"
+                                                .to_string();
+                                    }
+                                    Err(e) => {
+                                        crate::services::log::error(
+                                            "backup",
+                                            format!("Restore failed: {e}"),
+                                        );
+                                        w.status = format!("Restore failed: {e}");
+                                    }
                                 }
                                 w.invalidate();
                             }
