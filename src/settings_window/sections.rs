@@ -6,8 +6,8 @@
 use serde_json::{Map, Value};
 
 use super::controls::{
-    popup_option_at, popup_rect, seg_index_at, theme_swatch_at, Rect, THEME_GRID_COLS,
-    THEME_SWATCH_GAP, THEME_SWATCH_H,
+    clamp_scroll, popup_option_at, popup_rect, seg_index_at, theme_swatch_at, Rect,
+    THEME_GRID_COLS, THEME_SWATCH_GAP, THEME_SWATCH_H,
 };
 use crate::platform::events::PreviewKind;
 use crate::render::icons::Icon;
@@ -299,6 +299,163 @@ const fn group_slider(
     suffix: &'static str,
 ) -> Row {
     group_row(group, label, Ctl::Slider { path, min, max, step, suffix })
+}
+
+/// Whether a row participates in keyboard focus navigation.
+pub fn is_focusable(ctl: &Ctl) -> bool {
+    !matches!(ctl, Ctl::Info | Ctl::KeyValue(_) | Ctl::Version)
+}
+
+/// Next/previous focusable row index in `rows`, skipping non-interactive rows and wrapping around.
+/// `current = None` starts at the first (forward) or last (backward) focusable row.
+pub fn next_focusable(rows: &[Row], current: Option<usize>, forward: bool) -> Option<usize> {
+    let n = rows.len();
+    if n == 0 {
+        return None;
+    }
+    let focusable = |i: usize| is_focusable(&rows[i].ctl);
+    match current {
+        None => {
+            if forward {
+                (0..n).find(|&i| focusable(i))
+            } else {
+                (0..n).rev().find(|&i| focusable(i))
+            }
+        }
+        Some(cur) => {
+            if cur >= n {
+                return next_focusable(rows, None, forward);
+            }
+            if forward {
+                for off in 1..=n {
+                    let i = (cur + off) % n;
+                    if focusable(i) {
+                        return Some(i);
+                    }
+                }
+            } else {
+                for off in 1..=n {
+                    let i = (cur + n - (off % n)) % n;
+                    if focusable(i) {
+                        return Some(i);
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Scroll offset that keeps `[row_top, row_bottom]` inside the visible content window
+/// `[scroll + view_top, scroll + view_top + view_h]`, clamped to the scrollable range.
+pub fn scroll_to_reveal(
+    scroll: f32,
+    row_top: f32,
+    row_bottom: f32,
+    view_top: f32,
+    view_h: f32,
+    content_h: f32,
+    margin: f32,
+) -> f32 {
+    let mut target = scroll;
+    if row_top - margin < target + view_top {
+        target = row_top - margin - view_top;
+    } else if row_bottom + margin > target + view_top + view_h {
+        target = row_bottom + margin - view_top - view_h;
+    }
+    clamp_scroll(target, content_h, view_h)
+}
+
+/// Keyboard activation keys handled by the Settings content list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavKey {
+    Enter,
+    Space,
+    Left,
+    Right,
+}
+
+/// Semantic action produced by a keyboard key on a focused control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAct {
+    None,
+    Toggle,
+    Button(Action),
+    Step(i32),
+    OpenDropdown,
+    FocusText,
+    FocusKey(KeyTarget),
+    BrowseFile,
+    AdjustSlider(i32),
+    CycleTheme(i32),
+    PageMove(i32),
+    PageToggle,
+}
+
+/// Pure mapping from a focused control + activation key to the semantic action to perform.
+pub fn activation_for(ctl: &Ctl, key: NavKey) -> KeyAct {
+    match ctl {
+        Ctl::Toggle(_) => match key {
+            NavKey::Enter | NavKey::Space => KeyAct::Toggle,
+            _ => KeyAct::None,
+        },
+        Ctl::Button(_, action) => match key {
+            NavKey::Enter | NavKey::Space => KeyAct::Button(*action),
+            _ => KeyAct::None,
+        },
+        Ctl::Seg(_, opts) => {
+            if opts.is_empty() {
+                return KeyAct::None;
+            }
+            match key {
+                NavKey::Left => KeyAct::Step(-1),
+                NavKey::Right | NavKey::Enter | NavKey::Space => KeyAct::Step(1),
+            }
+        }
+        Ctl::Drop(_, opts) => {
+            if opts.is_empty() {
+                return KeyAct::None;
+            }
+            match key {
+                NavKey::Left => KeyAct::Step(-1),
+                NavKey::Right => KeyAct::Step(1),
+                NavKey::Enter | NavKey::Space => KeyAct::OpenDropdown,
+            }
+        }
+        Ctl::Monitor => match key {
+            NavKey::Left => KeyAct::Step(-1),
+            NavKey::Right => KeyAct::Step(1),
+            NavKey::Enter | NavKey::Space => KeyAct::OpenDropdown,
+        },
+        Ctl::Text(..) => match key {
+            NavKey::Enter => KeyAct::FocusText,
+            _ => KeyAct::None,
+        },
+        Ctl::FilePath(..) => match key {
+            NavKey::Enter => KeyAct::FocusText,
+            NavKey::Space => KeyAct::BrowseFile,
+            _ => KeyAct::None,
+        },
+        Ctl::ApiKey(target) => match key {
+            NavKey::Enter => KeyAct::FocusKey(*target),
+            _ => KeyAct::None,
+        },
+        Ctl::Slider { .. } => match key {
+            NavKey::Left => KeyAct::AdjustSlider(-1),
+            NavKey::Right => KeyAct::AdjustSlider(1),
+            _ => KeyAct::None,
+        },
+        Ctl::ThemeGrid(_) => match key {
+            NavKey::Left => KeyAct::CycleTheme(-1),
+            NavKey::Right | NavKey::Enter | NavKey::Space => KeyAct::CycleTheme(1),
+        },
+        Ctl::Pages => match key {
+            NavKey::Left => KeyAct::PageMove(-1),
+            NavKey::Right => KeyAct::PageMove(1),
+            NavKey::Enter | NavKey::Space => KeyAct::PageToggle,
+        },
+        Ctl::Info | Ctl::KeyValue(_) | Ctl::Version => KeyAct::None,
+    }
 }
 
 pub const SIZE_OPTS: Opts = &[
@@ -1827,6 +1984,243 @@ mod tests {
                 hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 2000.0),
                 Some(Hit::Button(idx))
             );
+        }
+    }
+
+    #[test]
+    fn focus_navigation_skips_non_interactive_rows_and_wraps() {
+        let rs = rows(Section::Notch);
+        let info_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Info))
+            .expect("Notch has an Info row");
+        assert!(!is_focusable(&rs[info_idx].ctl));
+        assert!(is_focusable(&Ctl::Toggle("/general/minimal")));
+        assert!(is_focusable(&Ctl::Button("x", Action::CheckUpdates)));
+        assert!(is_focusable(&Ctl::ThemeGrid("/dock/glass/theme")));
+        assert!(is_focusable(&Ctl::Pages));
+        assert!(!is_focusable(&Ctl::KeyValue("Ctrl + Alt + Space")));
+        assert!(!is_focusable(&Ctl::Version));
+
+        let first = next_focusable(&rs, None, true).unwrap();
+        let last = next_focusable(&rs, None, false).unwrap();
+        assert_eq!(first, 0);
+        let expected_last = rs.iter().rposition(|r| is_focusable(&r.ctl)).unwrap();
+        assert_eq!(last, expected_last);
+        assert!(expected_last > info_idx);
+
+        // Forward/backward navigation skips Info rows.
+        let before = (0..info_idx).rev().find(|&i| is_focusable(&rs[i].ctl)).unwrap();
+        let after = (info_idx + 1..rs.len())
+            .find(|&i| is_focusable(&rs[i].ctl))
+            .unwrap();
+        assert_eq!(next_focusable(&rs, Some(before), true), Some(after));
+        assert_eq!(next_focusable(&rs, Some(after), false), Some(before));
+
+        // Wrap-around at both ends.
+        assert_eq!(next_focusable(&rs, Some(expected_last), true), Some(first));
+        assert_eq!(next_focusable(&rs, Some(first), false), Some(expected_last));
+
+        // Out-of-range current index falls back to the first/last focusable row.
+        assert_eq!(next_focusable(&rs, Some(rs.len() + 5), true), Some(first));
+        assert_eq!(next_focusable(&rs, Some(rs.len() + 5), false), Some(expected_last));
+
+        // Empty and all-inert lists have no focusable row.
+        assert_eq!(next_focusable(&[], None, true), None);
+        assert_eq!(next_focusable(&[], Some(0), true), None);
+        let inert = vec![
+            Row { label: "info", ctl: Ctl::Info, group: None, badge: None },
+            Row { label: "version", ctl: Ctl::Version, group: None, badge: None },
+            Row { label: "shortcut", ctl: Ctl::KeyValue("Ctrl + Alt + Space"), group: None, badge: None },
+        ];
+        assert_eq!(next_focusable(&inert, None, true), None);
+        assert_eq!(next_focusable(&inert, Some(1), true), None);
+        assert_eq!(next_focusable(&inert, Some(1), false), None);
+
+        // A single focusable row wraps onto itself from either direction.
+        let single = vec![
+            Row { label: "info", ctl: Ctl::Info, group: None, badge: None },
+            Row { label: "toggle", ctl: Ctl::Toggle("/general/minimal"), group: None, badge: None },
+        ];
+        assert_eq!(next_focusable(&single, None, true), Some(1));
+        assert_eq!(next_focusable(&single, Some(1), true), Some(1));
+        assert_eq!(next_focusable(&single, Some(1), false), Some(1));
+        assert_eq!(next_focusable(&single, Some(0), true), Some(1));
+        assert_eq!(next_focusable(&single, Some(0), false), Some(1));
+
+        // Every real section exposes at least one keyboard-focusable row.
+        for s in SECTIONS {
+            let rs = rows(s);
+            assert!(next_focusable(&rs, None, true).is_some(), "{s:?} has no focusable rows");
+        }
+    }
+
+    #[test]
+    fn scroll_to_reveal_keeps_focused_row_in_view() {
+        // Normal view: view_top = 36, view_h = 410, content_h = 1000.
+        assert_eq!(
+            scroll_to_reveal(0.0, 60.0, 108.0, 36.0, 410.0, 1000.0, 8.0),
+            0.0
+        );
+        // Row below the viewport scrolls just enough to show its bottom + margin.
+        let s = scroll_to_reveal(0.0, 500.0, 548.0, 36.0, 410.0, 1000.0, 8.0);
+        assert!((s - 110.0).abs() < 1e-4, "{s}");
+        // Row above the viewport scrolls up to show its top - margin.
+        let s = scroll_to_reveal(300.0, 60.0, 108.0, 36.0, 410.0, 1000.0, 8.0);
+        assert!((s - 16.0).abs() < 1e-4, "{s}");
+        // Clamped to the scrollable range.
+        assert_eq!(
+            scroll_to_reveal(0.0, 990.0, 1038.0, 36.0, 410.0, 1000.0, 8.0),
+            590.0
+        );
+        assert_eq!(
+            scroll_to_reveal(0.0, 10.0, 58.0, 36.0, 410.0, 300.0, 8.0),
+            0.0
+        );
+    }
+
+    #[test]
+    fn activation_mapping_covers_every_control_kind() {
+        let keys = [NavKey::Enter, NavKey::Space, NavKey::Left, NavKey::Right];
+        let map = |ctl: &Ctl| keys.map(|k| activation_for(ctl, k));
+
+        let toggle = Ctl::Toggle("/general/minimal");
+        assert_eq!(
+            map(&toggle),
+            [KeyAct::Toggle, KeyAct::Toggle, KeyAct::None, KeyAct::None]
+        );
+
+        let button = Ctl::Button("Check now", Action::CheckUpdates);
+        assert_eq!(
+            map(&button),
+            [
+                KeyAct::Button(Action::CheckUpdates),
+                KeyAct::Button(Action::CheckUpdates),
+                KeyAct::None,
+                KeyAct::None,
+            ]
+        );
+
+        let seg = Ctl::Seg("/display/monitorMode", MODE_OPTS);
+        assert_eq!(
+            map(&seg),
+            [KeyAct::Step(1), KeyAct::Step(1), KeyAct::Step(-1), KeyAct::Step(1)]
+        );
+        let empty_seg = Ctl::Seg("/x", &[]);
+        assert_eq!(map(&empty_seg), [KeyAct::None; 4]);
+
+        let drop = Ctl::Drop("/general/size", SIZE_OPTS);
+        assert_eq!(
+            map(&drop),
+            [
+                KeyAct::OpenDropdown,
+                KeyAct::OpenDropdown,
+                KeyAct::Step(-1),
+                KeyAct::Step(1),
+            ]
+        );
+        let empty_drop = Ctl::Drop("/x", &[]);
+        assert_eq!(map(&empty_drop), [KeyAct::None; 4]);
+
+        let monitor = Ctl::Monitor;
+        assert_eq!(
+            map(&monitor),
+            [
+                KeyAct::OpenDropdown,
+                KeyAct::OpenDropdown,
+                KeyAct::Step(-1),
+                KeyAct::Step(1),
+            ]
+        );
+
+        let text = Ctl::Text("/general/profileName", "Your name");
+        assert_eq!(
+            map(&text),
+            [KeyAct::FocusText, KeyAct::None, KeyAct::None, KeyAct::None]
+        );
+
+        let file = Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF");
+        assert_eq!(
+            map(&file),
+            [KeyAct::FocusText, KeyAct::BrowseFile, KeyAct::None, KeyAct::None]
+        );
+
+        let key = Ctl::ApiKey(KeyTarget::Gemini);
+        assert_eq!(
+            map(&key),
+            [
+                KeyAct::FocusKey(KeyTarget::Gemini),
+                KeyAct::None,
+                KeyAct::None,
+                KeyAct::None,
+            ]
+        );
+        let openai_key = Ctl::ApiKey(KeyTarget::OpenAi);
+        assert_eq!(
+            activation_for(&openai_key, NavKey::Enter),
+            KeyAct::FocusKey(KeyTarget::OpenAi)
+        );
+
+        let slider = Ctl::Slider {
+            path: "/dock/bar_size",
+            min: 36.0,
+            max: 80.0,
+            step: 2.0,
+            suffix: " px",
+        };
+        assert_eq!(
+            map(&slider),
+            [KeyAct::None, KeyAct::None, KeyAct::AdjustSlider(-1), KeyAct::AdjustSlider(1)]
+        );
+
+        let theme = Ctl::ThemeGrid("/dock/glass/theme");
+        assert_eq!(
+            map(&theme),
+            [
+                KeyAct::CycleTheme(1),
+                KeyAct::CycleTheme(1),
+                KeyAct::CycleTheme(-1),
+                KeyAct::CycleTheme(1),
+            ]
+        );
+
+        let pages = Ctl::Pages;
+        assert_eq!(
+            map(&pages),
+            [
+                KeyAct::PageToggle,
+                KeyAct::PageToggle,
+                KeyAct::PageMove(-1),
+                KeyAct::PageMove(1),
+            ]
+        );
+
+        for inert in [
+            Ctl::Info,
+            Ctl::KeyValue("Ctrl + Alt + Space"),
+            Ctl::Version,
+        ] {
+            assert!(!is_focusable(&inert));
+            assert_eq!(map(&inert), [KeyAct::None; 4]);
+        }
+        for focusable in [toggle, button, seg, drop, monitor, text, file, key, slider, theme, pages] {
+            assert!(is_focusable(&focusable));
+        }
+
+        // Non-focusable rows in every real section never produce an activation.
+        for s in SECTIONS {
+            for r in rows(s) {
+                if !is_focusable(&r.ctl) {
+                    for k in keys {
+                        assert_eq!(
+                            activation_for(&r.ctl, k),
+                            KeyAct::None,
+                            "inert row {:?} reacted to {k:?}",
+                            r.label
+                        );
+                    }
+                }
+            }
         }
     }
 }
