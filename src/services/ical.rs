@@ -159,7 +159,7 @@ struct Rrule {
 
 fn parse_weekday_token(tok: &str) -> Option<Weekday> {
     let code = if tok.len() >= 2 {
-        &tok[tok.len() - 2..]
+        tok.get(tok.len() - 2..)?
     } else {
         tok
     };
@@ -662,6 +662,34 @@ END:VCALENDAR";
         assert_eq!(events[2].start, "2026-05-08T09:30:00Z"); // Fri
         assert_eq!(events[3].start, "2026-05-11T09:30:00Z"); // Mon
         assert_eq!(events[4].start, "2026-05-13T09:30:00Z"); // Wed
+    }
+
+    #[test]
+    fn non_ascii_byday_token_is_ignored_without_panicking() {
+        let ics = "\
+BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:unicode-byday@neux
+SUMMARY:Standup
+DTSTART:20260504T093000Z
+DTEND:20260504T094500Z
+RRULE:FREQ=WEEKLY;BYDAY=キ,MO;COUNT=2
+END:VEVENT
+END:VCALENDAR";
+
+        let w_start = NaiveDate::from_ymd_opt(2026, 5, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let w_end = NaiveDate::from_ymd_opt(2026, 5, 31)
+            .unwrap()
+            .and_hms_opt(23, 59, 59)
+            .unwrap();
+
+        let events = parse_ics_in_window(ics, w_start, w_end);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].start, "2026-05-04T09:30:00Z");
+        assert_eq!(events[1].start, "2026-05-11T09:30:00Z");
     }
 
     #[test]

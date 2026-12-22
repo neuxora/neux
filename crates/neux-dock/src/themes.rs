@@ -425,32 +425,34 @@ pub fn parse_hex_rgba(hex: &str, default_alpha: f32) -> [f32; 4] {
     let trimmed = hex.trim().trim_start_matches('#');
     let parse_byte = |slice: &str| u8::from_str_radix(slice, 16).ok();
 
-    if trimmed.len() == 6 {
-        if let (Some(r), Some(g), Some(b)) = (
-            parse_byte(&trimmed[0..2]),
-            parse_byte(&trimmed[2..4]),
-            parse_byte(&trimmed[4..6]),
-        ) {
-            return [
-                r as f32 / 255.0,
-                g as f32 / 255.0,
-                b as f32 / 255.0,
-                default_alpha.clamp(0.0, 1.0),
-            ];
-        }
-    } else if trimmed.len() == 8 {
-        if let (Some(r), Some(g), Some(b), Some(a)) = (
-            parse_byte(&trimmed[0..2]),
-            parse_byte(&trimmed[2..4]),
-            parse_byte(&trimmed[4..6]),
-            parse_byte(&trimmed[6..8]),
-        ) {
-            return [
-                r as f32 / 255.0,
-                g as f32 / 255.0,
-                b as f32 / 255.0,
-                a as f32 / 255.0,
-            ];
+    if trimmed.is_ascii() {
+        if trimmed.len() == 6 {
+            if let (Some(r), Some(g), Some(b)) = (
+                parse_byte(&trimmed[0..2]),
+                parse_byte(&trimmed[2..4]),
+                parse_byte(&trimmed[4..6]),
+            ) {
+                return [
+                    r as f32 / 255.0,
+                    g as f32 / 255.0,
+                    b as f32 / 255.0,
+                    default_alpha.clamp(0.0, 1.0),
+                ];
+            }
+        } else if trimmed.len() == 8 {
+            if let (Some(r), Some(g), Some(b), Some(a)) = (
+                parse_byte(&trimmed[0..2]),
+                parse_byte(&trimmed[2..4]),
+                parse_byte(&trimmed[4..6]),
+                parse_byte(&trimmed[6..8]),
+            ) {
+                return [
+                    r as f32 / 255.0,
+                    g as f32 / 255.0,
+                    b as f32 / 255.0,
+                    a as f32 / 255.0,
+                ];
+            }
         }
     }
 
@@ -802,6 +804,14 @@ mod tests {
         let fallback = parse_hex_rgba("not-a-hex", 0.9);
         assert!((fallback[3] - 0.9).abs() < 0.001);
         assert!(fallback[2] > 0.9);
+
+        // Non-ASCII strings whose UTF-8 byte length is 6 or 8 must fall back, not panic.
+        let non_ascii6 = parse_hex_rgba("€€", 0.5);
+        assert!((non_ascii6[3] - 0.5).abs() < 0.001);
+        assert!(non_ascii6[2] > 0.9);
+        let non_ascii8 = parse_hex_rgba("€€ab", 0.5);
+        assert!((non_ascii8[3] - 0.5).abs() < 0.001);
+        assert!(non_ascii8[2] > 0.9);
     }
 
     #[test]

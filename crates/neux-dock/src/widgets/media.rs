@@ -238,7 +238,7 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
     let millis: u64 = match frac_str {
         Some(f) if f.len() == 1 => f.parse::<u64>().ok()? * 100,
         Some(f) if f.len() == 2 => f.parse::<u64>().ok()? * 10,
-        Some(f) if f.len() >= 3 => f[..3].parse::<u64>().ok()?,
+        Some(f) if f.len() >= 3 => f.get(..3)?.parse::<u64>().ok()?,
         _ => 0,
     };
     Some(minutes * 60_000 + seconds * 1_000 + millis)
@@ -797,5 +797,10 @@ mod tests {
 
         let ratio = DetachedPlayerState::scrub_seek_ratio(150.0, 100.0, 200.0);
         assert!((ratio - 0.25).abs() < 1e-4);
+
+        // Malformed non-ASCII fractional timestamps must be skipped, not panic.
+        player.load_lrc("[00:10.aキ]broken\n[00:10.25]ok\n");
+        assert_eq!(player.lyrics.len(), 1);
+        assert_eq!(player.lyrics[0].text, "ok");
     }
 }

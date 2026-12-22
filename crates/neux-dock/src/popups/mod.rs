@@ -388,6 +388,9 @@ impl PopupTheme {
 /// Parse a `#RRGGBB` or `#RRGGBBAA` hex string into normalized linear-ish RGBA floats.
 pub fn parse_hex_rgba(hex: &str) -> Option<[f32; 4]> {
     let trimmed = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if !trimmed.is_ascii() {
+        return None;
+    }
     match trimmed.len() {
         6 => {
             let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
@@ -1188,6 +1191,13 @@ impl PopupHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_hex_rgba_rejects_non_ascii_without_panicking() {
+        assert!(parse_hex_rgba("€€").is_none());
+        assert!(parse_hex_rgba("#€€ab").is_none());
+        assert!(parse_hex_rgba("#FF8000").is_some());
+    }
 
     #[test]
     fn placement_anchors_all_four_edges_and_clamps_to_monitor() {

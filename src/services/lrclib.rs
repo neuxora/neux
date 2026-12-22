@@ -86,7 +86,7 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
             } else if trimmed.len() == 2 {
                 trimmed.parse::<u64>().ok()? * 10
             } else {
-                trimmed[..3].parse::<u64>().ok()?
+                trimmed.get(..3)?.parse::<u64>().ok()?
             }
         }
         None => 0,
@@ -201,13 +201,17 @@ pub fn clean_artist_name(raw: &str) -> String {
     let mut s = raw.trim().to_string();
     for suffix in [" - Topic", " – Topic", " — Topic", " Official", " Music"] {
         if s.len() > suffix.len()
-            && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            && s.get(s.len() - suffix.len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
         {
             s.truncate(s.len() - suffix.len());
             s = s.trim().to_string();
         }
     }
-    if s.len() > 4 && s[s.len() - 4..].eq_ignore_ascii_case("vevo") {
+    if s.len() > 4
+        && s.get(s.len() - 4..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case("vevo"))
+    {
         s.truncate(s.len() - 4);
         s = s.trim().to_string();
     }
@@ -550,6 +554,16 @@ mod tests {
     }
 
     #[test]
+    fn multibyte_artist_names_do_not_panic_on_suffix_checks() {
+        assert_eq!(clean_artist_name("キabcd"), "キabcd");
+        assert_eq!(clean_artist_name("キabcdefg"), "キabcdefg");
+        assert_eq!(clean_artist_name("キab"), "キab");
+        assert_eq!(clean_artist_name("ヨルシカVEVO"), "ヨルシカ");
+        assert_eq!(clean_artist_name("幾田りら Official"), "幾田りら");
+        assert_eq!(clean_artist_name("キキ - Topic"), "キキ");
+    }
+
+    #[test]
     fn parses_and_sorts_lrc_timestamps() {
         let sample = "\
 [ar:Artist Name]
@@ -567,5 +581,10 @@ mod tests {
         assert_eq!(parsed[2].text, "Second line");
         assert_eq!(parsed[3].time_ms, 120_005);
         assert_eq!(parsed[3].text, "Chorus line");
+
+        // Malformed non-ASCII fractional timestamps must be skipped, not panic.
+        let mixed = parse_lrc("[00:10.aキ]broken\n[00:10.25]ok");
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].text, "ok");
     }
 }
