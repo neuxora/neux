@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
+use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, IDWriteTextLayout};
 
 use crate::render::compositor::{squircle_path, Seg};
 use crate::render::icon_anim::SymbolEffect;
@@ -354,10 +354,90 @@ pub struct Fmts {
     pub title: IDWriteTextFormat,
 }
 
+pub struct CachedSettingsLayout {
+    fmt: usize,
+    w_bits: u32,
+    h_bits: u32,
+    text: String,
+    layout: IDWriteTextLayout,
+}
+
+pub struct SettingsTextCache {
+    map: std::collections::HashMap<u64, Vec<CachedSettingsLayout>>,
+    len: usize,
+}
+
+impl SettingsTextCache {
+    pub fn new() -> Self {
+        Self {
+            map: std::collections::HashMap::new(),
+            len: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.len = 0;
+    }
+}
+
+pub struct CachedSettingsMeasure {
+    pub fmt: usize,
+    pub text: String,
+    pub width: f32,
+}
+
+impl CachedSettingsMeasure {
+    pub fn matches(&self, fmt: usize, s: &str) -> bool {
+        self.fmt == fmt && self.text == s
+    }
+}
+
+pub struct SettingsMeasureCache {
+    pub map: std::collections::HashMap<u64, Vec<CachedSettingsMeasure>>,
+    pub len: usize,
+}
+
+pub fn measure_key(fmt: usize, s: &str) -> u64 {
+    settings_text_hash(fmt, 0, 0, s)
+}
+
+impl SettingsMeasureCache {
+    pub fn new() -> Self {
+        Self {
+            map: std::collections::HashMap::new(),
+            len: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.len = 0;
+    }
+}
+
+fn settings_text_hash(fmt: usize, w_bits: u32, h_bits: u32, s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    mix(&fmt.to_le_bytes());
+    mix(&w_bits.to_le_bytes());
+    mix(&h_bits.to_le_bytes());
+    mix(s.as_bytes());
+    h
+}
+
 pub struct Painter<'a> {
     pub ctx: &'a ID2D1DeviceContext,
     pub factory: &'a ID2D1Factory1,
     pub brush: &'a ID2D1SolidColorBrush,
+    pub stroke: &'a ID2D1StrokeStyle,
+    pub dw: &'a windows::Win32::Graphics::DirectWrite::IDWriteFactory,
+    pub text_cache: &'a std::cell::RefCell<SettingsTextCache>,
     pub f: &'a Fmts,
     pub pal: SettingsPalette,
 }
@@ -438,11 +518,7 @@ impl Painter<'_> {
         let bounds = (r.x, r.y, r.right(), r.bottom());
         self.squircle(bounds, radii, 0.0, bg);
         self.stroke_squircle(bounds, radii, 0.0, Rgba::hex(0xFFFFFF, 0.24), 0.75);
-        crate::render::icons::draw_icon_on_ctx_animated(
-            self.ctx,
-            self.factory,
-            Some(self.brush),
-            None,
+        self.icon_animated(
             ic,
             (r.x + r.w * 0.5, r.y + r.h * 0.5),
             D4::SIDEBAR_ICON,
@@ -508,22 +584,107 @@ impl Painter<'_> {
         };
     }
 
+    pub fn icon(&self, ic: Icon, center: (f32, f32), size: f32, color: Rgba, alpha: f32) {
+        crate::render::icons::draw_icon_on_ctx_animated(
+            self.ctx,
+            self.factory,
+            Some(self.brush),
+            Some(self.stroke),
+            ic,
+            center,
+            size,
+            color,
+            alpha,
+            SymbolEffect::None,
+            0.0,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn icon_animated(
+        &self,
+        ic: Icon,
+        center: (f32, f32),
+        size: f32,
+        color: Rgba,
+        alpha: f32,
+        effect: SymbolEffect,
+        t: f32,
+        reduced_motion: bool,
+    ) {
+        crate::render::icons::draw_icon_on_ctx_animated(
+            self.ctx,
+            self.factory,
+            Some(self.brush),
+            Some(self.stroke),
+            ic,
+            center,
+            size,
+            color,
+            alpha,
+            effect,
+            t,
+            reduced_motion,
+        );
+    }
+
     pub fn text(&self, s: &str, r: Rect, fmt: &IDWriteTextFormat, c: Rgba) {
         if s.is_empty() {
             return;
         }
         self.color(c);
-        let wide: Vec<u16> = s.encode_utf16().collect();
+        let fmt_key = fmt as *const IDWriteTextFormat as usize;
+        let w_bits = r.w.to_bits();
+        let h_bits = r.h.to_bits();
+        let hash = settings_text_hash(fmt_key, w_bits, h_bits, s);
+        let cached = {
+            let cache = self.text_cache.borrow();
+            cache.map.get(&hash).and_then(|bucket| {
+                bucket
+                    .iter()
+                    .find(|e| {
+                        e.fmt == fmt_key
+                            && e.w_bits == w_bits
+                            && e.h_bits == h_bits
+                            && e.text == s
+                    })
+                    .map(|e| e.layout.clone())
+            })
+        };
+        let layout = match cached {
+            Some(l) => l,
+            None => {
+                let wide: Vec<u16> = s.encode_utf16().collect();
+                let Ok(layout) = (unsafe {
+                    self.dw
+                        .CreateTextLayout(&wide, fmt, r.w.max(0.001), r.h.max(0.001))
+                }) else {
+                    return;
+                };
+                let mut cache = self.text_cache.borrow_mut();
+                if cache.len >= 512 && !cache.map.contains_key(&hash) {
+                    cache.clear();
+                }
+                cache.map.entry(hash).or_default().push(CachedSettingsLayout {
+                    fmt: fmt_key,
+                    w_bits,
+                    h_bits,
+                    text: s.to_string(),
+                    layout: layout.clone(),
+                });
+                cache.len += 1;
+                layout
+            }
+        };
         unsafe {
-            self.ctx.DrawText(
-                &wide,
-                fmt,
-                &r.to_d2d(),
+            self.ctx.DrawTextLayout(
+                D2D_POINT_2F { x: r.x, y: r.y },
+                &layout,
                 self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            )
-        };
+            );
+        }
     }
 
     // ---- iOS 26 Liquid Glass capsule controls ----
@@ -706,9 +867,7 @@ impl Painter<'_> {
             col,
         );
         let chevron_col = if open { L::ACCENT } else { self.pal.text_dim };
-        crate::render::icons::draw_icon_on_ctx(
-            self.ctx,
-            self.factory,
+        self.icon(
             Icon::ChevronDown,
             (r.right() - 13.0, r.y + r.h * 0.5),
             10.5,
@@ -757,11 +916,7 @@ impl Painter<'_> {
                 } else {
                     (SymbolEffect::None, 0.0)
                 };
-                crate::render::icons::draw_icon_on_ctx_animated(
-                    self.ctx,
-                    self.factory,
-                    Some(self.brush),
-                    None,
+                self.icon_animated(
                     Icon::Check,
                     (r.x + 12.0, r.y + r.h * 0.5),
                     11.5,

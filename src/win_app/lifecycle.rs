@@ -296,6 +296,7 @@ pub fn run() -> Result<(), String> {
             anim_timer_active: false,
             start_time: Instant::now(),
             last_frame: Instant::now(),
+            last_render_end: Instant::now(),
             clock_text: String::new(),
             date_text: String::new(),
             header_date: String::new(),
@@ -762,8 +763,10 @@ unsafe extern "system" fn wnd_proc(
             WM_TIMER => {
                 match wparam.0 {
                     TIMER_ANIM => {
-                        app.tick_eyedropper();
-                        app.render_frame();
+                        if app.last_render_end.elapsed() >= std::time::Duration::from_millis(24) {
+                            app.tick_eyedropper();
+                            app.render_frame();
+                        }
                     }
                     TIMER_CLOCK => {
                         app.clock_ticks = app.clock_ticks.wrapping_add(1);

@@ -23,11 +23,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES1,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -87,7 +89,7 @@ use crate::platform::events::{AppEvent, EventBus, PreviewKind};
 use crate::platform::monitors::{enumerate_monitors, MonitorInfo};
 use crate::render::fonts::{self, ResolvedFonts};
 use crate::render::icon_anim::SymbolEffect;
-use crate::render::icons::{self, Icon};
+use crate::render::icons::Icon;
 use crate::render::motion::{Motion, MotionPreset};
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
@@ -99,7 +101,7 @@ use crate::services::store::SettingsStore;
 use crate::services::updater::{self, ReleaseInfo, UpdateStatus};
 use controls::{
     clamp_scroll, edit_text, mask, popup_rect, reorder, row_index_at, slider_value_to_x,
-    slider_x_to_value, Fmts, Painter, Rect, SettingsPalette,
+    slider_x_to_value, Fmts, Painter, Rect, SettingsMeasureCache, SettingsPalette, SettingsTextCache,
 };
 use sections::{
     Action, Ctl, Hit, KeyAct, KeyTarget, NavKey, PreviewMode, Row, RowLayout, Section, SECTIONS,
@@ -347,6 +349,9 @@ struct Gfx {
     factory: ID2D1Factory1,
     dw: IDWriteFactory,
     brush: ID2D1SolidColorBrush,
+    stroke: ID2D1StrokeStyle,
+    text_cache: RefCell<SettingsTextCache>,
+    measure_cache: RefCell<SettingsMeasureCache>,
     fonts: ResolvedFonts,
     fmts: Fmts,
     logo: Option<ID2D1Bitmap>,
@@ -464,6 +469,23 @@ impl Gfx {
             let brush = ctx
                 .CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)
                 .map_err(|e| format!("CreateSolidColorBrush: {e}"))?;
+            let stroke = d2d_factory
+                .CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES1 {
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        dashCap: D2D1_CAP_STYLE_ROUND,
+                        lineJoin: D2D1_LINE_JOIN_ROUND,
+                        miterLimit: 10.0,
+                        dashStyle: D2D1_DASH_STYLE_SOLID,
+                        dashOffset: 0.0,
+                        transformType: windows::Win32::Graphics::Direct2D::D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+                    },
+                    None,
+                )
+                .map_err(|e| format!("CreateStrokeStyle: {e}"))?
+                .cast::<ID2D1StrokeStyle>()
+                .map_err(|e| format!("cast stroke: {e}"))?;
 
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
@@ -493,6 +515,9 @@ impl Gfx {
                 factory: d2d_factory,
                 dw,
                 brush,
+                stroke,
+                text_cache: RefCell::new(SettingsTextCache::new()),
+                measure_cache: RefCell::new(SettingsMeasureCache::new()),
                 fonts,
                 fmts,
                 logo,
@@ -506,6 +531,8 @@ impl Gfx {
         if self.fonts.set_preference(&self.dw, pref) {
             if let Ok(fmts) = build_fmts(&self.fonts, &self.dw) {
                 self.fmts = fmts;
+                self.text_cache.borrow_mut().clear();
+                self.measure_cache.borrow_mut().clear();
                 return true;
             }
         }
@@ -516,17 +543,35 @@ impl Gfx {
         if s.is_empty() {
             return 0.0;
         }
+        let fmt_key = fmt as *const IDWriteTextFormat as usize;
+        let hash = controls::measure_key(fmt_key, s);
+        if let Some(bucket) = self.measure_cache.borrow().map.get(&hash) {
+            if let Some(e) = bucket.iter().find(|e| e.matches(fmt_key, s)) {
+                return e.width;
+            }
+        }
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
             let Ok(layout) = self.dw.CreateTextLayout(&wide, fmt, 1000.0, 100.0) else {
                 return s.chars().count() as f32 * 7.5;
             };
             let mut metrics = DWRITE_TEXT_METRICS::default();
-            if layout.GetMetrics(&mut metrics).is_ok() {
+            let width = if layout.GetMetrics(&mut metrics).is_ok() {
                 metrics.widthIncludingTrailingWhitespace
             } else {
                 s.chars().count() as f32 * 7.5
+            };
+            let mut cache = self.measure_cache.borrow_mut();
+            if cache.len >= 512 && !cache.map.contains_key(&hash) {
+                cache.clear();
             }
+            cache.map.entry(hash).or_default().push(controls::CachedSettingsMeasure {
+                fmt: fmt_key,
+                text: s.to_string(),
+                width,
+            });
+            cache.len += 1;
+            width
         }
     }
 
@@ -2419,11 +2464,7 @@ impl Win {
             Some(t) => (SymbolEffect::Bounce, t),
             None => (SymbolEffect::None, 0.0),
         };
-        icons::draw_icon_on_ctx_animated(
-            p.ctx,
-            p.factory,
-            Some(p.brush),
-            None,
+        p.icon_animated(
             Icon::Search,
             (sr.x + 15.0, sr.y + sr.h * 0.5),
             12.5,
@@ -2686,6 +2727,9 @@ impl Win {
             ctx: &self.gfx.ctx,
             factory: &self.gfx.factory,
             brush: &self.gfx.brush,
+            stroke: &self.gfx.stroke,
+            dw: &self.gfx.dw,
+            text_cache: &self.gfx.text_cache,
             f: &self.gfx.fmts,
             pal,
         };
@@ -3019,9 +3063,7 @@ impl Win {
                             &p.f.label_right,
                             self.hc_palette.window_text,
                         );
-                        icons::draw_icon_on_ctx(
-                            p.ctx,
-                            p.factory,
+                        p.icon(
                             Icon::ChevronDown,
                             (rect.right() - 13.0, rect.y + rect.h * 0.5),
                             10.5,

@@ -254,6 +254,7 @@ struct DockApp {
     ios_icons: IosIconCache,
     widgets: WidgetRegistry,
     media_album_art: Option<(u64, u32, u32, Vec<u8>)>,
+    media_art_hash: Option<u64>,
     media_ambient_palette: AmbientPalette,
     weather_condition: WeatherCondition,
     popups: PopupHost,
