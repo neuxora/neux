@@ -1069,8 +1069,8 @@ pub enum Hit {
     PageRow(usize),
     PageToggle(usize),
     KeyField(usize),
-    KeySave,
-    KeyRemove,
+    KeySave(KeyTarget),
+    KeyRemove(KeyTarget),
     Button(usize),
     ThemeSwatch(usize, usize),
 }
@@ -1160,16 +1160,16 @@ pub fn hit_test_with_drop_w(
                     }
                 }
             }
-            Ctl::ApiKey(_) => {
+            Ctl::ApiKey(kind) => {
                 let (field, save, remove) = key_rects(*l);
                 if field.contains(cx, cy) {
                     return Some(Hit::KeyField(i));
                 }
                 if save.contains(cx, cy) {
-                    return Some(Hit::KeySave);
+                    return Some(Hit::KeySave(kind));
                 }
                 if remove.contains(cx, cy) {
-                    return Some(Hit::KeyRemove);
+                    return Some(Hit::KeyRemove(kind));
                 }
             }
             _ => {}
@@ -1244,6 +1244,32 @@ mod tests {
             assert!(
                 rows.iter().any(|r| matches!(r.ctl, Ctl::Text(p, _) if p == path)),
                 "missing {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn ask_key_buttons_hit_carry_their_provider() {
+        let rs = rows(Section::Widgets);
+        let (lay, _) = layout_rows(&rs);
+        let n = |_i: usize| 0usize;
+        for (target, label) in [
+            (KeyTarget::Gemini, "Gemini API key"),
+            (KeyTarget::OpenAi, "OpenAI-compatible API key"),
+        ] {
+            let idx = rs.iter().position(|r| r.label == label).unwrap();
+            let (field, save, remove) = key_rects(lay[idx]);
+            assert_eq!(
+                hit_test(&rs, &lay, &n, None, field.x + 4.0, field.y + 4.0, 3000.0),
+                Some(Hit::KeyField(idx))
+            );
+            assert_eq!(
+                hit_test(&rs, &lay, &n, None, save.x + 4.0, save.y + 4.0, 3000.0),
+                Some(Hit::KeySave(target))
+            );
+            assert_eq!(
+                hit_test(&rs, &lay, &n, None, remove.x + 4.0, remove.y + 4.0, 3000.0),
+                Some(Hit::KeyRemove(target))
             );
         }
     }

@@ -1090,14 +1090,18 @@ impl Win {
         self.openai_key_saved = dpapi::has_key_at(&dpapi::openai_key_path());
     }
 
-    fn save_key(&mut self) {
+    fn save_key(&mut self, target: KeyTarget) {
+        if self.key_target != target {
+            self.status = "Click the key field first".to_string();
+            return;
+        }
         let typed = std::mem::take(&mut self.key_buf);
         if typed.trim().is_empty() {
             self.status = "Paste a key first".to_string();
             return;
         }
         // DPAPI only: the key never touches settings.json.
-        let res = match self.key_target {
+        let res = match target {
             KeyTarget::Gemini => dpapi::save_ai_key(&typed),
             KeyTarget::OpenAi => dpapi::save_openai_key(&typed),
         };
@@ -1109,9 +1113,11 @@ impl Win {
         self.key_focus = false;
     }
 
-    fn remove_key(&mut self) {
-        self.key_buf.clear();
-        let res = match self.key_target {
+    fn remove_key(&mut self, target: KeyTarget) {
+        if self.key_target == target {
+            self.key_buf.clear();
+        }
+        let res = match target {
             KeyTarget::Gemini => dpapi::save_ai_key(""),
             KeyTarget::OpenAi => dpapi::save_openai_key(""),
         };
@@ -1444,14 +1450,14 @@ impl Win {
                     Ctl::ApiKey(k) => k,
                     _ => KeyTarget::Gemini,
                 };
-                if !self.key_focus || self.key_target != target {
+                if self.key_target != target {
                     self.key_buf.clear();
                 }
                 self.key_target = target;
                 self.key_focus = true;
             }
-            Some(Hit::KeySave) => self.save_key(),
-            Some(Hit::KeyRemove) => self.remove_key(),
+            Some(Hit::KeySave(target)) => self.save_key(target),
+            Some(Hit::KeyRemove(target)) => self.remove_key(target),
             Some(Hit::Button(i)) => match self.rows[i].ctl {
                 Ctl::Button(_, Action::CheckUpdates) => {
                     self.start_update_check();
@@ -1572,7 +1578,7 @@ impl Win {
                     self.search_focus = false;
                 }
             } else if self.key_focus {
-                self.save_key();
+                self.save_key(self.key_target);
             } else {
                 self.commit_text();
             }
@@ -2349,8 +2355,8 @@ impl Win {
                     let focused = self.key_focus && self.key_target == kind;
                     let shown = if focused { mask(&self.key_buf) } else { String::new() };
                     p.text_field(field, &shown, placeholder, focused);
-                    let hs = matches!(hover, Some(Hit::KeySave));
-                    let hr = matches!(hover, Some(Hit::KeyRemove));
+                    let hs = matches!(hover, Some(Hit::KeySave(_)));
+                    let hr = matches!(hover, Some(Hit::KeyRemove(_)));
                     p.button(save, "Save", hs, true, false);
                     p.button(remove, "Remove", hr, false, true);
                     continue;

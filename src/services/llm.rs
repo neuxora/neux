@@ -171,15 +171,28 @@ pub fn parse_openai_response(v: &Value) -> Result<String, String> {
     Ok(text.trim().to_string())
 }
 
+/// One parsed stream line: optional text delta plus whether the provider signalled completion.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StreamEvent {
+    pub delta: Option<String>,
+    pub done: bool,
+}
+
 /// Parse one SSE line from an OpenAI-compatible stream (`data: {...}` / `data: [DONE]`).
-pub fn parse_openai_sse_line(line: &str) -> Result<Option<String>, String> {
+pub fn parse_openai_sse_line(line: &str) -> Result<StreamEvent, String> {
     let line = line.trim();
     let Some(rest) = line.strip_prefix("data:") else {
-        return Ok(None);
+        return Ok(StreamEvent::default());
     };
     let data = rest.trim();
-    if data.is_empty() || data == "[DONE]" {
-        return Ok(None);
+    if data.is_empty() {
+        return Ok(StreamEvent::default());
+    }
+    if data == "[DONE]" {
+        return Ok(StreamEvent {
+            delta: None,
+            done: true,
+        });
     }
     let v: Value = serde_json::from_str(data).map_err(|e| format!("Invalid stream chunk: {e}"))?;
     if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
@@ -192,18 +205,17 @@ pub fn parse_openai_sse_line(line: &str) -> Result<Option<String>, String> {
         .pointer("/choices/0/delta/content")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if delta.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(delta.to_string()))
-    }
+    Ok(StreamEvent {
+        delta: (!delta.is_empty()).then(|| delta.to_string()),
+        done: false,
+    })
 }
 
 /// Parse one NDJSON line from an Ollama `/api/chat` stream.
-pub fn parse_ollama_ndjson_line(line: &str) -> Result<Option<String>, String> {
+pub fn parse_ollama_ndjson_line(line: &str) -> Result<StreamEvent, String> {
     let line = line.trim();
     if line.is_empty() {
-        return Ok(None);
+        return Ok(StreamEvent::default());
     }
     let v: Value = serde_json::from_str(line).map_err(|e| format!("Invalid stream chunk: {e}"))?;
     if let Some(err) = v.get("error").and_then(Value::as_str) {
@@ -213,11 +225,11 @@ pub fn parse_ollama_ndjson_line(line: &str) -> Result<Option<String>, String> {
         .pointer("/message/content")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if delta.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(delta.to_string()))
-    }
+    let done = v.get("done").and_then(Value::as_bool).unwrap_or(false);
+    Ok(StreamEvent {
+        delta: (!delta.is_empty()).then(|| delta.to_string()),
+        done,
+    })
 }
 
 /// Split complete newline-terminated lines out of a byte buffer, trimming `\r\n` and skipping blanks.
@@ -271,7 +283,7 @@ fn http_error(provider: &str, status: u16, body: &str) -> String {
 async fn read_stream(
     mut resp: reqwest::Response,
     provider: &str,
-    parse_line: fn(&str) -> Result<Option<String>, String>,
+    parse_line: fn(&str) -> Result<StreamEvent, String>,
     on_delta: &mut (dyn FnMut(String) + Send),
 ) -> Result<String, String> {
     let status = resp.status();
@@ -281,27 +293,41 @@ async fn read_stream(
     }
     let mut buf: Vec<u8> = Vec::new();
     let mut full = String::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("Stream error: {e}"))?
-    {
+    let mut done = false;
+    while !done {
+        let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Stream error: {e}"))?
+        else {
+            break;
+        };
         buf.extend_from_slice(&chunk);
         for line in take_lines(&mut buf) {
-            if let Some(delta) = parse_line(&line)? {
+            let ev = parse_line(&line)?;
+            if let Some(delta) = ev.delta {
                 full.push_str(&delta);
                 on_delta(delta);
+            }
+            if ev.done {
+                done = true;
+                break;
             }
         }
     }
-    if !buf.is_empty() {
+    if !done && !buf.is_empty() {
         let tail = String::from_utf8_lossy(&buf).trim().to_string();
         if !tail.is_empty() {
-            if let Some(delta) = parse_line(&tail)? {
+            let ev = parse_line(&tail)?;
+            if let Some(delta) = ev.delta {
                 full.push_str(&delta);
                 on_delta(delta);
             }
+            done = ev.done;
         }
+    }
+    if !done {
+        return Err(format!("{provider} stream ended before completion"));
     }
     let text = full.trim().to_string();
     if text.is_empty() {
@@ -548,19 +574,26 @@ mod tests {
     #[test]
     fn parses_openai_sse_lines() {
         let line = r#"data: {"choices":[{"delta":{"content":"Hel"}}]}"#;
-        assert_eq!(parse_openai_sse_line(line).unwrap().as_deref(), Some("Hel"));
+        let ev = parse_openai_sse_line(line).unwrap();
+        assert_eq!(ev.delta.as_deref(), Some("Hel"));
+        assert!(!ev.done);
+        let ev = parse_openai_sse_line(r#"data:{"choices":[{"delta":{"content":"lo"}}]}"#).unwrap();
+        assert_eq!(ev.delta.as_deref(), Some("lo"));
+        assert!(!ev.done);
+        let ev = parse_openai_sse_line("data: [DONE]").unwrap();
+        assert_eq!(ev.delta, None);
+        assert!(ev.done);
         assert_eq!(
-            parse_openai_sse_line(r#"data:{"choices":[{"delta":{"content":"lo"}}]}"#)
-                .unwrap()
-                .as_deref(),
-            Some("lo")
+            parse_openai_sse_line(": keep-alive").unwrap(),
+            StreamEvent::default()
         );
-        assert_eq!(parse_openai_sse_line("data: [DONE]").unwrap(), None);
-        assert_eq!(parse_openai_sse_line(": keep-alive").unwrap(), None);
-        assert_eq!(parse_openai_sse_line("event: message").unwrap(), None);
+        assert_eq!(
+            parse_openai_sse_line("event: message").unwrap(),
+            StreamEvent::default()
+        );
         assert_eq!(
             parse_openai_sse_line(r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#).unwrap(),
-            None
+            StreamEvent::default()
         );
         assert_eq!(
             parse_openai_sse_line(r#"data: {"error":{"message":"rate limited"}}"#).unwrap_err(),
@@ -572,20 +605,24 @@ mod tests {
     #[test]
     fn parses_ollama_ndjson_lines() {
         let line = r#"{"message":{"role":"assistant","content":"Hi"},"done":false}"#;
-        assert_eq!(
-            parse_ollama_ndjson_line(line).unwrap().as_deref(),
-            Some("Hi")
-        );
-        assert_eq!(
-            parse_ollama_ndjson_line(r#"{"message":{"content":""},"done":true}"#).unwrap(),
-            None
-        );
+        let ev = parse_ollama_ndjson_line(line).unwrap();
+        assert_eq!(ev.delta.as_deref(), Some("Hi"));
+        assert!(!ev.done);
+        let ev = parse_ollama_ndjson_line(r#"{"message":{"content":""},"done":true}"#).unwrap();
+        assert_eq!(ev.delta, None);
+        assert!(ev.done);
+        let ev = parse_ollama_ndjson_line(r#"{"message":{"content":"end"},"done":true}"#).unwrap();
+        assert_eq!(ev.delta.as_deref(), Some("end"));
+        assert!(ev.done);
         assert_eq!(
             parse_ollama_ndjson_line(r#"{"error":"boom"}"#).unwrap_err(),
             "boom"
         );
         assert!(parse_ollama_ndjson_line("{oops").is_err());
-        assert_eq!(parse_ollama_ndjson_line("  ").unwrap(), None);
+        assert_eq!(
+            parse_ollama_ndjson_line("  ").unwrap(),
+            StreamEvent::default()
+        );
     }
 
     #[test]
@@ -781,6 +818,56 @@ mod tests {
             .unwrap();
         assert_eq!(text, "full reply");
         assert!(deltas.is_empty());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn truncated_stream_without_done_signal_is_an_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut stream).await;
+            let ndjson = "{\"message\":{\"content\":\"partial\"},\"done\":false}\n";
+            write_http_response(&mut stream, "200 OK", "application/x-ndjson", ndjson).await;
+        });
+        let cfg = LlmConfig {
+            provider: Provider::Ollama,
+            ollama_url: format!("http://{addr}"),
+            ..LlmConfig::default()
+        };
+        let mut deltas = Vec::new();
+        let mut emit = |d: String| deltas.push(d);
+        let err = complete(&cfg, "sys", &[], "hi", None, &mut emit)
+            .await
+            .unwrap_err();
+        assert!(err.contains("before completion"), "{err}");
+        assert_eq!(deltas, vec!["partial"]);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn truncated_openai_sse_without_done_line_is_an_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut stream).await;
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+            write_http_response(&mut stream, "200 OK", "text/event-stream", sse).await;
+        });
+        let cfg = LlmConfig {
+            provider: Provider::OpenAi,
+            openai_url: format!("http://{addr}/v1"),
+            ..LlmConfig::default()
+        };
+        let mut deltas = Vec::new();
+        let mut emit = |d: String| deltas.push(d);
+        let err = complete(&cfg, "sys", &[], "hi", None, &mut emit)
+            .await
+            .unwrap_err();
+        assert!(err.contains("before completion"), "{err}");
+        assert_eq!(deltas, vec!["partial"]);
         server.await.unwrap();
     }
 }
