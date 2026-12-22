@@ -1,6 +1,8 @@
 //! 13 original Neux / macOS Tahoe Glass, Stone, and Solid themes for Neux Dock.
 
 use crate::{DockGlassConfig, DockThemePreset, GlassParams};
+use serde::{Serialize, Serializer};
+use serde_json::Value;
 
 /// High-level visual material category for a Dock theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +134,31 @@ pub const ALL_THEMES: [DockThemePreset; 13] = [
     DockThemePreset::SnowSolid,
     DockThemePreset::NordSolid,
 ];
+
+/// Canonical snake_case id for a built-in Dock theme preset.
+/// Matches `DOCK_THEMES` in Settings and the serde representation in `settings.json`.
+pub const fn preset_id(preset: DockThemePreset) -> &'static str {
+    match preset {
+        DockThemePreset::TahoeClear => "tahoe_clear",
+        DockThemePreset::TahoeFrosted => "tahoe_frosted",
+        DockThemePreset::ObsidianGlass => "obsidian_glass",
+        DockThemePreset::AuroraGlass => "aurora_glass",
+        DockThemePreset::SakuraGlass => "sakura_glass",
+        DockThemePreset::OceanGlass => "ocean_glass",
+        DockThemePreset::WarmStone => "warm_stone",
+        DockThemePreset::SlateStone => "slate_stone",
+        DockThemePreset::Sandstone => "sandstone",
+        DockThemePreset::GraphiteSolid => "graphite_solid",
+        DockThemePreset::MidnightSolid => "midnight_solid",
+        DockThemePreset::SnowSolid => "snow_solid",
+        DockThemePreset::NordSolid => "nord_solid",
+    }
+}
+
+/// Resolve a canonical theme preset id to its built-in preset.
+pub fn preset_from_id(id: &str) -> Option<DockThemePreset> {
+    ALL_THEMES.iter().copied().find(|p| preset_id(*p) == id)
+}
 
 /// Return the optical palette for any of the 13 built-in Dock theme presets.
 pub const fn palette_for(preset: DockThemePreset) -> DockThemePalette {
@@ -383,6 +410,15 @@ pub fn all_palettes() -> Vec<DockThemePalette> {
     ALL_THEMES.iter().copied().map(palette_for).collect()
 }
 
+/// Normalize a `#RRGGBB` hex color to uppercase. Returns `None` for any other shape.
+pub fn normalize_hex_rgb(hex: &str) -> Option<String> {
+    let digits = hex.trim().strip_prefix('#')?;
+    if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", digits.to_ascii_uppercase()))
+}
+
 /// Parse `#RRGGBB` or `#RRGGBBAA` hex color strings into normalized `[r, g, b, a]`.
 /// Falls back to macOS sky accent `#5AC8FA` on invalid input.
 pub fn parse_hex_rgba(hex: &str, default_alpha: f32) -> [f32; 4] {
@@ -419,6 +455,232 @@ pub fn parse_hex_rgba(hex: &str, default_alpha: f32) -> [f32; 4] {
     }
 
     [0.353, 0.784, 0.980, default_alpha.clamp(0.0, 1.0)]
+}
+
+/// Portable Dock theme file format identifier.
+pub const THEME_FILE_FORMAT: &str = "neux-theme";
+/// Current portable Dock theme file version.
+pub const THEME_FILE_VERSION: u32 = 1;
+/// Fallback accent color used when exporting a config with an invalid accent hex.
+pub const DEFAULT_ACCENT_HEX: &str = "#5AC8FA";
+
+/// Portable, optics-only Dock theme payload (`neux-theme.json`).
+///
+/// Contains only the visual Dock glass fields; custom icons, pinned apps, widget order and
+/// other settings are intentionally excluded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeFile {
+    pub name: Option<String>,
+    pub theme: DockThemePreset,
+    pub frost: f32,
+    pub refraction: f32,
+    pub clarity: f32,
+    pub rim_intensity: f32,
+    pub vibrancy: f32,
+    pub opacity: f32,
+    pub accent_hex: String,
+}
+
+#[derive(Serialize)]
+struct ThemeFileWire<'a> {
+    format: &'static str,
+    version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<&'a str>,
+    theme: DockThemePreset,
+    frost: f32,
+    refraction: f32,
+    clarity: f32,
+    rim_intensity: f32,
+    vibrancy: f32,
+    opacity: f32,
+    accent_hex: &'a str,
+}
+
+fn clamp_unit(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+impl Serialize for ThemeFile {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let accent = normalize_hex_rgb(&self.accent_hex).ok_or_else(|| {
+            <S::Error as serde::ser::Error>::custom(format!(
+                "invalid accent_hex `{}` (expected #RRGGBB)",
+                self.accent_hex
+            ))
+        })?;
+        let name = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        ThemeFileWire {
+            format: THEME_FILE_FORMAT,
+            version: THEME_FILE_VERSION,
+            name,
+            theme: self.theme,
+            frost: clamp_unit(self.frost),
+            refraction: clamp_unit(self.refraction),
+            clarity: clamp_unit(self.clarity),
+            rim_intensity: clamp_unit(self.rim_intensity),
+            vibrancy: clamp_unit(self.vibrancy),
+            opacity: clamp_unit(self.opacity),
+            accent_hex: &accent,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl ThemeFile {
+    /// Build a portable theme from the active Dock glass config.
+    pub fn from_glass(config: &DockGlassConfig, name: Option<&str>) -> Self {
+        Self {
+            name: name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            theme: config.theme,
+            frost: clamp_unit(config.frost),
+            refraction: clamp_unit(config.refraction),
+            clarity: clamp_unit(config.clarity),
+            rim_intensity: clamp_unit(config.rim_intensity),
+            vibrancy: clamp_unit(config.vibrancy),
+            opacity: clamp_unit(config.opacity),
+            accent_hex: normalize_hex_rgb(&config.accent_hex)
+                .unwrap_or_else(|| DEFAULT_ACCENT_HEX.to_string()),
+        }
+    }
+
+    /// Serialize this theme as pretty-printed `neux-theme` JSON.
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| format!("serialize theme failed: {e}"))
+    }
+
+    /// Parse and validate a `neux-theme` JSON document.
+    ///
+    /// Numeric optics are clamped to `0.0..=1.0`, `accent_hex` is normalized to uppercase
+    /// `#RRGGBB`, and unknown presets/formats/versions are rejected with a clear error.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let value: Value =
+            serde_json::from_str(raw).map_err(|e| format!("invalid theme JSON: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "theme JSON root must be an object".to_string())?;
+
+        let format = obj
+            .get("format")
+            .ok_or_else(|| "missing field `format`".to_string())?
+            .as_str()
+            .ok_or_else(|| "`format` must be a string".to_string())?;
+        if format != THEME_FILE_FORMAT {
+            return Err(format!(
+                "unsupported theme format `{format}` (expected `{THEME_FILE_FORMAT}`)"
+            ));
+        }
+
+        let version = obj
+            .get("version")
+            .ok_or_else(|| "missing field `version`".to_string())?
+            .as_u64()
+            .ok_or_else(|| "`version` must be a positive integer".to_string())?;
+        if version != THEME_FILE_VERSION as u64 {
+            return Err(format!(
+                "unsupported theme version {version} (supported: {THEME_FILE_VERSION})"
+            ));
+        }
+
+        let name = match obj.get("name") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            Some(_) => return Err("`name` must be a string".to_string()),
+        };
+
+        let theme_id = obj
+            .get("theme")
+            .ok_or_else(|| "missing field `theme`".to_string())?
+            .as_str()
+            .ok_or_else(|| "`theme` must be a string".to_string())?;
+        let theme = preset_from_id(theme_id).ok_or_else(|| {
+            let known = ALL_THEMES
+                .iter()
+                .map(|p| preset_id(*p))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("unknown theme preset `{theme_id}` (expected one of: {known})")
+        })?;
+
+        let frost = parse_unit_field(obj, "frost")?;
+        let refraction = parse_unit_field(obj, "refraction")?;
+        let clarity = parse_unit_field(obj, "clarity")?;
+        let rim_intensity = parse_unit_field(obj, "rim_intensity")?;
+        let vibrancy = parse_unit_field(obj, "vibrancy")?;
+        let opacity = parse_unit_field(obj, "opacity")?;
+
+        let accent_raw = obj
+            .get("accent_hex")
+            .ok_or_else(|| "missing field `accent_hex`".to_string())?
+            .as_str()
+            .ok_or_else(|| "`accent_hex` must be a string".to_string())?;
+        let accent_hex = normalize_hex_rgb(accent_raw)
+            .ok_or_else(|| format!("invalid accent_hex `{accent_raw}` (expected #RRGGBB)"))?;
+
+        Ok(Self {
+            name,
+            theme,
+            frost,
+            refraction,
+            clarity,
+            rim_intensity,
+            vibrancy,
+            opacity,
+            accent_hex,
+        })
+    }
+
+    /// Apply only the optical fields to a Dock glass config, preserving custom icons.
+    pub fn apply_to_glass(&self, glass: &mut DockGlassConfig) {
+        glass.theme = self.theme;
+        glass.frost = self.frost;
+        glass.refraction = self.refraction;
+        glass.clarity = self.clarity;
+        glass.rim_intensity = self.rim_intensity;
+        glass.vibrancy = self.vibrancy;
+        glass.opacity = self.opacity;
+        glass.accent_hex = self.accent_hex.clone();
+    }
+}
+
+fn parse_unit_field(obj: &serde_json::Map<String, Value>, field: &str) -> Result<f32, String> {
+    let value = obj
+        .get(field)
+        .ok_or_else(|| format!("missing field `{field}`"))?;
+    let num = value
+        .as_f64()
+        .ok_or_else(|| format!("`{field}` must be a number"))?;
+    if !num.is_finite() {
+        return Err(format!("`{field}` must be a finite number"));
+    }
+    Ok(num.clamp(0.0, 1.0) as f32)
+}
+
+/// Serialize the active Dock glass optics as a portable `neux-theme` JSON document.
+pub fn serialize_theme_file(config: &DockGlassConfig, name: Option<&str>) -> Result<String, String> {
+    ThemeFile::from_glass(config, name).to_json()
+}
+
+/// Parse and validate a portable `neux-theme` JSON document.
+pub fn parse_theme_file(raw: &str) -> Result<ThemeFile, String> {
+    ThemeFile::parse(raw)
 }
 
 /// Combine a user's `DockGlassConfig` sliders with the selected `DockThemePalette`
@@ -599,5 +861,291 @@ mod tests {
                 assert!(luma(t.tooltip_bg) < 0.25);
             }
         }
+    }
+
+    fn sample_theme_value() -> Value {
+        serde_json::json!({
+            "format": "neux-theme",
+            "version": 1,
+            "name": "Aurora Custom",
+            "theme": "aurora_glass",
+            "frost": 0.35,
+            "refraction": 0.55,
+            "clarity": 0.75,
+            "rim_intensity": 0.65,
+            "vibrancy": 0.85,
+            "opacity": 0.9,
+            "accent_hex": "#a1b2c3"
+        })
+    }
+
+    #[test]
+    fn preset_ids_match_serde_and_resolve_both_ways() {
+        for preset in ALL_THEMES {
+            let id = preset_id(preset);
+            assert_eq!(preset_from_id(id), Some(preset));
+            let serialized = serde_json::to_string(&preset).unwrap();
+            assert_eq!(serialized, format!("\"{id}\""));
+        }
+        assert_eq!(preset_from_id("not_a_theme"), None);
+        assert_eq!(preset_from_id("Tahoe_Clear"), None);
+    }
+
+    #[test]
+    fn theme_file_roundtrip_preserves_optics_and_excludes_private_fields() {
+        let mut cfg = DockGlassConfig::default();
+        cfg.theme = DockThemePreset::AuroraGlass;
+        cfg.frost = 0.35;
+        cfg.refraction = 0.55;
+        cfg.clarity = 0.75;
+        cfg.rim_intensity = 0.65;
+        cfg.vibrancy = 0.85;
+        cfg.opacity = 0.9;
+        cfg.accent_hex = "#a1b2c3".to_string();
+        cfg.custom_start_icon = Some("C:\\icons\\start.png".to_string());
+        cfg.custom_app_icons
+            .insert("notepad".to_string(), "C:\\icons\\notepad.png".to_string());
+
+        let json = serialize_theme_file(&cfg, Some("Aurora Custom")).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["format"], "neux-theme");
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["name"], "Aurora Custom");
+        assert_eq!(value["theme"], "aurora_glass");
+        assert_eq!(value["accent_hex"], "#A1B2C3");
+        assert!(value.get("custom_start_icon").is_none());
+        assert!(value.get("custom_app_icons").is_none());
+
+        let parsed = parse_theme_file(&json).unwrap();
+        assert_eq!(parsed.name.as_deref(), Some("Aurora Custom"));
+        assert_eq!(parsed.theme, DockThemePreset::AuroraGlass);
+        assert_eq!(parsed.frost, 0.35);
+        assert_eq!(parsed.refraction, 0.55);
+        assert_eq!(parsed.clarity, 0.75);
+        assert_eq!(parsed.rim_intensity, 0.65);
+        assert_eq!(parsed.vibrancy, 0.85);
+        assert_eq!(parsed.opacity, 0.9);
+        assert_eq!(parsed.accent_hex, "#A1B2C3");
+
+        let mut target = DockGlassConfig::default();
+        target.custom_start_icon = Some("D:\\keep\\start.png".to_string());
+        target
+            .custom_app_icons
+            .insert("calc".to_string(), "D:\\keep\\calc.png".to_string());
+        parsed.apply_to_glass(&mut target);
+        assert_eq!(target.theme, DockThemePreset::AuroraGlass);
+        assert_eq!(target.frost, 0.35);
+        assert_eq!(target.accent_hex, "#A1B2C3");
+        assert_eq!(target.custom_start_icon.as_deref(), Some("D:\\keep\\start.png"));
+        assert_eq!(
+            target.custom_app_icons.get("calc").map(String::as_str),
+            Some("D:\\keep\\calc.png")
+        );
+        assert!(!target.custom_app_icons.contains_key("notepad"));
+    }
+
+    #[test]
+    fn theme_file_name_is_optional_and_omitted_when_absent() {
+        let cfg = DockGlassConfig::default();
+        let json = serialize_theme_file(&cfg, None).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert!(value.get("name").is_none());
+        assert_eq!(parse_theme_file(&json).unwrap().name, None);
+
+        let blank = serialize_theme_file(&cfg, Some("   ")).unwrap();
+        let value: Value = serde_json::from_str(&blank).unwrap();
+        assert!(value.get("name").is_none());
+
+        let mut v = sample_theme_value();
+        v["name"] = Value::Null;
+        assert_eq!(parse_theme_file(&v.to_string()).unwrap().name, None);
+    }
+
+    #[test]
+    fn theme_file_clamps_numeric_fields_to_unit_range() {
+        let mut v = sample_theme_value();
+        v["frost"] = serde_json::json!(1.5);
+        v["refraction"] = serde_json::json!(-0.25);
+        v["clarity"] = serde_json::json!(2);
+        v["rim_intensity"] = serde_json::json!(-3);
+        v["vibrancy"] = serde_json::json!(0.5);
+        v["opacity"] = serde_json::json!(1.25);
+        v["accent_hex"] = serde_json::json!("#00ff88");
+        let theme = parse_theme_file(&v.to_string()).unwrap();
+        assert_eq!(theme.frost, 1.0);
+        assert_eq!(theme.refraction, 0.0);
+        assert_eq!(theme.clarity, 1.0);
+        assert_eq!(theme.rim_intensity, 0.0);
+        assert_eq!(theme.vibrancy, 0.5);
+        assert_eq!(theme.opacity, 1.0);
+        assert_eq!(theme.accent_hex, "#00FF88");
+
+        let mut cfg = DockGlassConfig::default();
+        cfg.frost = 9.0;
+        cfg.refraction = -9.0;
+        cfg.clarity = 9.0;
+        cfg.rim_intensity = -9.0;
+        cfg.vibrancy = 9.0;
+        cfg.opacity = -9.0;
+        let exported = ThemeFile::from_glass(&cfg, None);
+        assert_eq!(exported.frost, 1.0);
+        assert_eq!(exported.refraction, 0.0);
+        assert_eq!(exported.clarity, 1.0);
+        assert_eq!(exported.rim_intensity, 0.0);
+        assert_eq!(exported.vibrancy, 1.0);
+        assert_eq!(exported.opacity, 0.0);
+    }
+
+    #[test]
+    fn theme_file_accepts_all_13_builtin_presets() {
+        for preset in ALL_THEMES {
+            let mut v = sample_theme_value();
+            v["theme"] = serde_json::json!(preset_id(preset));
+            let theme = parse_theme_file(&v.to_string()).unwrap();
+            assert_eq!(theme.theme, preset);
+        }
+    }
+
+    #[test]
+    fn theme_file_rejects_unknown_preset_with_clear_message() {
+        let mut v = sample_theme_value();
+        v["theme"] = serde_json::json!("neon_unknown");
+        let err = parse_theme_file(&v.to_string()).unwrap_err();
+        assert!(err.contains("unknown theme preset `neon_unknown`"), "{err}");
+        assert!(err.contains("tahoe_clear"), "{err}");
+    }
+
+    #[test]
+    fn theme_file_rejects_invalid_accent_hex() {
+        for bad in [
+            "", "#", "#12345", "#1234567", "123456", "#GGGGGG", "#12345Z", "#12345678",
+            "#12 456",
+        ] {
+            let mut v = sample_theme_value();
+            v["accent_hex"] = serde_json::json!(bad);
+            let err = parse_theme_file(&v.to_string()).unwrap_err();
+            assert!(err.contains("accent_hex"), "bad hex {bad:?} -> {err}");
+        }
+        assert_eq!(normalize_hex_rgb(" #a1b2c3 ").as_deref(), Some("#A1B2C3"));
+        assert_eq!(normalize_hex_rgb("#A1B2C3").as_deref(), Some("#A1B2C3"));
+        assert_eq!(normalize_hex_rgb("a1b2c3"), None);
+    }
+
+    #[test]
+    fn theme_file_rejects_unknown_version_and_format() {
+        let mut v = sample_theme_value();
+        v["version"] = serde_json::json!(2);
+        let err = parse_theme_file(&v.to_string()).unwrap_err();
+        assert!(err.contains("unsupported theme version 2"), "{err}");
+        assert!(err.contains("supported: 1"), "{err}");
+
+        let mut v = sample_theme_value();
+        v["version"] = serde_json::json!(0);
+        assert!(parse_theme_file(&v.to_string())
+            .unwrap_err()
+            .contains("unsupported theme version 0"));
+
+        let mut v = sample_theme_value();
+        v["version"] = serde_json::json!("1");
+        assert!(parse_theme_file(&v.to_string())
+            .unwrap_err()
+            .contains("`version` must be a positive integer"));
+
+        let mut v = sample_theme_value();
+        v["format"] = serde_json::json!("other-theme");
+        let err = parse_theme_file(&v.to_string()).unwrap_err();
+        assert!(err.contains("unsupported theme format `other-theme`"), "{err}");
+    }
+
+    #[test]
+    fn theme_file_rejects_broken_json_and_non_object_roots() {
+        let err = parse_theme_file("{not json").unwrap_err();
+        assert!(err.contains("invalid theme JSON"), "{err}");
+        for raw in ["[]", "\"text\"", "42", "null", "true"] {
+            let err = parse_theme_file(raw).unwrap_err();
+            assert!(err.contains("root must be an object"), "{raw} -> {err}");
+        }
+    }
+
+    #[test]
+    fn theme_file_rejects_missing_and_wrong_typed_fields() {
+        for field in [
+            "format",
+            "version",
+            "theme",
+            "frost",
+            "refraction",
+            "clarity",
+            "rim_intensity",
+            "vibrancy",
+            "opacity",
+            "accent_hex",
+        ] {
+            let mut v = sample_theme_value();
+            v.as_object_mut().unwrap().remove(field);
+            let err = parse_theme_file(&v.to_string()).unwrap_err();
+            assert!(
+                err.contains(&format!("missing field `{field}`")),
+                "missing {field} -> {err}"
+            );
+        }
+
+        let mut v = sample_theme_value();
+        v["theme"] = serde_json::json!(42);
+        assert!(parse_theme_file(&v.to_string())
+            .unwrap_err()
+            .contains("`theme` must be a string"));
+
+        let mut v = sample_theme_value();
+        v["frost"] = serde_json::json!("0.5");
+        assert!(parse_theme_file(&v.to_string())
+            .unwrap_err()
+            .contains("`frost` must be a number"));
+
+        let mut v = sample_theme_value();
+        v["accent_hex"] = serde_json::json!(123);
+        assert!(parse_theme_file(&v.to_string())
+            .unwrap_err()
+            .contains("`accent_hex` must be a string"));
+
+        let mut v = sample_theme_value();
+        v["name"] = serde_json::json!(123);
+        assert!(parse_theme_file(&v.to_string())
+            .unwrap_err()
+            .contains("`name` must be a string"));
+
+        let mut v = sample_theme_value();
+        v["format"] = serde_json::json!(1);
+        assert!(parse_theme_file(&v.to_string())
+            .unwrap_err()
+            .contains("`format` must be a string"));
+    }
+
+    #[test]
+    fn theme_file_ignores_extra_fields_and_never_applies_them() {
+        let mut v = sample_theme_value();
+        v["custom_start_icon"] = serde_json::json!("C:\\secret\\start.png");
+        v["custom_app_icons"] = serde_json::json!({"notepad": "C:\\secret\\notepad.png"});
+        v["pinned_apps"] = serde_json::json!(["notepad.exe"]);
+        let theme = parse_theme_file(&v.to_string()).unwrap();
+        let mut glass = DockGlassConfig::default();
+        glass.custom_start_icon = Some("D:\\keep.png".to_string());
+        theme.apply_to_glass(&mut glass);
+        assert_eq!(glass.custom_start_icon.as_deref(), Some("D:\\keep.png"));
+        assert!(glass.custom_app_icons.is_empty());
+    }
+
+    #[test]
+    fn theme_file_export_normalizes_or_falls_back_for_accent_hex() {
+        let mut cfg = DockGlassConfig::default();
+        cfg.accent_hex = "not-a-color".to_string();
+        let theme = ThemeFile::from_glass(&cfg, None);
+        assert_eq!(theme.accent_hex, DEFAULT_ACCENT_HEX);
+        let json = theme.to_json().unwrap();
+        assert_eq!(parse_theme_file(&json).unwrap().accent_hex, DEFAULT_ACCENT_HEX);
+
+        let mut bad = ThemeFile::from_glass(&DockGlassConfig::default(), None);
+        bad.accent_hex = "bad".to_string();
+        assert!(bad.to_json().unwrap_err().contains("invalid accent_hex"));
     }
 }

@@ -993,6 +993,29 @@ impl SettingsStore {
         *guard = next.clone();
         Ok(next)
     }
+
+    /// Apply a portable Dock theme to `dock.glass` only, preserving custom icons and all other
+    /// settings. Persists atomically and returns the updated state.
+    pub fn apply_theme(
+        &self,
+        theme: &neux_dock::themes::ThemeFile,
+    ) -> Result<SettingsState, String> {
+        let patch = serde_json::json!({
+            "dock": {
+                "glass": {
+                    "theme": neux_dock::themes::preset_id(theme.theme),
+                    "frost": theme.frost,
+                    "refraction": theme.refraction,
+                    "clarity": theme.clarity,
+                    "rim_intensity": theme.rim_intensity,
+                    "vibrancy": theme.vibrancy,
+                    "opacity": theme.opacity,
+                    "accent_hex": theme.accent_hex.as_str(),
+                }
+            }
+        });
+        self.update_patch(patch)
+    }
 }
 
 #[cfg(test)]
@@ -1933,5 +1956,87 @@ mod tests {
         assert_eq!(SettingsStore::open_at(store_path.clone()).get(), patched);
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn apply_theme_updates_only_dock_glass_and_preserves_custom_icons() {
+        let tmp = std::env::temp_dir().join(format!(
+            "neux_settings_apply_theme_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+        let store = SettingsStore::open_at(tmp.clone());
+        store
+            .update_patch(json!({
+                "general": {"minimal": false},
+                "dock": {
+                    "enabled": true,
+                    "glass": {
+                        "custom_start_icon": "C:\\icons\\start.png",
+                        "custom_app_icons": {"notepad": "C:\\icons\\notepad.png"}
+                    }
+                }
+            }))
+            .unwrap();
+
+        let theme = neux_dock::themes::parse_theme_file(
+            &json!({
+                "format": "neux-theme",
+                "version": 1,
+                "theme": "ocean_glass",
+                "frost": 0.3,
+                "refraction": 0.4,
+                "clarity": 0.5,
+                "rim_intensity": 0.6,
+                "vibrancy": 0.7,
+                "opacity": 0.8,
+                "accent_hex": "#aabbcc"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let updated = store.apply_theme(&theme).unwrap();
+        assert_eq!(updated.dock.glass.theme, neux_dock::DockThemePreset::OceanGlass);
+        assert_eq!(updated.dock.glass.frost, 0.3);
+        assert_eq!(updated.dock.glass.refraction, 0.4);
+        assert_eq!(updated.dock.glass.clarity, 0.5);
+        assert_eq!(updated.dock.glass.rim_intensity, 0.6);
+        assert_eq!(updated.dock.glass.vibrancy, 0.7);
+        assert_eq!(updated.dock.glass.opacity, 0.8);
+        assert_eq!(updated.dock.glass.accent_hex, "#AABBCC");
+        assert_eq!(
+            updated.dock.glass.custom_start_icon.as_deref(),
+            Some("C:\\icons\\start.png")
+        );
+        assert_eq!(
+            updated
+                .dock
+                .glass
+                .custom_app_icons
+                .get("notepad")
+                .map(String::as_str),
+            Some("C:\\icons\\notepad.png")
+        );
+        assert!(updated.dock.enabled);
+        assert!(!updated.general.minimal);
+        assert_eq!(SettingsStore::open_at(tmp.clone()).get(), updated);
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn apply_theme_respects_store_opacity_floor() {
+        let tmp = std::env::temp_dir().join(format!(
+            "neux_settings_apply_theme_opacity_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+        let store = SettingsStore::open_at(tmp.clone());
+        let mut theme =
+            neux_dock::themes::ThemeFile::from_glass(&neux_dock::DockGlassConfig::default(), None);
+        theme.opacity = 0.05;
+        let updated = store.apply_theme(&theme).unwrap();
+        assert_eq!(updated.dock.glass.opacity, 0.2);
+        let _ = fs::remove_file(&tmp);
     }
 }

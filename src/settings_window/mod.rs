@@ -499,7 +499,7 @@ struct Win {
     update_state: Arc<Mutex<UpdateUiState>>,
     /// Deferred Win32 `GetOpenFileNameW` target JSON path (executed outside `WIN` borrow).
     pending_browse: Option<&'static str>,
-    /// Deferred Win32 `GetSaveFileNameW` / `GetOpenFileNameW` file action (settings JSON or diagnostics).
+    /// Deferred Win32 `GetSaveFileNameW` / `GetOpenFileNameW` file action (settings JSON, theme JSON, or diagnostics).
     pending_json_action: Option<Action>,
     /// Per-section selected mode index inside the sticky Live Hero Preview switcher.
     hero_modes: [usize; SECTIONS.len()],
@@ -1483,6 +1483,12 @@ impl Win {
                 Ctl::Button(_, Action::ImportSettings) => {
                     self.pending_json_action = Some(Action::ImportSettings);
                 }
+                Ctl::Button(_, Action::ExportTheme) => {
+                    self.pending_json_action = Some(Action::ExportTheme);
+                }
+                Ctl::Button(_, Action::ImportTheme) => {
+                    self.pending_json_action = Some(Action::ImportTheme);
+                }
                 Ctl::Button(_, Action::ExportDiagnostics) => {
                     self.pending_json_action = Some(Action::ExportDiagnostics);
                 }
@@ -2465,6 +2471,8 @@ impl Win {
                         | Action::ResetWidgetOrder
                         | Action::ExportSettings
                         | Action::ImportSettings
+                        | Action::ExportTheme
+                        | Action::ImportTheme
                         | Action::ExportDiagnostics => {
                             p.button(rect, label, hov, false, false);
                         }
@@ -2585,8 +2593,7 @@ pub(crate) fn pick_image_file(owner: HWND) -> Option<String> {
     }
 }
 
-/// Native Win32 save dialog for exporting Settings JSON (`GetSaveFileNameW`).
-pub(crate) fn pick_json_save_file(owner: HWND) -> Option<String> {
+fn pick_json_save_file_as(owner: HWND, title_text: &str, default_name: &str) -> Option<String> {
     const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
@@ -2595,13 +2602,10 @@ pub(crate) fn pick_json_save_file(owner: HWND) -> Option<String> {
     let filter: Vec<u16> = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
-    let title: Vec<u16> = "Export Neux Settings\0".encode_utf16().collect();
+    let title: Vec<u16> = format!("{title_text}\0").encode_utf16().collect();
     let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
     let mut file_buf = vec![0u16; 4096];
-    for (dst, src) in file_buf
-        .iter_mut()
-        .zip("neux-settings.json".encode_utf16())
-    {
+    for (dst, src) in file_buf.iter_mut().zip(default_name.encode_utf16()) {
         *dst = src;
     }
 
@@ -2638,6 +2642,16 @@ pub(crate) fn pick_json_save_file(owner: HWND) -> Option<String> {
     let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
     let path = String::from_utf16_lossy(&file_buf[..end]);
     (!path.trim().is_empty()).then_some(path)
+}
+
+/// Native Win32 save dialog for exporting Settings JSON (`GetSaveFileNameW`).
+pub(crate) fn pick_json_save_file(owner: HWND) -> Option<String> {
+    pick_json_save_file_as(owner, "Export Neux Settings", "neux-settings.json")
+}
+
+/// Native Win32 save dialog for exporting a portable Dock theme JSON (`GetSaveFileNameW`).
+pub(crate) fn pick_theme_save_file(owner: HWND) -> Option<String> {
+    pick_json_save_file_as(owner, "Export Neux Theme", "neux-theme.json")
 }
 
 /// Native Win32 save dialog for exporting diagnostics text (`GetSaveFileNameW`).
@@ -2696,8 +2710,7 @@ pub(crate) fn pick_diagnostics_save_file(owner: HWND) -> Option<String> {
     (!path.trim().is_empty()).then_some(path)
 }
 
-/// Native Win32 open dialog for importing Settings JSON (`GetOpenFileNameW`).
-pub(crate) fn pick_json_open_file(owner: HWND) -> Option<String> {
+fn pick_json_open_file_as(owner: HWND, title_text: &str) -> Option<String> {
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
     const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
     const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
@@ -2706,7 +2719,7 @@ pub(crate) fn pick_json_open_file(owner: HWND) -> Option<String> {
     let filter: Vec<u16> = "JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
-    let title: Vec<u16> = "Import Neux Settings\0".encode_utf16().collect();
+    let title: Vec<u16> = format!("{title_text}\0").encode_utf16().collect();
     let mut file_buf = vec![0u16; 4096];
 
     let mut ofn = OpenFileNameW {
@@ -2742,6 +2755,39 @@ pub(crate) fn pick_json_open_file(owner: HWND) -> Option<String> {
     let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
     let path = String::from_utf16_lossy(&file_buf[..end]);
     (!path.trim().is_empty()).then_some(path)
+}
+
+/// Native Win32 open dialog for importing Settings JSON (`GetOpenFileNameW`).
+pub(crate) fn pick_json_open_file(owner: HWND) -> Option<String> {
+    pick_json_open_file_as(owner, "Import Neux Settings")
+}
+
+/// Native Win32 open dialog for importing a portable Dock theme JSON (`GetOpenFileNameW`).
+pub(crate) fn pick_theme_open_file(owner: HWND) -> Option<String> {
+    pick_json_open_file_as(owner, "Import Neux Theme")
+}
+
+/// Serialize the active Dock glass optics to `dest` as a portable `neux-theme` JSON file.
+fn export_theme_to_path(store: &SettingsStore, dest: &std::path::Path) -> Result<(), String> {
+    let state = store.get();
+    let glass = &state.dock.glass;
+    let theme = neux_dock::themes::ThemeFile::from_glass(
+        glass,
+        Some(neux_dock::themes::palette_for(glass.theme).name),
+    );
+    crate::services::store::write_json_atomic(dest, &theme)
+}
+
+/// Read, validate, and apply a portable `neux-theme` JSON file to `dock.glass` only.
+fn import_theme_from_path(
+    store: &SettingsStore,
+    src: &std::path::Path,
+) -> Result<neux_dock::themes::ThemeFile, String> {
+    let raw = std::fs::read_to_string(src)
+        .map_err(|e| format!("read theme file failed: {e}"))?;
+    let theme = neux_dock::themes::parse_theme_file(&raw)?;
+    store.apply_theme(&theme)?;
+    Ok(theme)
 }
 
 fn clipboard_text() -> Option<String> {
@@ -3233,6 +3279,40 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     });
                 }
             }
+            Action::ExportTheme => {
+                if let Some(dest) = pick_theme_save_file(hwnd) {
+                    WIN.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(w) = borrow.as_mut() {
+                                match export_theme_to_path(&w.store, std::path::Path::new(&dest)) {
+                                    Ok(()) => w.status = "Theme exported".to_string(),
+                                    Err(e) => w.status = format!("Export failed: {e}"),
+                                }
+                                w.invalidate();
+                            }
+                        }
+                    });
+                }
+            }
+            Action::ImportTheme => {
+                if let Some(src) = pick_theme_open_file(hwnd) {
+                    WIN.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(w) = borrow.as_mut() {
+                                match import_theme_from_path(&w.store, std::path::Path::new(&src)) {
+                                    Ok(_) => {
+                                        w.reload_json();
+                                        w.bus.emit(AppEvent::SettingsChanged);
+                                        w.status = "Theme imported".to_string();
+                                    }
+                                    Err(e) => w.status = format!("Import failed: {e}"),
+                                }
+                                w.invalidate();
+                            }
+                        }
+                    });
+                }
+            }
             Action::ExportDiagnostics => {
                 if let Some(dest) = pick_diagnostics_save_file(hwnd) {
                     WIN.with(|cell| {
@@ -3431,5 +3511,138 @@ mod tests {
             "appearance": { "themeId": "frost" }
         });
         assert!(resolve_light_mode(&frost_theme, Some(false)));
+    }
+
+    #[test]
+    fn theme_export_import_file_roundtrip_updates_only_dock_glass() {
+        let dir = std::env::temp_dir();
+        let export_path = dir.join(format!("neux_theme_export_{}.json", std::process::id()));
+        let src_store_path = dir.join(format!("neux_theme_src_store_{}.json", std::process::id()));
+        let dst_store_path = dir.join(format!("neux_theme_dst_store_{}.json", std::process::id()));
+        for p in [&export_path, &src_store_path, &dst_store_path] {
+            let _ = std::fs::remove_file(p);
+        }
+
+        let src_store = SettingsStore::open_at(src_store_path.clone());
+        src_store
+            .update_patch(json!({
+                "dock": {
+                    "glass": {
+                        "theme": "sakura_glass",
+                        "frost": 0.22,
+                        "refraction": 0.44,
+                        "clarity": 0.66,
+                        "rim_intensity": 0.33,
+                        "vibrancy": 0.77,
+                        "opacity": 0.88,
+                        "accent_hex": "#f472b6",
+                        "custom_start_icon": "C:\\icons\\start.png",
+                        "custom_app_icons": {"notepad": "C:\\icons\\notepad.png"}
+                    }
+                }
+            }))
+            .unwrap();
+
+        export_theme_to_path(&src_store, &export_path).unwrap();
+        let raw = std::fs::read_to_string(&export_path).unwrap();
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(value["format"], "neux-theme");
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["theme"], "sakura_glass");
+        assert_eq!(value["accent_hex"], "#F472B6");
+        assert!(value.get("custom_start_icon").is_none());
+        assert!(value.get("custom_app_icons").is_none());
+
+        let dst_store = SettingsStore::open_at(dst_store_path.clone());
+        dst_store
+            .update_patch(json!({
+                "general": {"minimal": false},
+                "dock": {
+                    "enabled": true,
+                    "glass": {
+                        "custom_start_icon": "D:\\keep\\start.png",
+                        "custom_app_icons": {"calc": "D:\\keep\\calc.png"}
+                    }
+                }
+            }))
+            .unwrap();
+
+        let imported = import_theme_from_path(&dst_store, &export_path).unwrap();
+        assert_eq!(imported.theme, neux_dock::DockThemePreset::SakuraGlass);
+        let state = dst_store.get();
+        assert_eq!(state.dock.glass.theme, neux_dock::DockThemePreset::SakuraGlass);
+        assert_eq!(state.dock.glass.frost, 0.22);
+        assert_eq!(state.dock.glass.refraction, 0.44);
+        assert_eq!(state.dock.glass.clarity, 0.66);
+        assert_eq!(state.dock.glass.rim_intensity, 0.33);
+        assert_eq!(state.dock.glass.vibrancy, 0.77);
+        assert_eq!(state.dock.glass.opacity, 0.88);
+        assert_eq!(state.dock.glass.accent_hex, "#F472B6");
+        assert_eq!(
+            state.dock.glass.custom_start_icon.as_deref(),
+            Some("D:\\keep\\start.png")
+        );
+        assert_eq!(
+            state
+                .dock
+                .glass
+                .custom_app_icons
+                .get("calc")
+                .map(String::as_str),
+            Some("D:\\keep\\calc.png")
+        );
+        assert!(state.dock.enabled);
+        assert!(!state.general.minimal);
+        assert_eq!(SettingsStore::open_at(dst_store_path.clone()).get(), state);
+
+        for p in [&export_path, &src_store_path, &dst_store_path] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn import_theme_rejects_invalid_file_without_changing_store() {
+        let dir = std::env::temp_dir();
+        let bad_path = dir.join(format!("neux_theme_bad_{}.json", std::process::id()));
+        let store_path = dir.join(format!("neux_theme_bad_store_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&bad_path);
+        let _ = std::fs::remove_file(&store_path);
+        std::fs::write(
+            &bad_path,
+            json!({
+                "format": "neux-theme",
+                "version": 1,
+                "theme": "nope",
+                "frost": 0.5,
+                "refraction": 0.5,
+                "clarity": 0.5,
+                "rim_intensity": 0.5,
+                "vibrancy": 0.5,
+                "opacity": 0.5,
+                "accent_hex": "#5AC8FA"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::open_at(store_path.clone());
+        let before = store.get();
+        let err = import_theme_from_path(&store, &bad_path).unwrap_err();
+        assert!(err.contains("unknown theme preset `nope`"), "{err}");
+        assert_eq!(store.get(), before);
+        let _ = std::fs::remove_file(&bad_path);
+        let _ = std::fs::remove_file(&store_path);
+    }
+
+    #[test]
+    fn import_theme_reports_missing_file() {
+        let dir = std::env::temp_dir();
+        let missing = dir.join(format!("neux_theme_missing_{}.json", std::process::id()));
+        let store_path = dir.join(format!("neux_theme_missing_store_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        let _ = std::fs::remove_file(&store_path);
+        let store = SettingsStore::open_at(store_path.clone());
+        let err = import_theme_from_path(&store, &missing).unwrap_err();
+        assert!(err.contains("read theme file failed"), "{err}");
+        let _ = std::fs::remove_file(&store_path);
     }
 }
