@@ -217,4 +217,204 @@ mod tests {
         assert!(parse_line(r#"{"type":"nope"}"#).is_err());
         assert!(parse_line("not json").is_err());
     }
+
+    fn activity(line: &str) -> ActivityMsg {
+        match parse_line(line).unwrap() {
+            ApiMsg::Activity(m) => m,
+            other => panic!("expected activity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_line_rejects_invalid_json_and_wrong_shapes() {
+        for bad in [
+            "",
+            "   ",
+            "{",
+            "not json",
+            "[]",
+            "null",
+            "42",
+            "\"str\"",
+            r#"{"id":"a"}"#,
+            r#"{"type":"nope"}"#,
+            r#"{"type":"activity"}"#,
+            r#"{"type":"notify"}"#,
+            r#"{"type":"activity","id":"a","value":"50"}"#,
+            r#"{"type":"activity","id":"a","value":300}"#,
+            r#"{"type":"activity","id":"a","value":-1}"#,
+            r#"{"type":"activity","id":"a","done":"yes"}"#,
+            r#"{"type":"activity","id":"a"} trailing"#,
+        ] {
+            let err = parse_line(bad).expect_err(bad);
+            assert!(err.starts_with("invalid json:"), "{bad} -> {err}");
+        }
+
+        // Unknown extra fields are ignored.
+        let m = activity(r#"{"type":"activity","id":"a","extra":1,"nested":{"x":true}}"#);
+        assert_eq!(m.id, "a");
+        assert_eq!(m.state, ActState::Running);
+    }
+
+    #[test]
+    fn parse_line_validates_required_id_and_title() {
+        assert_eq!(
+            parse_line(r#"{"type":"activity","id":""}"#).unwrap_err(),
+            "id is required"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"notify","title":""}"#).unwrap_err(),
+            "title is required"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"notify","title":"   \t  "}"#).unwrap_err(),
+            "title is required"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"notify","title":"\u00a0\u2003"}"#).unwrap_err(),
+            "title is required"
+        );
+
+        // Missing optional fields fall back to empty defaults.
+        let m = activity(r#"{"type":"activity","id":"a"}"#);
+        assert_eq!((m.label.as_str(), m.value, m.clear), ("", None, false));
+        assert_eq!(
+            parse_line(r#"{"type":"notify","title":"Hi"}"#).unwrap(),
+            ApiMsg::Notify { title: "Hi".into(), body: String::new() }
+        );
+    }
+
+    #[test]
+    fn parse_line_accepts_whitespace_and_unicode() {
+        let padded = "  \t\r\n {\"type\":\"activity\",\"id\":\"a\"} \r\n\t ";
+        assert_eq!(activity(padded).id, "a");
+
+        let spaced = "{\n  \"type\" : \"notify\" ,\n  \"title\" : \"Halo\" ,\n  \"body\" : \"Apa kabar?\"\n}";
+        assert_eq!(
+            parse_line(spaced).unwrap(),
+            ApiMsg::Notify { title: "Halo".into(), body: "Apa kabar?".into() }
+        );
+
+        let m = activity(
+            r#"{"type":"activity","id":"unduh:laporan","label":"Membangun 🚀 — café","value":75}"#,
+        );
+        assert_eq!(m.id, "unduh:laporan");
+        assert_eq!(m.label, "Membangun 🚀 — café");
+        assert_eq!(m.value, Some(75));
+
+        assert_eq!(
+            parse_line(r#"{"type":"notify","title":"Halo, V 👋","body":"日本語 / العربية"}"#).unwrap(),
+            ApiMsg::Notify { title: "Halo, V 👋".into(), body: "日本語 / العربية".into() }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"notify","title":"Caf\u00e9"}"#).unwrap(),
+            ApiMsg::Notify { title: "Café".into(), body: String::new() }
+        );
+    }
+
+    #[test]
+    fn parse_line_value_bounds_and_state_combinations() {
+        assert_eq!(activity(r#"{"type":"activity","id":"a","value":0}"#).value, Some(0));
+        assert_eq!(activity(r#"{"type":"activity","id":"a","value":100}"#).value, Some(100));
+        assert_eq!(activity(r#"{"type":"activity","id":"a","value":null}"#).value, None);
+        assert_eq!(
+            parse_line(r#"{"type":"activity","id":"a","value":101}"#).unwrap_err(),
+            "value must be 0-100"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"activity","id":"a","value":255}"#).unwrap_err(),
+            "value must be 0-100"
+        );
+        assert!(parse_line(r#"{"type":"activity","id":"a","value":256}"#).is_err());
+
+        let done = activity(r#"{"type":"activity","id":"a","done":true}"#);
+        assert_eq!((done.state, done.clear), (ActState::Done, false));
+        let fail = activity(r#"{"type":"activity","id":"a","fail":true}"#);
+        assert_eq!((fail.state, fail.clear), (ActState::Failed, false));
+        let both = activity(r#"{"type":"activity","id":"a","done":true,"fail":true}"#);
+        assert_eq!((both.state, both.clear), (ActState::Failed, false));
+        let all = activity(r#"{"type":"activity","id":"a","done":true,"fail":true,"clear":true}"#);
+        assert_eq!((all.state, all.clear), (ActState::Failed, true));
+        let done_clear = activity(r#"{"type":"activity","id":"a","done":true,"clear":true}"#);
+        assert_eq!((done_clear.state, done_clear.clear), (ActState::Done, true));
+        let fail_clear = activity(r#"{"type":"activity","id":"a","fail":true,"clear":true}"#);
+        assert_eq!((fail_clear.state, fail_clear.clear), (ActState::Failed, true));
+        let clear_only = activity(r#"{"type":"activity","id":"a","clear":true}"#);
+        assert_eq!((clear_only.state, clear_only.clear), (ActState::Running, true));
+    }
+
+    #[test]
+    fn handle_line_dispatches_and_formats_replies() {
+        let bus = EventBus::new();
+
+        let reply = handle_line(&bus, r#"{"type":"activity","id":"job","label":"Build","value":40}"#);
+        assert_eq!(reply, "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            AppEvent::Activity(m) => {
+                assert_eq!(m.id, "job");
+                assert_eq!(m.label, "Build");
+                assert_eq!(m.value, Some(40));
+                assert_eq!(m.state, ActState::Running);
+            }
+            other => panic!("expected activity event, got {other:?}"),
+        }
+
+        let reply = handle_line(&bus, r#"{"type":"notify","title":"Halo","body":"Dunia"}"#);
+        assert_eq!(reply, "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            AppEvent::Popup(p) => {
+                assert_eq!(p.kind, "notify");
+                assert_eq!(p.title, "Halo");
+                assert_eq!(p.subtitle, "Dunia");
+                assert_eq!(p.level, None);
+                assert_eq!(p.state, "info");
+            }
+            other => panic!("expected popup event, got {other:?}"),
+        }
+
+        assert_eq!(handle_line(&bus, "  {\"type\":\"activity\",\"id\":\"a\"}  "), "ok\n");
+        assert_eq!(bus.drain().len(), 1);
+
+        let invalid = handle_line(&bus, "not json");
+        assert!(invalid.starts_with("error: invalid json:"), "{invalid}");
+        assert!(invalid.ends_with('\n'));
+        assert_eq!(handle_line(&bus, r#"{"type":"activity","id":""}"#), "error: id is required\n");
+        assert_eq!(handle_line(&bus, r#"{"type":"notify","title":" "}"#), "error: title is required\n");
+        assert_eq!(
+            handle_line(&bus, r#"{"type":"activity","id":"a","value":101}"#),
+            "error: value must be 0-100\n"
+        );
+        let multi_line_err = handle_line(&bus, "{\n\"type\":\"nope\"\n}");
+        assert!(multi_line_err.starts_with("error: "));
+        assert!(multi_line_err.ends_with('\n'));
+        assert_eq!(multi_line_err.matches('\n').count(), 1);
+        assert!(bus.drain().is_empty(), "errors must not emit events");
+    }
+
+    #[test]
+    fn max_line_boundary_parses_and_dispatches() {
+        assert_eq!(MAX_LINE, 4096);
+
+        let head = r#"{"type":"notify","title":"t","body":""#;
+        let tail = r#""}"#;
+        let pad_len = MAX_LINE - head.len() - tail.len();
+        let line = format!("{head}{}{tail}", "a".repeat(pad_len));
+        assert_eq!(line.len(), MAX_LINE);
+
+        let bus = EventBus::new();
+        assert_eq!(handle_line(&bus, &line), "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            AppEvent::Popup(p) => {
+                assert_eq!(p.title, "t");
+                assert_eq!(p.subtitle.len(), pad_len);
+            }
+            other => panic!("expected popup event, got {other:?}"),
+        }
+    }
 }

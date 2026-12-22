@@ -1359,4 +1359,437 @@ mod tests {
         }));
         assert_eq!(custom.appearance.font_family, "sf_pro");
     }
+
+    #[test]
+    fn migrate_settings_handles_corrupt_non_object_and_partial_input() {
+        // Non-object roots and wrong field types fall back to defaults without panicking.
+        assert_eq!(migrate_settings(Value::Null), SettingsState::default());
+        assert_eq!(migrate_settings(json!([1, 2, 3])), SettingsState::default());
+        assert_eq!(migrate_settings(json!("not an object")), SettingsState::default());
+        assert_eq!(migrate_settings(json!(42)), SettingsState::default());
+        assert_eq!(
+            migrate_settings(json!({ "schemaVersion": 2, "general": { "minimal": "not-a-bool" } })),
+            SettingsState::default()
+        );
+        assert_eq!(migrate_settings(json!({})), SettingsState::default());
+
+        // Partial objects keep defaults for every missing section/field.
+        let partial = migrate_settings(json!({
+            "schemaVersion": 2,
+            "hud": { "volume": false },
+            "water": { "goalMl": 3000 }
+        }));
+        assert!(!partial.hud.volume);
+        assert!(partial.hud.brightness);
+        assert_eq!(partial.hud.volume_step, 2);
+        assert_eq!(partial.water.goal_ml, 3000);
+        assert_eq!(partial.water.bottle_ml, 250);
+        assert_eq!(partial.general.size, "auto");
+        assert_eq!(partial.pages.order.len(), 10);
+        assert_eq!(partial.shortcuts.tiles.len(), 8);
+    }
+
+    #[test]
+    fn migrate_settings_ignores_unknown_fields() {
+        let migrated = migrate_settings(json!({
+            "schemaVersion": 2,
+            "futureSection": { "enabled": true },
+            "general": { "minimal": false, "size": "130", "unknownFlag": true },
+            "appearance": { "glassTint": 40, "unknownThing": "x" },
+            "dock": {
+                "enabled": true,
+                "futureDockField": 123,
+                "glass": { "frost": 0.5, "futureGlassField": true }
+            }
+        }));
+        assert!(!migrated.general.minimal);
+        assert_eq!(migrated.general.size, "130");
+        assert_eq!(migrated.appearance.glass_tint, 40);
+        assert!(migrated.dock.enabled);
+        assert_eq!(migrated.dock.glass.frost, 0.5);
+        assert_eq!(migrated.dock.glass.opacity, 0.86);
+        assert_eq!(migrated.dock.bar_size, 52.0);
+    }
+
+    #[test]
+    fn migrate_settings_schema_version_upgrade_edge_cases() {
+        let expected_hidden: Vec<String> = DEFAULT_HIDDEN_PAGES
+            .iter()
+            .map(|p| (*p).to_string())
+            .collect();
+
+        // Missing, zero, negative, string and float versions all count as legacy (< 2).
+        for raw in [
+            json!({ "pages": { "hidden": [] } }),
+            json!({ "schemaVersion": 0, "pages": { "hidden": [] } }),
+            json!({ "schemaVersion": -1, "pages": { "hidden": [] } }),
+            json!({ "schemaVersion": "2", "pages": { "hidden": [] } }),
+            json!({ "schemaVersion": 2.5, "pages": { "hidden": [] } }),
+            json!({ "schemaVersion": null, "pages": { "hidden": [] } }),
+        ] {
+            let m = migrate_settings(raw);
+            assert_eq!(m.schema_version, CURRENT_SCHEMA_VERSION);
+            assert_eq!(m.pages.hidden, expected_hidden);
+        }
+
+        // A future schema version is clamped back to the current version and keeps hidden pages.
+        let future = migrate_settings(json!({
+            "schemaVersion": 99,
+            "pages": { "hidden": [] }
+        }));
+        assert_eq!(future.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(future.pages.hidden.is_empty());
+    }
+
+    #[test]
+    fn sanitize_settings_clamps_numeric_ranges() {
+        let clamped = migrate_settings(json!({
+            "schemaVersion": 2,
+            "appearance": { "glassTint": 255, "cornerRadiusScale": 9.0 },
+            "shelf": { "clipboardMax": 1 },
+            "dock": {
+                "bar_size": 10.0,
+                "floating_margin": 100.0,
+                "magnification_scale": 0.5,
+                "glass": {
+                    "frost": -1.0,
+                    "refraction": 2.0,
+                    "clarity": 3.0,
+                    "rim_intensity": -0.5,
+                    "vibrancy": 2.0,
+                    "opacity": 0.0
+                }
+            }
+        }));
+        assert_eq!(clamped.appearance.glass_tint, 100);
+        assert_eq!(clamped.appearance.corner_radius_scale, 2.0);
+        assert_eq!(clamped.shelf.clipboard_max, 5);
+        assert_eq!(clamped.dock.bar_size, 36.0);
+        assert_eq!(clamped.dock.floating_margin, 32.0);
+        assert_eq!(clamped.dock.magnification_scale, 1.0);
+        assert_eq!(clamped.dock.glass.frost, 0.0);
+        assert_eq!(clamped.dock.glass.refraction, 1.0);
+        assert_eq!(clamped.dock.glass.clarity, 1.0);
+        assert_eq!(clamped.dock.glass.rim_intensity, 0.0);
+        assert_eq!(clamped.dock.glass.vibrancy, 1.0);
+        assert_eq!(clamped.dock.glass.opacity, 0.2);
+
+        let low = migrate_settings(json!({
+            "schemaVersion": 2,
+            "appearance": { "glassTint": 0, "cornerRadiusScale": 0.1 },
+            "shelf": { "clipboardMax": 100 },
+            "dock": {
+                "bar_size": 120.0,
+                "floating_margin": -5.0,
+                "magnification_scale": 3.0,
+                "glass": { "opacity": 5.0 }
+            }
+        }));
+        assert_eq!(low.appearance.glass_tint, 0);
+        assert_eq!(low.appearance.corner_radius_scale, 0.5);
+        assert_eq!(low.shelf.clipboard_max, 50);
+        assert_eq!(low.dock.bar_size, 80.0);
+        assert_eq!(low.dock.floating_margin, 0.0);
+        assert_eq!(low.dock.magnification_scale, 2.2);
+        assert_eq!(low.dock.glass.opacity, 1.0);
+
+        let in_range = migrate_settings(json!({
+            "schemaVersion": 2,
+            "appearance": { "glassTint": 63, "cornerRadiusScale": 1.25 },
+            "shelf": { "clipboardMax": 25 },
+            "dock": {
+                "bar_size": 60.0,
+                "floating_margin": 12.0,
+                "magnification_scale": 1.6,
+                "glass": { "frost": 0.4, "opacity": 0.75 }
+            }
+        }));
+        assert_eq!(in_range.appearance.glass_tint, 63);
+        assert_eq!(in_range.appearance.corner_radius_scale, 1.25);
+        assert_eq!(in_range.shelf.clipboard_max, 25);
+        assert_eq!(in_range.dock.bar_size, 60.0);
+        assert_eq!(in_range.dock.floating_margin, 12.0);
+        assert_eq!(in_range.dock.magnification_scale, 1.6);
+        assert_eq!(in_range.dock.glass.frost, 0.4);
+        assert_eq!(in_range.dock.glass.opacity, 0.75);
+    }
+
+    #[test]
+    fn sanitize_settings_dedupes_pages_and_truncates_tiles() {
+        let m = migrate_settings(json!({
+            "schemaVersion": 2,
+            "pages": {
+                "order": ["music", "music", "bogus", "shelf", "shelf"],
+                "hidden": ["water"]
+            },
+            "shortcuts": {
+                "tiles": ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+            }
+        }));
+        assert_eq!(m.pages.order.len(), 10);
+        assert_eq!(m.pages.order[0], "music");
+        assert_eq!(m.pages.order[1], "shortcuts");
+        assert_eq!(m.pages.order[2], "shelf");
+        assert!(!m.pages.order.iter().any(|p| p == "bogus"));
+        let mut unique = m.pages.order.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 10);
+        assert_eq!(m.pages.hidden, vec!["water".to_string()]);
+        assert_eq!(m.shortcuts.tiles, vec!["a", "b", "c", "d", "e", "f", "g", "h"]);
+
+        // "shortcuts" hidden but absent from order is appended at the end, not duplicated.
+        let hidden_only = migrate_settings(json!({
+            "schemaVersion": 2,
+            "pages": {
+                "order": ["music", "shelf", "notes", "pomodoro", "todo", "water", "today", "widgets", "prayer"],
+                "hidden": ["shortcuts"]
+            }
+        }));
+        assert_eq!(hidden_only.pages.order.len(), 10);
+        assert_eq!(hidden_only.pages.order[9], "shortcuts");
+        assert_eq!(hidden_only.pages.hidden, vec!["shortcuts".to_string()]);
+    }
+
+    #[test]
+    fn store_open_at_recovers_from_corrupt_and_non_object_files() {
+        let pid = std::process::id();
+        let corrupt_path = std::env::temp_dir().join(format!("neux_store_corrupt_{pid}.json"));
+        let _ = fs::remove_file(&corrupt_path);
+        fs::write(&corrupt_path, "{ this is not valid json").unwrap();
+
+        let store = SettingsStore::open_at(corrupt_path.clone());
+        assert_eq!(store.get(), SettingsState::default());
+        // Corrupt file is left untouched until the next successful write.
+        assert_eq!(fs::read_to_string(&corrupt_path).unwrap(), "{ this is not valid json");
+        let recovered = store
+            .update_patch(json!({ "general": { "minimal": false } }))
+            .expect("patch after corrupt load");
+        assert!(!recovered.general.minimal);
+        let reloaded = SettingsStore::open_at(corrupt_path.clone()).get();
+        assert_eq!(reloaded, recovered);
+        let _ = fs::remove_file(&corrupt_path);
+
+        let array_path = std::env::temp_dir().join(format!("neux_store_array_{pid}.json"));
+        let _ = fs::remove_file(&array_path);
+        fs::write(&array_path, "[1,2,3]").unwrap();
+        let array_store = SettingsStore::open_at(array_path.clone());
+        assert_eq!(array_store.get(), SettingsState::default());
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&array_path).unwrap()).unwrap();
+        assert!(disk.is_object());
+        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(2));
+        let _ = fs::remove_file(&array_path);
+
+        let legacy_path = std::env::temp_dir().join(format!("neux_store_legacy_{pid}.json"));
+        let _ = fs::remove_file(&legacy_path);
+        fs::write(&legacy_path, r#"{"general":{"size":"150"}}"#).unwrap();
+        let legacy_store = SettingsStore::open_at(legacy_path.clone());
+        assert_eq!(legacy_store.get().schema_version, 2);
+        assert_eq!(legacy_store.get().general.size, "150");
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&legacy_path).unwrap()).unwrap();
+        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(2));
+        let _ = fs::remove_file(&legacy_path);
+    }
+
+    #[test]
+    fn store_import_rejects_invalid_files_and_keeps_state() {
+        let pid = std::process::id();
+        let store_path = std::env::temp_dir().join(format!("neux_store_import_{pid}.json"));
+        let bad_json = std::env::temp_dir().join(format!("neux_import_bad_json_{pid}.json"));
+        let array_json = std::env::temp_dir().join(format!("neux_import_array_{pid}.json"));
+        let partial_json = std::env::temp_dir().join(format!("neux_import_partial_{pid}.json"));
+        let legacy_json = std::env::temp_dir().join(format!("neux_import_legacy_{pid}.json"));
+        for p in [&store_path, &bad_json, &array_json, &partial_json, &legacy_json] {
+            let _ = fs::remove_file(p);
+        }
+
+        let store = SettingsStore::open_at(store_path.clone());
+        let patched = store
+            .update_patch(json!({
+                "general": { "scenarioProfile": "work" },
+                "appearance": { "glassTint": 42 }
+            }))
+            .expect("patch");
+        assert_eq!(patched.general.scenario_profile, "work");
+        assert_eq!(patched.appearance.glass_tint, 42);
+
+        let missing = std::env::temp_dir().join(format!("neux_import_missing_{pid}.json"));
+        let _ = fs::remove_file(&missing);
+        let err = store.import_from_path(&missing).expect_err("missing file");
+        assert!(err.contains("read import file failed"), "{err}");
+        assert_eq!(store.get(), patched);
+
+        fs::write(&bad_json, "{ nope").unwrap();
+        let err = store.import_from_path(&bad_json).expect_err("invalid json");
+        assert!(err.contains("invalid JSON file"), "{err}");
+        assert_eq!(store.get(), patched);
+
+        fs::write(&array_json, "[1,2,3]").unwrap();
+        let err = store.import_from_path(&array_json).expect_err("array root");
+        assert_eq!(err, "settings JSON root must be an object");
+        assert_eq!(store.get(), patched);
+
+        fs::write(&partial_json, r#"{"schemaVersion":2,"general":{"profileName":"Imported"}}"#).unwrap();
+        let imported = store.import_from_path(&partial_json).expect("partial import");
+        assert_eq!(imported.general.profile_name, "Imported");
+        assert_eq!(imported.general.scenario_profile, "normal");
+        assert_eq!(imported.appearance.glass_tint, 85);
+        assert_eq!(store.get(), imported);
+        assert_eq!(SettingsStore::open_at(store_path.clone()).get(), imported);
+
+        fs::write(
+            &legacy_json,
+            r#"{"schemaVersion":0,"appearance":{"glassTint":255,"cornerRadiusScale":9.0},"general":{"scenarioProfile":"bogus","spotlightHotkey":"nope"},"shelf":{"clipboardMax":1},"dock":{"bar_size":5.0,"glass":{"opacity":0.0}}}"#,
+        )
+        .unwrap();
+        let sanitized = store.import_from_path(&legacy_json).expect("legacy import");
+        assert_eq!(sanitized.schema_version, 2);
+        assert_eq!(sanitized.appearance.glass_tint, 100);
+        assert_eq!(sanitized.appearance.corner_radius_scale, 2.0);
+        assert_eq!(sanitized.general.scenario_profile, "normal");
+        assert_eq!(sanitized.general.spotlight_hotkey, "ctrl_space");
+        assert_eq!(sanitized.shelf.clipboard_max, 5);
+        assert_eq!(sanitized.dock.bar_size, 36.0);
+        assert_eq!(sanitized.dock.glass.opacity, 0.2);
+        assert_eq!(sanitized.pages.hidden.len(), DEFAULT_HIDDEN_PAGES.len());
+        assert_eq!(SettingsStore::open_at(store_path.clone()).get(), sanitized);
+
+        for p in [&store_path, &bad_json, &array_json, &partial_json, &legacy_json] {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    #[test]
+    fn store_reset_persists_defaults_and_export_creates_parent_dirs() {
+        let pid = std::process::id();
+        let base = std::env::temp_dir().join(format!("neux_store_reset_{pid}"));
+        let _ = fs::remove_dir_all(&base);
+        let store_path = base.join("settings.json");
+        let export_path = base.join("nested").join("backup").join("settings-export.json");
+
+        let store = SettingsStore::open_at(store_path.clone());
+        store
+            .update_patch(json!({
+                "general": { "minimal": false, "scenarioProfile": "gaming" },
+                "appearance": { "glassTint": 30 }
+            }))
+            .expect("patch");
+        store.export_to_path(&export_path).expect("export creates dirs");
+        assert!(export_path.exists());
+        let exported: SettingsState =
+            serde_json::from_str(&fs::read_to_string(&export_path).unwrap()).unwrap();
+        assert_eq!(exported, store.get());
+        assert!(!exported.general.minimal);
+        assert_eq!(exported.general.scenario_profile, "gaming");
+
+        let reset = store.reset().expect("reset");
+        assert_eq!(reset, SettingsState::default());
+        assert_eq!(store.get(), SettingsState::default());
+        assert_eq!(SettingsStore::open_at(store_path.clone()).get(), SettingsState::default());
+        let disk: Value = serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(2));
+
+        // Reset recreates the settings file if it was removed externally.
+        fs::remove_file(&store_path).unwrap();
+        assert!(!store_path.exists());
+        let reset_again = store.reset().expect("reset recreates file");
+        assert_eq!(reset_again, SettingsState::default());
+        assert!(store_path.exists());
+        assert_eq!(SettingsStore::open_at(store_path.clone()).get(), SettingsState::default());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_import_roundtrip_preserves_all_sections() {
+        let pid = std::process::id();
+        let base = std::env::temp_dir().join(format!("neux_store_full_roundtrip_{pid}"));
+        let _ = fs::remove_dir_all(&base);
+        let store_path = base.join("settings.json");
+        let backup_path = base.join("backup.json");
+
+        let store = SettingsStore::open_at(store_path.clone());
+        let patched = store
+            .update_patch(json!({
+                "general": {
+                    "profileName": "V",
+                    "scenarioProfile": "work",
+                    "spotlightHotkey": "alt_space",
+                    "followWindowsTheme": true
+                },
+                "display": {
+                    "monitorMode": "specific",
+                    "specificMonitorId": "MON-1",
+                    "offsetX": 12,
+                    "offsetY": -8
+                },
+                "appearance": {
+                    "glassTint": 55,
+                    "cornerRadiusScale": 1.25,
+                    "fontFamily": "sf_pro"
+                },
+                "pages": {
+                    "order": ["widgets", "music", "shortcuts", "shelf", "notes", "pomodoro", "todo", "water", "today", "prayer"],
+                    "hidden": ["water", "prayer"]
+                },
+                "shortcuts": {
+                    "tiles": ["ask", "ocr", "color_picker", "mirror", "caffeine", "timer_5m", "mute", "settings"]
+                },
+                "hud": { "volume": false, "volumeStep": 5 },
+                "music": { "lyricsEarlier": 1.0, "compactLyrics": false },
+                "shelf": { "clipboardMax": 30 },
+                "pomodoro": { "focusMin": 50, "shortBreakMin": 10, "longBreakMin": 20 },
+                "todo": { "snoozeMin": 15, "calendarIcsUrl": "https://example.com/cal.ics" },
+                "water": { "goalMl": 3000, "bottleMl": 500, "startHour": 7, "endHour": 23 },
+                "today": { "notifications": false, "notificationPreview": false },
+                "widgets": {
+                    "left": "clock",
+                    "right": "weather",
+                    "worldClockCities": ["Asia/Jakarta"],
+                    "countdownEvent": "ramadan"
+                },
+                "prayer": {
+                    "city": "Bandung",
+                    "lat": -6.9175,
+                    "lon": 107.6191,
+                    "adjustments": { "subuh": 2, "dzuhur": -1 }
+                },
+                "askXarr": { "translateFrom": "id", "translateTo": "en", "model": "gemini-2.5-pro" },
+                "updates": {
+                    "autoCheck": false,
+                    "autoInstall": true,
+                    "channel": "beta",
+                    "skippedVersion": "1.2.0"
+                },
+                "dock": {
+                    "enabled": true,
+                    "edge": "left",
+                    "bar_size": 64.0,
+                    "floating_margin": 16.0,
+                    "magnification_scale": 1.8,
+                    "glass": { "frost": 0.5, "opacity": 0.9 },
+                    "widgets": { "weather": true, "clock_24h": true }
+                }
+            }))
+            .expect("patch all sections");
+        assert_eq!(patched.pages.order[0], "widgets");
+        assert_eq!(patched.pages.hidden, vec!["water".to_string(), "prayer".to_string()]);
+        assert!(patched.dock.enabled);
+        assert_eq!(patched.dock.edge, neux_dock::DockEdge::Left);
+        assert!(patched.dock.widgets.weather);
+        assert!(patched.dock.widgets.clock_24h);
+        assert_eq!(patched.prayer.adjustments.subuh, 2);
+        assert_eq!(patched.prayer.adjustments.dzuhur, -1);
+
+        store.export_to_path(&backup_path).expect("export");
+        store.reset().expect("reset");
+        assert_eq!(store.get(), SettingsState::default());
+
+        let imported = store.import_from_path(&backup_path).expect("import");
+        assert_eq!(imported, patched);
+        assert_eq!(store.get(), patched);
+        assert_eq!(SettingsStore::open_at(store_path.clone()).get(), patched);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

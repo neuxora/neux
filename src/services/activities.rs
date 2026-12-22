@@ -304,4 +304,148 @@ mod tests {
         a.apply(ActivityMsg { clear: true, ..msg("b", None, ActState::Running) }, t0);
         assert!(a.primary(true).is_none());
     }
+
+    #[test]
+    fn cli_edge_cases_missing_values_and_unknown_args() {
+        assert_eq!(
+            parse_cli(&s(&["activity"])).unwrap().unwrap_err(),
+            "--id is required"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id"])).unwrap().unwrap_err(),
+            "--id needs a value"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id", "x", "--label"])).unwrap().unwrap_err(),
+            "--label needs a value"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id", "x", "--value"])).unwrap().unwrap_err(),
+            "--value needs a value"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id", ""])).unwrap().unwrap_err(),
+            "--id is required"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id", "x", "positional"])).unwrap().unwrap_err(),
+            "unknown argument: positional"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id", "x", "--ID", "y"])).unwrap().unwrap_err(),
+            "unknown argument: --ID"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id", "x", "-id", "y"])).unwrap().unwrap_err(),
+            "unknown argument: -id"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--id", "x", "--bogus"])).unwrap().unwrap_err(),
+            "unknown argument: --bogus"
+        );
+        assert!(parse_cli(&s(&["Activity", "--id", "x"])).is_none());
+        assert!(parse_cli(&s(&["--id", "x"])).is_none());
+        assert!(parse_cli(&s(&["activity", "--id", "x", "--"])).unwrap().is_err());
+
+        // A flag-looking token after --label is consumed as the label value.
+        let m = parse_cli(&s(&["activity", "--id", "x", "--label", "--done"])).unwrap().unwrap();
+        assert_eq!((m.label.as_str(), m.state), ("--done", ActState::Running));
+
+        // Direct parser call without the leading "activity" token.
+        assert_eq!(parse_activity_args(&s(&[])).unwrap_err(), "--id is required");
+        assert_eq!(parse_activity_args(&s(&["--id", "direct"])).unwrap().id, "direct");
+    }
+
+    #[test]
+    fn cli_value_bounds_and_parse_errors() {
+        let zero = parse_cli(&s(&["activity", "--id", "x", "--value", "0"])).unwrap().unwrap();
+        assert_eq!(zero.value, Some(0));
+        let hundred = parse_cli(&s(&["activity", "--id", "x", "--value", "100"])).unwrap().unwrap();
+        assert_eq!(hundred.value, Some(100));
+
+        for bad in ["101", "255", "256", "-1", "abc", "1.5", "", " 5"] {
+            let err = parse_cli(&s(&["activity", "--id", "x", "--value", bad]))
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(err, "--value must be 0-100", "value {bad:?}");
+        }
+    }
+
+    #[test]
+    fn cli_done_fail_clear_combinations_and_order() {
+        let done = parse_cli(&s(&["activity", "--id", "x", "--done"])).unwrap().unwrap();
+        assert_eq!((done.state, done.clear), (ActState::Done, false));
+        let fail = parse_cli(&s(&["activity", "--id", "x", "--fail"])).unwrap().unwrap();
+        assert_eq!((fail.state, fail.clear), (ActState::Failed, false));
+
+        // Last state flag wins.
+        let done_then_fail =
+            parse_cli(&s(&["activity", "--id", "x", "--done", "--fail"])).unwrap().unwrap();
+        assert_eq!(done_then_fail.state, ActState::Failed);
+        let fail_then_done =
+            parse_cli(&s(&["activity", "--id", "x", "--fail", "--done"])).unwrap().unwrap();
+        assert_eq!(fail_then_done.state, ActState::Done);
+
+        let all = parse_cli(&s(&["activity", "--id", "x", "--done", "--fail", "--clear"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!((all.state, all.clear), (ActState::Failed, true));
+        let clear_done = parse_cli(&s(&["activity", "--clear", "--id", "x", "--done"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!((clear_done.state, clear_done.clear), (ActState::Done, true));
+        let clear_only = parse_cli(&s(&["activity", "--id", "x", "--clear"])).unwrap().unwrap();
+        assert_eq!((clear_only.state, clear_only.clear), (ActState::Running, true));
+
+        assert_eq!(
+            parse_cli(&s(&["activity", "--clear"])).unwrap().unwrap_err(),
+            "--id is required"
+        );
+        assert_eq!(
+            parse_cli(&s(&["activity", "--done"])).unwrap().unwrap_err(),
+            "--id is required"
+        );
+    }
+
+    #[test]
+    fn cli_accepts_any_argument_order_and_last_value_wins() {
+        let m = parse_cli(&s(&["activity", "--value", "30", "--label", "Build", "--id", "job-1"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (m.id.as_str(), m.label.as_str(), m.value, m.state, m.clear),
+            ("job-1", "Build", Some(30), ActState::Running, false)
+        );
+
+        let m = parse_cli(&s(&[
+            "activity", "--done", "--id", "job-2", "--label", "Deploy", "--value", "100",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (m.id.as_str(), m.label.as_str(), m.value, m.state),
+            ("job-2", "Deploy", Some(100), ActState::Done)
+        );
+
+        let dup = parse_cli(&s(&[
+            "activity", "--id", "a", "--id", "b", "--label", "first", "--label", "second",
+            "--value", "10", "--value", "20",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (dup.id.as_str(), dup.label.as_str(), dup.value),
+            ("b", "second", Some(20))
+        );
+
+        let unicode = parse_cli(&s(&[
+            "activity", "--clear", "--id", "unduh:laporan", "--label", "Laporan 📄", "--fail",
+        ]))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (unicode.id.as_str(), unicode.label.as_str(), unicode.state, unicode.clear),
+            ("unduh:laporan", "Laporan 📄", ActState::Failed, true)
+        );
+    }
 }

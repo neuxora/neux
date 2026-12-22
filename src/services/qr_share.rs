@@ -1113,4 +1113,121 @@ mod tests {
         session.stop();
         let _ = std::fs::remove_file(&file_path);
     }
+
+    #[test]
+    fn request_line_rejects_wrong_tokens_and_malformed_lines() {
+        let check = |line: &str| verify_request_line(line, "a1b2c3d4", "report.pdf");
+
+        // Wrong tokens: shorter, longer, prefixed, suffixed, empty, case-changed.
+        for line in [
+            "GET /a1b2c3d/report.pdf HTTP/1.1",
+            "GET /a1b2c3d4e/report.pdf HTTP/1.1",
+            "GET /xa1b2c3d4/report.pdf HTTP/1.1",
+            "GET /a1b2c3d4x/report.pdf HTTP/1.1",
+            "GET /A1B2C3D4/report.pdf HTTP/1.1",
+            "GET //report.pdf HTTP/1.1",
+            "GET /report.pdf HTTP/1.1",
+            "GET /a1b2c3d4 HTTP/1.1",
+            "GET /a1b2c3d4/ HTTP/1.1",
+            "GET /a1b2c3d4/sub/report.pdf HTTP/1.1",
+            "GET a1b2c3d4/report.pdf HTTP/1.1",
+            "GET /a1b2c3d4/report.pdf",
+            "GET /a1b2c3d4/report.pdf FTP/1.1",
+            "",
+            "   ",
+            "GET",
+            "GET /a1b2c3d4/report.pdf",
+        ] {
+            assert_eq!(check(line), RequestCheck::NotFound, "{line:?}");
+        }
+
+        // Non-GET/HEAD methods are rejected as method-not-allowed.
+        for line in [
+            "POST /a1b2c3d4/report.pdf HTTP/1.1",
+            "PUT /a1b2c3d4/report.pdf HTTP/1.1",
+            "DELETE /a1b2c3d4/report.pdf HTTP/1.1",
+            "OPTIONS /a1b2c3d4/report.pdf HTTP/1.1",
+            "get /a1b2c3d4/report.pdf HTTP/1.1",
+        ] {
+            assert_eq!(check(line), RequestCheck::MethodNotAllowed, "{line:?}");
+        }
+
+        // Surrounding whitespace and query strings are tolerated.
+        assert_eq!(check("  GET /a1b2c3d4/report.pdf HTTP/1.1  "), RequestCheck::Get);
+        assert_eq!(check("GET /a1b2c3d4/report.pdf?download=1 HTTP/1.1"), RequestCheck::Get);
+        assert_eq!(check("HEAD /a1b2c3d4/report.pdf?x=1 HTTP/1.1"), RequestCheck::Head);
+        assert_eq!(
+            verify_request_line("GET /tok/my%20report.pdf HTTP/1.1", "tok", "my%20report.pdf"),
+            RequestCheck::Get
+        );
+        assert_eq!(
+            verify_request_line("GET /tok/my report.pdf HTTP/1.1", "tok", "my%20report.pdf"),
+            RequestCheck::NotFound
+        );
+    }
+
+    #[test]
+    fn request_line_blocks_path_traversal_attempts() {
+        for line in [
+            "GET /a1b2c3d4/../secret.txt HTTP/1.1",
+            "GET /a1b2c3d4/..%2fsecret.txt HTTP/1.1",
+            "GET /a1b2c3d4/%2e%2e%2fsecret.txt HTTP/1.1",
+            "GET /a1b2c3d4/%2E%2E/secret.txt HTTP/1.1",
+            "GET /a1b2c3d4/..\\secret.txt HTTP/1.1",
+            "GET /a1b2c3d4/./report.pdf HTTP/1.1",
+            "GET /a1b2c3d4/report.pdf/../../secret.txt HTTP/1.1",
+            "GET /a1b2c3d4/report.pdf%00.txt HTTP/1.1",
+            "GET /../a1b2c3d4/report.pdf HTTP/1.1",
+            "GET /a1b2c3d4/.. HTTP/1.1",
+        ] {
+            assert_eq!(
+                verify_request_line(line, "a1b2c3d4", "report.pdf"),
+                RequestCheck::NotFound,
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn share_session_expiry_remaining_and_stop_signal() {
+        let qr = encode_qr("http://127.0.0.1:1/tok/f").unwrap();
+        let make = |expires_at: Instant, stop_tx: Option<oneshot::Sender<()>>| ShareSession {
+            url: "http://127.0.0.1:1/tok/f".to_string(),
+            qr: qr.clone(),
+            filename: "f".to_string(),
+            file_size: 0,
+            expires_at,
+            stop_tx,
+        };
+
+        let expired = make(Instant::now() - Duration::from_secs(5), None);
+        assert!(expired.is_expired());
+        assert_eq!(expired.remaining(), Duration::ZERO);
+
+        let boundary = make(Instant::now(), None);
+        assert!(boundary.is_expired());
+        assert_eq!(boundary.remaining(), Duration::ZERO);
+
+        let active = make(Instant::now() + Duration::from_secs(60), None);
+        assert!(!active.is_expired());
+        let remaining = active.remaining();
+        assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(60));
+
+        let (tx, mut rx) = oneshot::channel::<()>();
+        let mut session = make(Instant::now() + Duration::from_secs(60), Some(tx));
+        session.stop();
+        assert!(rx.try_recv().is_ok(), "stop() must signal the server loop");
+        session.stop(); // idempotent once the sender is consumed
+    }
+
+    #[test]
+    fn url_filename_falls_back_when_qr_budget_is_exceeded() {
+        assert_eq!(choose_url_filename("192.168.1.2", 8080, "a1b2c3d4", "report.pdf"), "report.pdf");
+        assert_eq!(
+            choose_url_filename("192.168.1.2", 8080, "a1b2c3d4", "my report.pdf"),
+            "my%20report.pdf"
+        );
+        let long_name = "a".repeat(120);
+        assert_eq!(choose_url_filename("192.168.1.2", 8080, "a1b2c3d4", &long_name), "file");
+    }
 }
