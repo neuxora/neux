@@ -400,48 +400,6 @@ impl AppState {
         self.render_frame();
     }
 
-    fn current_lyrics_track_key(&self) -> String {
-        if !self.lyrics_track_key.is_empty() {
-            return self.lyrics_track_key.clone();
-        }
-        let dur = if self.media.duration_ms > 0 {
-            Some(self.media.duration_ms as f64 / 1000.0)
-        } else {
-            None
-        };
-        normalize_track_key(&self.media.title, &self.media.artist, dur)
-    }
-
-    pub(super) fn adjust_track_lyrics_offset(&mut self, delta_ms: i32) {
-        let key = self.current_lyrics_track_key();
-        if key.is_empty() {
-            return;
-        }
-        let current = self
-            .settings
-            .music
-            .track_offsets
-            .get(&key)
-            .copied()
-            .unwrap_or(self.settings.music.lyrics_offset_ms);
-        let next = (current + delta_ms).clamp(-3000, 3000);
-        let _ = self.settings_store.set_track_offset(&key, Some(next));
-        self.settings = self.settings_store.get();
-        self.push_dock_media();
-        self.render_frame();
-    }
-
-    pub(super) fn reset_track_lyrics_offset(&mut self) {
-        let key = self.current_lyrics_track_key();
-        if key.is_empty() {
-            return;
-        }
-        let _ = self.settings_store.set_track_offset(&key, None);
-        self.settings = self.settings_store.get();
-        self.push_dock_media();
-        self.render_frame();
-    }
-
     pub(super) fn handle_left_click(&mut self, lx: f32, ly: f32) {
         if !self.overlay_state.is_expanded() {
             if self.mode == 4 {
@@ -599,12 +557,6 @@ impl AppState {
         // Expanded Music interactive hit targets
         if self.expanded_hits.toggle_lyrics.contains(lx, ly) {
             self.toggle_compact_lyrics();
-        } else if self.expanded_hits.lyric_offset_minus.contains(lx, ly) {
-            self.adjust_track_lyrics_offset(-100);
-        } else if self.expanded_hits.lyric_offset_plus.contains(lx, ly) {
-            self.adjust_track_lyrics_offset(100);
-        } else if self.expanded_hits.lyric_offset_reset.contains(lx, ly) {
-            self.reset_track_lyrics_offset();
         } else if self.expanded_hits.toggle_mute.contains(lx, ly) {
             if self.settings.music.audio_switcher {
                 self.audio_picker_open = !self.audio_picker_open;
