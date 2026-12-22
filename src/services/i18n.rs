@@ -418,6 +418,7 @@ define_strings! {
 
     // About rows
     row_tagline_about,
+    info_kanji_credit,
     row_check_updates_auto,
     row_auto_install_updates,
     row_update_channel,
@@ -980,6 +981,7 @@ pub(crate) const EN: Strings = Strings {
 
     // About rows
     row_tagline_about: "Pure native Rust Dynamic Island & Liquid Glass Dock for Windows.",
+    info_kanji_credit: "Japanese lyric romanization uses reading data derived from MeCab IPADIC (NAIST/ICOT). See THIRD-PARTY-NOTICES.md for the license notice.",
     row_check_updates_auto: "Check for updates automatically",
     row_auto_install_updates: "Auto-install updates on startup",
     row_update_channel: "Update channel",
@@ -1542,6 +1544,7 @@ pub(crate) const ID: Strings = Strings {
 
     // About rows
     row_tagline_about: "Dynamic Island & Dock Liquid Glass berbasis Rust native murni untuk Windows.",
+    info_kanji_credit: "Romanisasi lirik Jepang menggunakan data bacaan turunan MeCab IPADIC (NAIST/ICOT). Lihat THIRD-PARTY-NOTICES.md untuk pemberitahuan lisensi.",
     row_check_updates_auto: "Periksa pembaruan secara otomatis",
     row_auto_install_updates: "Pasang pembaruan otomatis saat mulai",
     row_update_channel: "Kanal pembaruan",

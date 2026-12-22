@@ -1,3 +1,5 @@
+use crate::services::kana_stream::KanaStream;
+use crate::services::kanji_table;
 use crate::services::lrclib::LyricLine;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +18,11 @@ fn is_katakana(c: char) -> bool {
     matches!(c as u32, 0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F)
 }
 
-fn is_kanji(c: char) -> bool {
+pub(crate) fn is_kana(c: char) -> bool {
+    is_hiragana(c) || is_katakana(c)
+}
+
+pub(crate) fn is_kanji(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF)
 }
 
@@ -437,7 +443,7 @@ fn kana_digraph_romaji(a: char, b: char) -> Option<&'static str> {
     Some(out)
 }
 
-fn kana_unit(chars: &[char], idx: usize) -> Option<(String, usize)> {
+pub(crate) fn kana_unit(chars: &[char], idx: usize) -> Option<(String, usize)> {
     let c = kana_char_to_hiragana(*chars.get(idx)?);
     if let Some(&next_raw) = chars.get(idx + 1) {
         let next = kana_char_to_hiragana(next_raw);
@@ -448,7 +454,7 @@ fn kana_unit(chars: &[char], idx: usize) -> Option<(String, usize)> {
     kana_single_romaji(c).map(|r| (r.to_string(), 1))
 }
 
-fn is_vowel_or_y_kana(c: char) -> bool {
+pub(crate) fn is_vowel_or_y_kana(c: char) -> bool {
     let c = kana_char_to_hiragana(c);
     matches!(
         c,
@@ -476,7 +482,7 @@ fn last_vowel(s: &str) -> Option<char> {
         .find(|c| matches!(c, 'a' | 'i' | 'u' | 'e' | 'o'))
 }
 
-fn geminate(romaji: &str) -> String {
+pub(crate) fn geminate(romaji: &str) -> String {
     if romaji.is_empty() {
         return String::new();
     }
@@ -861,8 +867,70 @@ pub fn hangul_to_romanization(input: &str) -> String {
     out
 }
 
+const KANA_UNKNOWN_COST: u32 = 4000;
+const KANJI_UNKNOWN_COST: u32 = 20000;
+
 pub fn romanize_japanese(text: &str) -> String {
-    kana_to_romaji(text)
+    let norm = normalize_text(text);
+    if !norm.chars().any(is_kanji) {
+        return kana_to_romaji(text);
+    }
+    let Some(table) = kanji_table::table() else {
+        return kana_to_romaji(text);
+    };
+    romanize_with_table(&norm, table)
+}
+
+fn romanize_with_table(norm: &str, table: &kanji_table::Table) -> String {
+    let chars: Vec<char> = norm.chars().collect();
+    let n = chars.len();
+    let mut best = vec![u32::MAX; n + 1];
+    let mut choice: Vec<(usize, Option<&str>)> = vec![(1, None); n];
+    best[n] = 0;
+    for i in (0..n).rev() {
+        let prev_is_kana = i > 0 && is_kana(chars[i - 1]);
+        let unk = if is_kana(chars[i]) {
+            KANA_UNKNOWN_COST
+        } else if is_kanji(chars[i]) {
+            KANJI_UNKNOWN_COST
+        } else {
+            0
+        };
+        let mut best_cost = unk.saturating_add(best[i + 1]);
+        let mut best_choice: (usize, Option<&str>) = (1, None);
+        for (len, reading, cost) in table.matches(&chars[i..], prev_is_kana) {
+            let Some(next) = best.get(i + len) else {
+                continue;
+            };
+            let candidate = u32::from(cost).saturating_add(*next);
+            if candidate < best_cost {
+                best_cost = candidate;
+                best_choice = (len, Some(reading));
+            }
+        }
+        best[i] = best_cost;
+        choice[i] = best_choice;
+    }
+    let mut stream = KanaStream::new();
+    let mut i = 0usize;
+    while i < n {
+        match choice[i].1 {
+            Some(reading) => {
+                stream.feed(reading);
+                i += choice[i].0;
+            }
+            None => {
+                let start = i;
+                i += 1;
+                while i < n && choice[i].1.is_none() {
+                    i += 1;
+                }
+                let run: String = chars[start..i].iter().collect();
+                stream.feed(&run);
+            }
+        }
+    }
+    stream.finish()
 }
 
 pub fn romanize_line(text: &str, ja_on: bool, ko_on: bool) -> Option<String> {
@@ -1007,7 +1075,7 @@ mod tests {
     fn romanize_line_handles_toggles_latin_and_timestamps() {
         assert_eq!(
             romanize_line("夜に駆ける", true, true).as_deref(),
-            Some("夜ni駆keru")
+            Some("yorunikakeru")
         );
         assert_eq!(romanize_line("夜に駆ける", false, true), None);
         assert_eq!(
@@ -1016,7 +1084,10 @@ mod tests {
         );
         assert_eq!(romanize_line("안녕하세요", true, false), None);
         assert_eq!(romanize_line("Hello world", true, true), None);
-        assert_eq!(romanize_line("日本語", true, true), None);
+        assert_eq!(
+            romanize_line("日本語", true, true).as_deref(),
+            Some("nihongo")
+        );
         assert_eq!(romanize_line("", true, true), None);
 
         let lines = vec![
@@ -1026,7 +1097,7 @@ mod tests {
         ];
         let romaji = romanize_lines(&lines, true, true);
         assert_eq!(romaji.len(), lines.len());
-        assert_eq!(romaji[0].as_deref(), Some("夜ni駆keru"));
+        assert_eq!(romaji[0].as_deref(), Some("yorunikakeru"));
         assert_eq!(romaji[1], None);
         assert_eq!(romaji[2].as_deref(), Some("annyeonghaseyo"));
         assert_eq!(lines[0].time_ms, 1000);
@@ -1039,40 +1110,40 @@ mod tests {
         assert_eq!(
             display_pair(
                 "夜に駆ける",
-                Some("夜ni駆keru"),
+                Some("yorunikakeru"),
                 "both",
                 "originalTop",
                 true,
                 true
             ),
-            ("夜に駆ける", Some("夜ni駆keru"))
+            ("夜に駆ける", Some("yorunikakeru"))
         );
         assert_eq!(
             display_pair(
                 "夜に駆ける",
-                Some("夜ni駆keru"),
+                Some("yorunikakeru"),
                 "both",
                 "romajiTop",
                 true,
                 true
             ),
-            ("夜ni駆keru", Some("夜に駆ける"))
+            ("yorunikakeru", Some("夜に駆ける"))
         );
         assert_eq!(
             display_pair(
                 "夜に駆ける",
-                Some("夜ni駆keru"),
+                Some("yorunikakeru"),
                 "romaji",
                 "originalTop",
                 true,
                 true
             ),
-            ("夜ni駆keru", None)
+            ("yorunikakeru", None)
         );
         assert_eq!(
             display_pair(
                 "夜に駆ける",
-                Some("夜ni駆keru"),
+                Some("yorunikakeru"),
                 "original",
                 "originalTop",
                 true,
@@ -1083,7 +1154,7 @@ mod tests {
         assert_eq!(
             display_pair(
                 "夜に駆ける",
-                Some("夜ni駆keru"),
+                Some("yorunikakeru"),
                 "both",
                 "originalTop",
                 false,
@@ -1111,4 +1182,115 @@ mod tests {
             ("Hello", None)
         );
     }
+
+    const CURATED_KANJI_LINES: &[(&str, &str)] = &[
+        ("沈むように溶けてゆくように", "shizumuyounitoketeyukuyouni"),
+        ("残酷な天使のテーゼ", "zankokunatenshinoteeze"),
+        ("夜に駆ける", "yorunikakeru"),
+        ("君とのラブストーリー", "kimitonorabusutoorii"),
+        ("二人だけの空が広がる夜に", "futaridakenosoragahirogaruyoruni"),
+        ("僕らはきっと泣くんだ", "bokurawakittonakunda"),
+        ("世界で一番輝く星になる", "sekaideichibankagayakuhoshininaru"),
+        ("君の名前を呼んだ", "kiminonamaeoyonda"),
+        ("涙がこぼれ落ちていく", "namidagakoboreochiteiku"),
+        ("誰にも言えない秘密がある", "darenimoienaihimitsugaaru"),
+        ("幸せになりたいと願う", "shiawaseninaritaitonegau"),
+        ("東京の街を歩いて", "toukyounomachioaruite"),
+        ("心の奥底で叫んでる", "kokoronookusokodesakenderu"),
+        ("明日もきっと晴れるはず", "ashitamokittohareruhazu"),
+        ("光と影の中で揺れてる", "hikaritokagenonakadeyureteru"),
+        ("恋しくて眠れない夜", "koishikutenemurenaiyoru"),
+        ("一人で生きていくと決めた", "hitorideikiteikutokimeta"),
+        ("夢を見るのは自由だ", "yumeomirunowajiyuuda"),
+        ("君の笑顔が忘れられない", "kiminoegaogawasurerarenai"),
+        ("今日は君に会える", "kyouwakiminiaeru"),
+        ("永遠の誓いを立てた", "eiennochikaiotateta"),
+        ("静かな夜に耳を澄ます", "shizukanayorunimimiosumasu"),
+        ("時間が止まればいいのに", "jikangatomarebaiinoni"),
+        ("新しい朝が来る", "atarashiiasagakuru"),
+        ("風が吹くたびに君を思い出す", "kazegafukutabinikimioomoidasu"),
+        ("星空の下で誓った約束", "hoshizoranoshitadechikattayakusoku"),
+        ("もう一度君に会いたい", "mouichidokiminiaitai"),
+        ("さよならだけが人生だ", "sayonaradakegajinseida"),
+        ("こんにちは、今日もいい天気だね", "konnichiwa、kyoumoiitenkidane"),
+        ("君は一人じゃない", "kimiwahitorijanai"),
+        ("ラブストーリーは突然に", "rabusutooriiwatotsuzenni"),
+        ("君の知らない物語", "kiminoshiranaimonogatari"),
+        ("いつも何度でも", "itsumonandodemo"),
+        ("残酷な天使のように少年よ神話になれ", "zankokunatenshinoyounishounenyoshinwaninare"),
+        ("騒がしい日々に笑えない君に", "sawagashiihibiniwaraenaikimini"),
+        ("明ける夜に飲み干した昨日の姿", "akeruyoruninomihoshitakinounosugata"),
+        ("僕らは今日も変わらない", "bokurawakyoumokawaranai"),
+        ("「好き」って言って", "「suki」tteitte"),
+    ];
+
+    const TRICKY_KANJI_LINES: &[(&str, &str)] = &[
+        ("お父さんとお母さんに会いたい", "otousantookaasanniaitai"),
+        ("お姫様みたいに綺麗だ", "ohimesamamitainikireida"),
+        ("けが人が運ばれていく", "keganingahakobareteiku"),
+        ("何度でも君を呼ぶよ", "nandodemokimioyobuyo"),
+        ("何でもないよ", "nandemonaiyo"),
+        ("何も言えない", "nanimoienai"),
+        ("何で泣いてるの", "nandenaiteruno"),
+        ("何故君は泣いてるの", "nazekimiwanaiteruno"),
+        ("お腹が空いた", "onakagaaita"),
+        ("お兄ちゃんとお姉ちゃん", "oniichantooneechan"),
+        ("ご飯を食べよう", "gohanotabeyou"),
+        ("か弱い少女", "kayowaishoujo"),
+        ("さ迷い続ける", "samayoitsuzukeru"),
+    ];
+
+    const REAL_LYRIC_LINES: &[(&str, &str)] = &[
+        ("いつもどおりのある日の事", "itsumodoorinoaruhinokoto"),
+        ("君は突然立ち上がり言った", "kimiwatotsuzentachiagariitta"),
+        ("「今夜星を見に行こう」", "「kon'yahoshiominiikou」"),
+        ("なんてみんなして言って笑った", "nanteminnashiteittewaratta"),
+        ("バカみたいにはしゃいで歩いた", "bakamitainihashaidearuita"),
+        ("抱え込んだ孤独や不安に", "kakaekondakodokuyafuanni"),
+        ("真っ暗な世界から見上げた", "makkuranasekaikaramiageta"),
+        ("夜空は星が降るようで", "yozorawahoshigafuruyoude"),
+        ("本当はずっと君の事を", "hontouwazuttokiminokotoo"),
+        ("届きはしない", "todokiwashinai"),
+        ("運命を照らして", "unmeioterashite"),
+        ("言わなかった", "iwanakatta"),
+        ("微笑んでるあなた", "hohoenderuanata"),
+        ("女神なんてなれないまま 私は生きる", "megaminantenarenaimama watashiwaikiru"),
+        ("空睨んでも (Staring into the sky)", "soranirandemo (Staring into the sky)"),
+        ("寂しい目をしてたんだ", "sabishiimeoshitetanda"),
+        ("どうしたい? 言ってごらん", "doushitai? ittegoran"),
+        ("もう嫌だって疲れたんだって", "mouiyadattetsukaretandatte"),
+        ("君の知らない 私だけの秘密", "kiminoshiranai watashidakenohimitsu"),
+    ];
+
+    #[test]
+    fn romanizes_curated_kanji_lines_with_exact_readings() {
+        assert_eq!(CURATED_KANJI_LINES.len(), 38);
+        for &(input, expected) in CURATED_KANJI_LINES {
+            assert_eq!(romanize_japanese(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn romanizes_tricky_particles_and_counters_with_exact_readings() {
+        assert_eq!(TRICKY_KANJI_LINES.len(), 13);
+        for &(input, expected) in TRICKY_KANJI_LINES {
+            assert_eq!(romanize_japanese(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn romanizes_key_real_lyric_lines_from_lyrics_corpus() {
+        for &(input, expected) in REAL_LYRIC_LINES {
+            assert_eq!(romanize_japanese(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn romanize_japanese_keeps_kana_only_lines_on_existing_converter() {
+        assert_eq!(romanize_japanese("さくら"), "sakura");
+        assert_eq!(romanize_japanese("こんにちは"), "konnichiha");
+        assert_eq!(romanize_japanese("コーヒー"), "koohii");
+        assert_eq!(romanize_japanese("Hello こんにちは"), "Hello konnichiha");
+    }
+
 }
