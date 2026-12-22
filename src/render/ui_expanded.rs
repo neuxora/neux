@@ -958,12 +958,69 @@ pub(crate) fn music_vertical_layout(
     (art_size, art_y, title_top, seek_cy, ctrl_cy)
 }
 
+/// Vertical rects for the 2-line romaji secondary lyric layout inside
+/// `[content_top..lyric_bottom]`: current line (`Title`, wrapped to `cur_lines` = 1 or 2
+/// lines) above the upcoming line (`Body`), each with a `Caption` secondary row directly
+/// beneath when present. Returns `(cur_primary, cur_secondary, next_primary, next_secondary)`.
+pub(crate) fn music_secondary_lyric_layout(
+    content_top: f32,
+    lyric_bottom: f32,
+    cur_lines: u8,
+    cur_has_secondary: bool,
+    has_next: bool,
+    next_has_secondary: bool,
+) -> [(f32, f32); 4] {
+    const TITLE_LINE_H: f32 = 20.0;
+    const BODY_LINE_H: f32 = 18.0;
+    const CAPTION_H: f32 = 14.0;
+    const CAPTION_GAP: f32 = 2.0;
+    const BLOCK_GAP: f32 = 10.0;
+
+    let cur_lines = cur_lines.min(2);
+    let cur_h = cur_lines as f32 * TITLE_LINE_H;
+    let next_h = if has_next { BODY_LINE_H } else { 0.0 };
+    let cur_sec_h = if cur_lines > 0 && cur_has_secondary {
+        CAPTION_GAP + CAPTION_H
+    } else {
+        0.0
+    };
+    let next_sec_h = if has_next && next_has_secondary {
+        CAPTION_GAP + CAPTION_H
+    } else {
+        0.0
+    };
+    let gap = if cur_h > 0.0 && has_next { BLOCK_GAP } else { 0.0 };
+    let total = cur_h + cur_sec_h + gap + next_h + next_sec_h;
+    let avail = (lyric_bottom - content_top).max(0.0);
+    let mut y = content_top + ((avail - total) * 0.5).max(0.0);
+
+    let cur_primary = (y, y + cur_h);
+    y = cur_primary.1;
+    let cur_secondary = if cur_sec_h > 0.0 {
+        let r = (y + CAPTION_GAP, y + CAPTION_GAP + CAPTION_H);
+        y = r.1;
+        r
+    } else {
+        (y, y)
+    };
+    y += gap;
+    let next_primary = (y, y + next_h);
+    y = next_primary.1;
+    let next_secondary = if next_sec_h > 0.0 {
+        (y + CAPTION_GAP, y + CAPTION_GAP + CAPTION_H)
+    } else {
+        (y, y)
+    };
+    [cur_primary, cur_secondary, next_primary, next_secondary]
+}
+
 /// Page 1: Music (D6 Nusa-style).
 /// - Normal: top-left rounded square album art beside the status bar, bold title + muted artist,
 ///   inline `elapsed [thick white bar] -remaining` seek row, borderless white transport glyphs
 ///   (lyrics quote toggle left, prev / play-pause / next center, mute right).
-/// - Lyrics toggle ON: 2-column split with faint vertical divider (player left, 3-line wrapped
-///   synced lyrics right) and warm ambient album-art gradient glow behind the shell.
+/// - Lyrics toggle ON: 2-column split with faint vertical divider (player left, synced lyrics
+///   right: 3-line wrapped normally, or 2 lines with romaji secondaries when present) and warm
+///   ambient album-art gradient glow behind the shell.
 #[cfg(windows)]
 unsafe fn draw_music_page(
     comp: &crate::render::compositor::NativeCompositor,
@@ -1237,8 +1294,7 @@ unsafe fn draw_music_page(
             * (vm.settings.music.romaji_opacity_pct as f32 / 100.0).clamp(0.0, 1.0);
 
         if vm.lyric_lines.iter().any(|l| l.is_some()) {
-            let has_secondary = vm
-                .lyric_lines
+            let has_secondary = vm.lyric_lines[1..]
                 .iter()
                 .any(|l| l.as_ref().is_some_and(|l| l.secondary.is_some()));
             let cy = (content_top + lyric_bottom) * 0.5;
@@ -1251,33 +1307,33 @@ unsafe fn draw_music_page(
             let dim = alpha * (0.5 + 0.5 * lt);
             let dim_romaji = romaji_alpha * (0.5 + 0.5 * lt);
             if has_secondary {
-                if let Some(prev_line) = vm.lyric_lines[0] {
-                    put_text(
-                        comp,
-                        prev_line.primary,
-                        TextStyle::Body,
-                        HitRect::new(rl, cy - 62.0 + dy * 0.5, rr, cy - 46.0 + dy * 0.5),
-                        colors::TEXT_TERTIARY,
-                        Align::Leading,
-                        dim,
-                    );
-                    if let Some(sec) = prev_line.secondary {
-                        put_text(
-                            comp,
-                            sec,
-                            TextStyle::Caption,
-                            HitRect::new(rl, cy - 44.0 + dy * 0.5, rr, cy - 30.0 + dy * 0.5),
-                            colors::TEXT_TERTIARY,
-                            Align::Leading,
-                            dim_romaji,
-                        );
+                let cur = vm.lyric_lines[1];
+                let next_line = vm.lyric_lines[2];
+                let cur_lines = match cur {
+                    Some(c) => {
+                        if c.primary.contains('\n')
+                            || comp.measure_text(c.primary, TextStyle::Title, false) > (rr - rl) + 0.5
+                        {
+                            2
+                        } else {
+                            1
+                        }
                     }
-                }
-                if let Some(cur) = vm.lyric_lines[1] {
+                    None => 0,
+                };
+                let layout = music_secondary_lyric_layout(
+                    content_top,
+                    lyric_bottom,
+                    cur_lines,
+                    cur.is_some_and(|c| c.secondary.is_some()),
+                    next_line.is_some(),
+                    next_line.is_some_and(|n| n.secondary.is_some()),
+                );
+                if let Some(cur) = cur {
                     comp.text_wrapped(
                         cur.primary,
                         TextStyle::Title,
-                        rect(rl, cy - 26.0 + dy, rr, cy + 6.0 + dy),
+                        rect(rl, layout[0].0 + dy, rr, layout[0].1 + dy),
                         colors::TEXT_PRIMARY.fade(alpha * lt),
                         Align::Leading,
                     );
@@ -1286,19 +1342,19 @@ unsafe fn draw_music_page(
                             comp,
                             sec,
                             TextStyle::Caption,
-                            HitRect::new(rl, cy + 8.0 + dy, rr, cy + 22.0 + dy),
+                            HitRect::new(rl, layout[1].0 + dy, rr, layout[1].1 + dy),
                             colors::TEXT_PRIMARY,
                             Align::Leading,
                             romaji_alpha * lt,
                         );
                     }
                 }
-                if let Some(next_line) = vm.lyric_lines[2] {
+                if let Some(next_line) = next_line {
                     put_text(
                         comp,
                         next_line.primary,
                         TextStyle::Body,
-                        HitRect::new(rl, cy + 24.0 + dy * 0.5, rr, cy + 40.0 + dy * 0.5),
+                        HitRect::new(rl, layout[2].0 + dy * 0.5, rr, layout[2].1 + dy * 0.5),
                         colors::TEXT_SECONDARY,
                         Align::Leading,
                         dim,
@@ -1308,7 +1364,7 @@ unsafe fn draw_music_page(
                             comp,
                             sec,
                             TextStyle::Caption,
-                            HitRect::new(rl, cy + 42.0 + dy * 0.5, rr, cy + 56.0 + dy * 0.5),
+                            HitRect::new(rl, layout[3].0 + dy * 0.5, rr, layout[3].1 + dy * 0.5),
                             colors::TEXT_SECONDARY,
                             Align::Leading,
                             dim_romaji,
@@ -2100,5 +2156,71 @@ mod tests {
                 "unbalanced margins: top={top_margin}, bottom={bottom_margin}"
             );
         }
+    }
+
+    #[test]
+    fn secondary_lyric_layout_fits_content_bounds() {
+        use crate::render::tokens::{page_height, FLOATING_TOP_OFFSET, MUSIC_LYRIC_EXTRA};
+        let page_h = page_height("music") + MUSIC_LYRIC_EXTRA;
+        let cases = [
+            (36.0, page_h - 38.0),
+            (FLOATING_TOP_OFFSET + 36.0, FLOATING_TOP_OFFSET + page_h - 38.0),
+        ];
+        for (content_top, lyric_bottom) in cases {
+            for cur_lines in 0u8..=2 {
+                for cur_sec in [false, true] {
+                    for has_next in [false, true] {
+                        for next_sec in [false, true] {
+                            let r = music_secondary_lyric_layout(
+                                content_top,
+                                lyric_bottom,
+                                cur_lines,
+                                cur_sec && cur_lines > 0,
+                                has_next,
+                                next_sec && has_next,
+                            );
+                            for (i, &(top, bottom)) in r.iter().enumerate() {
+                                assert!(bottom >= top, "rect {i} inverted: {top}..{bottom}");
+                                assert!(
+                                    top >= content_top - 0.01,
+                                    "rect {i} above content_top: {top} < {content_top}"
+                                );
+                                assert!(
+                                    bottom <= lyric_bottom + 0.01,
+                                    "rect {i} below lyric_bottom: {bottom} > {lyric_bottom}"
+                                );
+                            }
+                            assert!(r[0].1 <= r[1].0 + 0.01);
+                            assert!(r[1].1 <= r[2].0 + 0.01);
+                            assert!(r[2].1 <= r[3].0 + 0.01);
+                            let top_margin = r[0].0 - content_top;
+                            let bottom_margin = lyric_bottom - r[3].1;
+                            assert!((top_margin - bottom_margin).abs() < 0.01);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn secondary_lyric_layout_uses_normal_text_sizes() {
+        use crate::render::tokens::{page_height, MUSIC_LYRIC_EXTRA};
+        let top = 36.0;
+        let bottom = page_height("music") + MUSIC_LYRIC_EXTRA - 38.0;
+        let r = music_secondary_lyric_layout(top, bottom, 1, true, true, true);
+        assert_eq!(r[0].1 - r[0].0, 20.0);
+        assert_eq!(r[1].0 - r[0].1, 2.0);
+        assert_eq!(r[1].1 - r[1].0, 14.0);
+        assert_eq!(r[2].0 - r[1].1, 10.0);
+        assert_eq!(r[2].1 - r[2].0, 18.0);
+        assert_eq!(r[3].0 - r[2].1, 2.0);
+        assert_eq!(r[3].1 - r[3].0, 14.0);
+        assert_eq!(r[3].1 - r[0].0, 80.0);
+        let r = music_secondary_lyric_layout(top, bottom, 2, true, true, true);
+        assert_eq!(r[0].1 - r[0].0, 40.0);
+        assert_eq!(r[3].1 - r[0].0, 100.0);
+        assert!(r[0].0 - top >= 17.0);
+        assert!(bottom - r[3].1 >= 17.0);
     }
 }
