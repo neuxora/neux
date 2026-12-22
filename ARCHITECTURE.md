@@ -8,7 +8,7 @@ The Cargo workspace (`Cargo.toml`, resolver 2) contains three crates:
 
 | Crate | Path | Role |
 | :--- | :--- | :--- |
-| `neux` | root (`src/`) | Binary `neux.exe` (version 1.3.0): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
+| `neux` | root (`src/`) | Binary `neux.exe` (version 1.3.1): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
 | `neux-dock` | `crates/neux-dock` | Dock runtime, popups, widgets, system tray proxy, OS actions, layout, themes, text/icon rasterization. Depends on `neux-glass-wgpu`. |
 | `neux-glass-wgpu` | `crates/neux-glass-wgpu` | Shared `wgpu` 31 + WGSL rendering engine: Liquid Glass blur/composite, UI quad pass, Genie warp, DXGI desktop capture, and offscreen PNG snapshots. |
 
@@ -240,7 +240,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 
 ## Testing Strategy
 
-- **Unit tests** live inline in `#[cfg(test)]` modules across the workspace. The suite contains 470 `#[test]` functions: 317 in the root `src/`, 142 in `crates/neux-dock`, and 11 in `crates/neux-glass-wgpu`. Run them with `cargo test --workspace`.
+- **Unit tests** live inline in `#[cfg(test)]` modules across the workspace. The suite contains 638 test functions: 466 in the root `src/`, 161 in `crates/neux-dock` (including 2 integration tests in `tests/`), and 11 in `crates/neux-glass-wgpu`. Run them with `cargo test --workspace` (636 pass, 2 ignored by default).
 - Pure logic is deliberately separated from Win32 so it can be tested without a live desktop: settings migration and sanitization, updater SemVer/JSON parsing and asset selection, activity/CLI command parsing and TTLs, `WM_COPYDATA` command payload parsing, local API line parsing, spring physics, font selection, Dock layout, popup draw lists and hit-testing, prayer calculations, and more.
 - **Visual QA test**: `crates/neux-dock/tests/visual_qa_popups.rs` contains `render_all_9_popups_visual_qa`, marked `#[ignore]`. It renders nine Dock popups through the real `wgpu` DX12 `GlassRenderer` + `UiRenderer` + DirectWrite `TextRasterizer` + `SfIconRasterizer` + `IosIconCache` pipeline into PNGs over a dark desktop backdrop. Run it explicitly with:
   ```powershell

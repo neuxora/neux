@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-22
+
+### Added
+
+- Lyrics section in **Settings → Media**: display mode (`Original`, `Romaji`, `Both`), per-language Japanese/Korean toggles, line order, global sync offset (`−3000..+3000 ms` with Reset), strict duration matching with tolerance (`±5 s`), unsynced plain-lyrics fallback, and romaji opacity.
+- Offline Japanese kana → Hepburn romaji and Korean Hangul → Revised Romanization, preserving per-line timestamps. Japanese Kanji readings are not romanized yet: kana segments are converted and Kanji is passed through as-is.
+- Per-track lyrics offset override (`±100 ms` and `Reset` chips in the expanded Music lyrics column), with detached Dock lyrics following the selected display mode and offset.
+
+### Changed
+
+- YouTube Music metadata normalization strips `- Topic`, `VEVO`, `(Official Audio/Video/MV)`, `[M/V]`, `Lyrics`, `HD`, `4K`, `Live`/`Cover` tags, and `feat.`/`ft.`, tries both `Artist – Title` and `Title – Artist` orientations, and uses a 6-tier LRCLIB fallback with duration-aware strict matching (default on, `±5 s`) so noisy titles resolve the right song or a clean empty state.
+- Lyrics cache keys now use normalized track metadata; stale async responses are rejected via a request-id guard, and lyrics refetch when strict matching, tolerance, or `showLyrics` changes.
+
+### Fixed
+
+- Stray non-ASCII string-slicing panics across LRCLIB startup (multibyte artist names), LRC timestamps, iCal `BYDAY`, and hex theme parsing (included in the v1.3.0 release build).
+- Onboarding closed via `WM_CLOSE` or the taskbar now marks `onboardingDone`; the launch-at-startup toggle only persists on success; backups skip and ignore leftover `*.tmp` files so backups made after a crash restore cleanly; Dock Spotlight settings search follows the UI language; the visual QA test output directory is portable via `NEUX_VISUAL_QA_DIR` (included in the v1.3.0 release build).
+
 ## [1.3.0] - 2026-12-22
 
 ### Added
@@ -221,7 +239,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/neuxora/neux/releases/tag/v1.3.1
 [1.3.0]: https://github.com/neuxora/neux/releases/tag/v1.3.0
 [1.2.5]: https://github.com/neuxora/neux/releases/tag/v1.2.5
 [1.2.4]: https://github.com/neuxora/neux/releases/tag/v1.2.4
