@@ -307,6 +307,7 @@ impl DockApp {
             ios_icons: IosIconCache::new(),
             widgets: WidgetRegistry::with_defaults(),
             media_album_art: None,
+            media_art_hash: None,
             media_ambient_palette: AmbientPalette::neutral_glass(),
             weather_condition: WeatherCondition::PartlyCloudy,
             popups: PopupHost::new(),

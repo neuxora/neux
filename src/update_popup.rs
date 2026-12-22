@@ -210,6 +210,9 @@ struct PopupGfx {
     _dcomp_visual: IDCompositionVisual,
     factory: ID2D1Factory1,
     brush: ID2D1SolidColorBrush,
+    stroke: windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle,
+    dw: IDWriteFactory,
+    text_cache: std::cell::RefCell<crate::settings_window::controls::SettingsTextCache>,
     _fonts: ResolvedFonts,
     fmts: Fmts,
     logo: Option<ID2D1Bitmap>,
@@ -306,6 +309,23 @@ impl PopupGfx {
             let brush = ctx
                 .CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)
                 .map_err(|e| format!("CreateSolidColorBrush: {e}"))?;
+            let stroke = d2d_factory
+                .CreateStrokeStyle(
+                    &windows::Win32::Graphics::Direct2D::D2D1_STROKE_STYLE_PROPERTIES1 {
+                        startCap: windows::Win32::Graphics::Direct2D::D2D1_CAP_STYLE_ROUND,
+                        endCap: windows::Win32::Graphics::Direct2D::D2D1_CAP_STYLE_ROUND,
+                        dashCap: windows::Win32::Graphics::Direct2D::D2D1_CAP_STYLE_ROUND,
+                        lineJoin: windows::Win32::Graphics::Direct2D::D2D1_LINE_JOIN_ROUND,
+                        miterLimit: 10.0,
+                        dashStyle: windows::Win32::Graphics::Direct2D::D2D1_DASH_STYLE_SOLID,
+                        dashOffset: 0.0,
+                        transformType: windows::Win32::Graphics::Direct2D::D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+                    },
+                    None,
+                )
+                .map_err(|e| format!("CreateStrokeStyle: {e}"))?
+                .cast::<windows::Win32::Graphics::Direct2D::ID2D1StrokeStyle>()
+                .map_err(|e| format!("cast stroke: {e}"))?;
 
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
@@ -344,6 +364,9 @@ impl PopupGfx {
                 _dcomp_visual: visual,
                 factory: d2d_factory,
                 brush,
+                stroke,
+                dw,
+                text_cache: std::cell::RefCell::new(crate::settings_window::controls::SettingsTextCache::new()),
                 _fonts: fonts,
                 fmts,
                 logo,
@@ -539,6 +562,9 @@ impl PopupWin {
             ctx: &self.gfx.ctx,
             factory: &self.gfx.factory,
             brush: &self.gfx.brush,
+            stroke: &self.gfx.stroke,
+            dw: &self.gfx.dw,
+            text_cache: &self.gfx.text_cache,
             f: &self.gfx.fmts,
             pal,
         };

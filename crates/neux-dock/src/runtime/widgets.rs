@@ -293,16 +293,28 @@ impl DockApp {
                 }
                 if let Some((w, h, rgba)) = &m.album_art_rgba {
                     if *w > 0 && *h > 0 && rgba.len() >= (*w as usize) * (*h as usize) * 4 {
-                        self.media_ambient_palette = extract_ambient_palette(rgba, *w, *h);
-                        let bgra = rgba_to_premul_bgra(rgba);
-                        let tex_id = MEDIA_ART_TEX_NAMESPACE
-                            | (hash_bytes_u64(&bgra) & 0x0000_0000_FFFF_FFFF);
-                        self.media_album_art = Some((tex_id, *w, *h, bgra));
+                        let art_hash = hash_bytes_u64(rgba)
+                            ^ ((*w as u64) << 32)
+                            ^ (*h as u64);
+                        if self.media_art_hash != Some(art_hash) {
+                            self.media_art_hash = Some(art_hash);
+                            self.media_ambient_palette = extract_ambient_palette(rgba, *w, *h);
+                            let bgra = rgba_to_premul_bgra(rgba);
+                            let tex_id = MEDIA_ART_TEX_NAMESPACE
+                                | (hash_bytes_u64(&bgra) & 0x0000_0000_FFFF_FFFF);
+                            self.media_album_art = Some((tex_id, *w, *h, bgra));
+                        }
                     }
                 } else if m.title.is_empty() {
                     self.media_album_art = None;
+                    self.media_art_hash = None;
                     self.media_ambient_palette = AmbientPalette::neutral_glass();
                 }
+            }
+
+            if let Some(progress) = data.media_progress {
+                let cc = &mut self.popups.state_mut().control_center;
+                cc.media.progress = progress.clamp(0.0, 1.0);
             }
 
             if let Some(w) = &data.weather {

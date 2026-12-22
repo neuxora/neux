@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct2D::{
 
 use super::controls::{preview_shell, seg_index_at, Painter, Rect};
 use super::sections::{self, PreviewMode, Section, DOCK_THEMES, PREVIEW_MODES};
-use crate::render::icons::{self, Icon};
+use crate::render::icons::Icon;
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::{GlassStyle, Rgba};
 
@@ -393,7 +393,7 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
             let cx = cc.x + 17.0 + gx * 22.0;
             let cy = cc.y + 13.0 + gy * 20.0;
             p.fill_circle(cx, cy, 8.0, Rgba::hex(col, 0.92));
-            icons::draw_icon_on_ctx(p.ctx, p.factory, ic, (cx, cy), 8.5, Rgba::hex(0xFFFFFF, 1.0), 1.0);
+            p.icon(ic, (cx, cy), 8.5, Rgba::hex(0xFFFFFF, 1.0), 1.0);
         }
 
         // Right 2 capsule sliders (Display Brightness + Sound Volume).
@@ -404,9 +404,7 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
             let sr = Rect::new(sx, sy, sw, 12.0);
             p.fill_rr(sr, 6.0, Rgba::hex(0x000000, 0.30));
             p.fill_rr(Rect::new(sr.x, sr.y, (sr.w * *frac).max(12.0), sr.h), 6.0, Rgba::hex(0xFFFFFF, 0.92));
-            icons::draw_icon_on_ctx(
-                p.ctx,
-                p.factory,
+            p.icon(
                 *ic,
                 (sr.x + 6.5, sr.y + 6.0),
                 7.5,
@@ -425,7 +423,7 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         let sp = Rect::new(lp.x + 28.0, lp.y + 4.0, lp.w - 56.0, 10.0);
         p.fill_rr(sp, 5.0, Rgba::hex(0x000000, 0.36));
         p.stroke_rr(sp, 5.0, Rgba::hex(0xFFFFFF, 0.16), 0.6);
-        icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Search, (sp.x + 6.5, sp.y + 5.0), 6.2, Rgba::hex(0xFFFFFF, 0.78), 1.0);
+        p.icon(Icon::Search, (sp.x + 6.5, sp.y + 5.0), 6.2, Rgba::hex(0xFFFFFF, 0.78), 1.0);
         p.fill_rr(Rect::new(sp.x + 13.0, sp.y + 4.0, 44.0, 2.0), 1.0, Rgba::hex(0xFFFFFF, 0.32));
 
         // 2x5 miniature app icon grid with crisp glyphs.
@@ -448,7 +446,7 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
             let iy = lp.y + 16.5 + row_i * 11.5;
             let ar = Rect::new(ix, iy, 10.0, 10.0);
             p.fill_rr(ar, 3.0, Rgba::hex(*col, 0.94));
-            icons::draw_icon_on_ctx(p.ctx, p.factory, *ic, (ar.x + 5.0, ar.y + 5.0), 6.2, Rgba::hex(0xFFFFFF, 1.0), 1.0);
+            p.icon(*ic, (ar.x + 5.0, ar.y + 5.0), 6.2, Rgba::hex(0xFFFFFF, 1.0), 1.0);
         }
 
         // Tiny footer bar with avatar dot left + power dots right.
@@ -505,7 +503,7 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         p.fill_rr(Rect::new(ir.x, ir.y + 1.5, ir.w, ir.h), sz * 0.28, Rgba::hex(0x000000, 0.26));
         p.fill_rr(ir, sz * 0.28, Rgba::hex(*col, 0.96));
         p.stroke_rr(ir, sz * 0.28, Rgba::hex(0xFFFFFF, 0.30), 0.75);
-        icons::draw_icon_on_ctx(p.ctx, p.factory, *ic, (cx, cy), sz * 0.54, Rgba::hex(0xFFFFFF, 1.0), 1.0);
+        p.icon(*ic, (cx, cy), sz * 0.54, Rgba::hex(0xFFFFFF, 1.0), 1.0);
         if *running {
             let dot_col = if swatch.light_surface {
                 Rgba::hex(0x1C1C1E, 0.72)
@@ -650,9 +648,7 @@ fn draw_notch_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         PreviewMode::Music => {
             let art = Rect::new(rect.0 + 10.0, cy - 9.0, 18.0, 18.0);
             p.fill_rr(art, 5.0, accent_col);
-            icons::draw_icon_on_ctx(
-                p.ctx,
-                p.factory,
+            p.icon(
                 Icon::MusicNote,
                 (art.x + art.w * 0.5, art.y + art.h * 0.5),
                 9.5,
@@ -671,7 +667,7 @@ fn draw_notch_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
             }
         }
         PreviewMode::Hud => {
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Volume, (rect.0 + 18.0, cy), 12.0, fg_col, 1.0);
+            p.icon(Icon::Volume, (rect.0 + 18.0, cy), 12.0, fg_col, 1.0);
             let bar_l = rect.0 + 32.0;
             let bar_r = rect.2 - 42.0;
             let bar_w = (bar_r - bar_l).max(24.0);
@@ -682,17 +678,17 @@ fn draw_notch_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         PreviewMode::Popup => {
             let badge_cx = rect.0 + 21.0;
             p.fill_circle(badge_cx, cy, 11.0, Rgba::hex(0x0A84FF, 0.92));
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Bluetooth, (badge_cx, cy), 11.0, Rgba::hex(0xFFFFFF, 1.0), 1.0);
+            p.icon(Icon::Bluetooth, (badge_cx, cy), 11.0, Rgba::hex(0xFFFFFF, 1.0), 1.0);
             let tx = rect.0 + 38.0;
             let tw = (rect.2 - tx - 38.0).max(40.0);
             p.text("AirPods Pro", Rect::new(tx, rect.1 + 4.0, tw, 15.0), &p.f.small, fg_col);
             p.text("Connected \u{00B7} 92%", Rect::new(tx, rect.1 + 18.0, tw, 14.0), &p.f.small, fg_dim);
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Battery(92), (rect.2 - 19.0, cy), 13.0, D4::TOGGLE_ON, 1.0);
+            p.icon(Icon::Battery(92), (rect.2 - 19.0, cy), 13.0, D4::TOGGLE_ON, 1.0);
         }
         PreviewMode::Activity => {
             let badge_cx = rect.0 + 18.0;
             p.fill_circle(badge_cx, cy, 8.5, accent_col.with_alpha(0.28));
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Folder, (badge_cx, cy), 10.0, accent_col, 1.0);
+            p.icon(Icon::Folder, (badge_cx, cy), 10.0, accent_col, 1.0);
             let tx = rect.0 + 32.0;
             let bar_w = (rect.2 - tx - 44.0).max(40.0);
             p.text("neux-setup.exe", Rect::new(tx, rect.1 + 3.0, bar_w, 13.0), &p.f.small, fg_col);
@@ -885,7 +881,7 @@ fn draw_media_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
             // Expanded Music + Equalizer card.
             let art = Rect::new(card.x + 10.0, card.y + 9.0, 40.0, 40.0);
             p.fill_rr(art, 9.0, Rgba::hex(0xFF375F, 0.92));
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::MusicNote, (art.x + 20.0, art.y + 20.0), 18.0, Rgba::hex(0xFFFFFF, 1.0), 1.0);
+            p.icon(Icon::MusicNote, (art.x + 20.0, art.y + 20.0), 18.0, Rgba::hex(0xFFFFFF, 1.0), 1.0);
             p.text("Midnight City", Rect::new(art.right() + 12.0, card.y + 10.0, 170.0, 18.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.98));
             let sub = if show_lyrics { "M83 \u{00B7} Synced lyrics active" } else { "M83 \u{00B7} Hurry Up, We're Dreaming" };
             p.text(sub, Rect::new(art.right() + 12.0, card.y + 29.0, 190.0, 16.0), &p.f.small, Rgba::hex(0xFFFFFF, 0.68));
@@ -923,7 +919,7 @@ fn draw_productivity_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String 
         }
         3 => {
             let goal = f32_at(ctx.json, "/water/goalMl", 2000.0).round() as i32;
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::WaterDrop, (card.x + 26.0, card.y + 29.0), 18.0, Rgba::hex(0x64D2FF, 1.0), 1.0);
+            p.icon(Icon::WaterDrop, (card.x + 26.0, card.y + 29.0), 18.0, Rgba::hex(0x64D2FF, 1.0), 1.0);
             p.text(&format!("1,250 / {goal} ml"), Rect::new(card.x + 48.0, card.y + 10.0, 180.0, 18.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.98));
             let bw = card.w - 70.0;
             p.fill_rr(Rect::new(card.x + 48.0, card.y + 34.0, bw, 6.0), 3.0, Rgba::hex(0xFFFFFF, 0.18));
@@ -934,7 +930,7 @@ fn draw_productivity_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String 
             for i in 0..3 {
                 let tr = Rect::new(card.x + 12.0 + i as f32 * 62.0, card.y + 10.0, 54.0, 38.0);
                 p.fill_rr(tr, 8.0, Rgba::hex(0xFFFFFF, 0.14));
-                icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Document, (tr.x + 27.0, tr.y + 19.0), 14.0, Rgba::hex(0xFFFFFF, 0.92), 1.0);
+                p.icon(Icon::Document, (tr.x + 27.0, tr.y + 19.0), 14.0, Rgba::hex(0xFFFFFF, 0.92), 1.0);
             }
             let qr = Rect::new(card.right() - 84.0, card.y + 17.0, 72.0, 24.0);
             p.fill_rr(qr, 12.0, Rgba::hex(0x0A84FF, 0.45));
@@ -958,7 +954,7 @@ fn draw_productivity_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String 
                 let r = Rect::new(card.x + 12.0 + i as f32 * step + 4.0, card.y + 13.0, (step - 8.0).max(20.0), 32.0);
                 p.fill_rr(r, 8.0, Rgba::hex(*c, 0.88));
                 p.stroke_rr(r, 8.0, Rgba::hex(0xFFFFFF, 0.26), 0.75);
-                icons::draw_icon_on_ctx(p.ctx, p.factory, *ic, (r.x + r.w * 0.5, r.y + r.h * 0.5), 14.0, Rgba::hex(0xFFFFFF, 1.0), 1.0);
+                p.icon(*ic, (r.x + r.w * 0.5, r.y + r.h * 0.5), 14.0, Rgba::hex(0xFFFFFF, 1.0), 1.0);
             }
             "8 Quick Shortcuts".to_string()
         }
@@ -976,7 +972,7 @@ fn draw_widgets_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         1 => {
             p.fill_rr(card, 14.0, Rgba::hex(0x140E24, 0.56));
             p.stroke_rr(card, 14.0, Rgba::hex(0xFFD60A, 0.50), 1.0);
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Moon, (card.x + 28.0, card.y + 29.0), 18.0, Rgba::hex(0xFFD60A, 1.0), 1.0);
+            p.icon(Icon::Moon, (card.x + 28.0, card.y + 29.0), 18.0, Rgba::hex(0xFFD60A, 1.0), 1.0);
             p.text(&format!("Prayer Times \u{00B7} {city}"), Rect::new(card.x + 50.0, card.y + 10.0, card.w - 70.0, 18.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.98));
             let st = if prayer_on { "Next: Maghrib 17:58" } else { "Prayer schedule paused" };
             p.text(st, Rect::new(card.x + 50.0, card.y + 30.0, card.w - 70.0, 16.0), &p.f.small, Rgba::hex(0xFFD60A, 0.90));
@@ -985,7 +981,7 @@ fn draw_widgets_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         2 => {
             p.fill_rr(card, 14.0, Rgba::hex(0x130E24, 0.56));
             p.stroke_rr(card, 14.0, Rgba::hex(0xBF5AF2, 0.65), 1.0);
-            icons::draw_icon_on_ctx(p.ctx, p.factory, Icon::Sparkle, (card.x + 26.0, card.y + 29.0), 16.0, Rgba::hex(0xBF5AF2, 1.0), 1.0);
+            p.icon(Icon::Sparkle, (card.x + 26.0, card.y + 29.0), 16.0, Rgba::hex(0xBF5AF2, 1.0), 1.0);
             p.text("Ask Neux anything...", Rect::new(card.x + 48.0, card.y + 11.0, card.w - 130.0, 18.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.94));
             p.text("Ctrl + Alt + Space \u{00B7} DPAPI Encrypted", Rect::new(card.x + 48.0, card.y + 31.0, card.w - 130.0, 16.0), &p.f.small, Rgba::hex(0xFFFFFF, 0.66));
             "Ask Neux AI".to_string()
@@ -1003,7 +999,7 @@ fn draw_widgets_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
                 let ib = Rect::new(b.x + 10.0, b.y + 15.0, 28.0, 28.0);
                 p.fill_rr(ib, 8.0, Rgba::hex(col, 0.24));
                 p.stroke_rr(ib, 8.0, Rgba::hex(col, 0.65), 0.8);
-                icons::draw_icon_on_ctx(p.ctx, p.factory, ic, (ib.x + 14.0, ib.y + 14.0), 13.5, Rgba::hex(col, 1.0), 1.0);
+                p.icon(ic, (ib.x + 14.0, ib.y + 14.0), 13.5, Rgba::hex(col, 1.0), 1.0);
                 p.text(title, Rect::new(ib.right() + 10.0, b.y + 11.0, b.w - 56.0, 14.0), &p.f.small, Rgba::hex(col, 0.94));
                 p.text(&sub, Rect::new(ib.right() + 10.0, b.y + 26.0, b.w - 56.0, 20.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.96));
             }

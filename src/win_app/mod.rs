@@ -179,6 +179,7 @@ struct AppState {
     anim_timer_active: bool,
     start_time: Instant,
     last_frame: Instant,
+    last_render_end: Instant,
     clock_text: String,
     date_text: String,
     header_date: String,

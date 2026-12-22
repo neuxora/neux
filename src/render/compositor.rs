@@ -294,8 +294,9 @@ mod win_impl {
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1Shadow, D2D1CreateFactory,
         ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
-        ID2D1GradientStopCollection, ID2D1Image, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget,
-        ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        ID2D1GradientStopCollection, ID2D1Image, ID2D1Layer, ID2D1LinearGradientBrush,
+        ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+        ID2D1StrokeStyle, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
         D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
         D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -315,7 +316,7 @@ mod win_impl {
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWriteCreateFactory, IDWriteFactory, IDWriteInlineObject,
-        IDWriteTextFormat, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
+        IDWriteTextFormat, IDWriteTextLayout, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
         DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -792,6 +793,14 @@ mod win_impl {
         shell_geom_cache: RefCell<Option<([f32; 6], ID2D1PathGeometry)>>,
         /// Pre-built Liquid Glass gradient stop collections per `(GlassStyle, specular, rim_bounce)`.
         glass_stops_cache: RefCell<Option<GlassStopsCache>>,
+        /// Cached ambient glow stop collection + brush keyed by `(color, alpha)`.
+        ambient_glow_cache: RefCell<Vec<AmbientGlowCache>>,
+        /// Cached single-line/wrapped text layouts (keyed by text + style + box).
+        text_layout_cache: RefCell<std::collections::HashMap<u64, Vec<CachedTextLayout>>>,
+        /// Cached `measure_text` widths (keyed by text + style + tnum).
+        measure_cache: RefCell<std::collections::HashMap<u64, Vec<CachedMeasure>>>,
+        /// Cached squircle path geometries keyed by rect + radius bits.
+        squircle_geom_cache: RefCell<Vec<([u32; 5], ID2D1PathGeometry)>>,
     }
 
     struct ShadowCache {
@@ -803,11 +812,36 @@ mod win_impl {
         style: GlassStyle,
         specular: Rgba,
         rim_bounce: Rgba,
-        gloss: ID2D1GradientStopCollection,
-        bevel: ID2D1GradientStopCollection,
-        rim: ID2D1GradientStopCollection,
-        sheen_inner: ID2D1GradientStopCollection,
-        sheen_rim: ID2D1GradientStopCollection,
+        gloss_brush: ID2D1LinearGradientBrush,
+        bevel_brush: ID2D1LinearGradientBrush,
+        rim_brush: ID2D1LinearGradientBrush,
+        sheen_inner_brush: ID2D1RadialGradientBrush,
+        sheen_rim_brush: ID2D1RadialGradientBrush,
+    }
+
+    struct AmbientGlowCache {
+        color: Rgba,
+        alpha_bits: u32,
+        _stops: ID2D1GradientStopCollection,
+        brush: ID2D1LinearGradientBrush,
+    }
+
+    struct CachedTextLayout {
+        kind: u8,
+        style: TextStyle,
+        align: Align,
+        tnum: bool,
+        w_bits: u32,
+        h_bits: u32,
+        text: String,
+        layout: IDWriteTextLayout,
+    }
+
+    struct CachedMeasure {
+        style: TextStyle,
+        tnum: bool,
+        text: String,
+        width: f32,
     }
 
     /// Visual transform applied to a group of draw calls by [`NativeCompositor::with_layer`].
@@ -1032,6 +1066,10 @@ mod win_impl {
                     shadow_cache: RefCell::new(None),
                     shell_geom_cache: RefCell::new(None),
                     glass_stops_cache: RefCell::new(None),
+                    ambient_glow_cache: RefCell::new(Vec::new()),
+                    text_layout_cache: RefCell::new(std::collections::HashMap::new()),
+                    measure_cache: RefCell::new(std::collections::HashMap::new()),
+                    squircle_geom_cache: RefCell::new(Vec::new()),
                 })
             }
         }
@@ -1044,6 +1082,8 @@ mod win_impl {
             }
             if let Ok(next) = TextFormats::new_with_pref(&self._dwrite_factory, pref) {
                 self.formats = next;
+                self.text_layout_cache.borrow_mut().clear();
+                self.measure_cache.borrow_mut().clear();
                 true
             } else {
                 false
@@ -1395,6 +1435,36 @@ mod win_impl {
             Ok(geom)
         }
 
+        fn cached_squircle_geometry(
+            &self,
+            rect: (f32, f32, f32, f32),
+            radius: f32,
+        ) -> Option<ID2D1PathGeometry> {
+            let key = [
+                rect.0.to_bits(),
+                rect.1.to_bits(),
+                rect.2.to_bits(),
+                rect.3.to_bits(),
+                radius.to_bits(),
+            ];
+            if let Some((_, g)) = self
+                .squircle_geom_cache
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(k, _)| *k == key)
+            {
+                return Some(g.clone());
+            }
+            let g = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)).ok()?;
+            let mut cache = self.squircle_geom_cache.borrow_mut();
+            if cache.len() >= 64 {
+                cache.remove(0);
+            }
+            cache.push((key, g.clone()));
+            Some(g)
+        }
+
         fn ensure_glass_stops(&self, style: GlassStyle, specular: Rgba, rim_bounce: Rgba) -> bool {
             if self
                 .glass_stops_cache
@@ -1453,16 +1523,42 @@ mod win_impl {
             ) else {
                 return false;
             };
-            *self.glass_stops_cache.borrow_mut() = Some(GlassStopsCache {
-                style,
-                specular,
-                rim_bounce,
-                gloss,
-                bevel,
-                rim,
-                sheen_inner,
-                sheen_rim,
-            });
+            let zero = D2D_POINT_2F { x: 0.0, y: 0.0 };
+            let lin_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: zero,
+                endPoint: D2D_POINT_2F { x: 1.0, y: 0.0 },
+            };
+            let rad_props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: zero,
+                gradientOriginOffset: zero,
+                radiusX: 1.0,
+                radiusY: 1.0,
+            };
+            unsafe {
+                let (Ok(gloss_brush), Ok(bevel_brush), Ok(rim_brush)) = (
+                    self.d2d_ctx.CreateLinearGradientBrush(&lin_props, None, &gloss),
+                    self.d2d_ctx.CreateLinearGradientBrush(&lin_props, None, &bevel),
+                    self.d2d_ctx.CreateLinearGradientBrush(&lin_props, None, &rim),
+                ) else {
+                    return false;
+                };
+                let (Ok(sheen_inner_brush), Ok(sheen_rim_brush)) = (
+                    self.d2d_ctx.CreateRadialGradientBrush(&rad_props, None, &sheen_inner),
+                    self.d2d_ctx.CreateRadialGradientBrush(&rad_props, None, &sheen_rim),
+                ) else {
+                    return false;
+                };
+                *self.glass_stops_cache.borrow_mut() = Some(GlassStopsCache {
+                    style,
+                    specular,
+                    rim_bounce,
+                    gloss_brush,
+                    bevel_brush,
+                    rim_brush,
+                    sheen_inner_brush,
+                    sheen_rim_brush,
+                });
+            }
             true
         }
 
@@ -1542,9 +1638,9 @@ mod win_impl {
                 },
             };
             unsafe {
-                if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&gloss_props, None, &stops.gloss) {
-                    self.d2d_ctx.FillGeometry(&geom, &brush, None);
-                }
+                stops.gloss_brush.SetStartPoint(gloss_props.startPoint);
+                stops.gloss_brush.SetEndPoint(gloss_props.endPoint);
+                self.d2d_ctx.FillGeometry(&geom, &stops.gloss_brush, None);
             }
 
             // 2. Curved inner lens refraction bevel (thick luminous band clipped strictly inside the squircle).
@@ -1553,44 +1649,44 @@ mod win_impl {
                 endPoint: D2D_POINT_2F { x: pill.right(), y: pill.bottom() },
             };
             unsafe {
-                if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&diag_props, None, &stops.bevel) {
-                    let params = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: D2D_RECT_F {
-                            left: pill.left - 2.0,
-                            top: pill.top - 2.0,
-                            right: pill.right() + 2.0,
-                            bottom: pill.bottom() + 2.0,
-                        },
-                        geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
-                        maskAntialiasMode:
-                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: Matrix3x2::identity(),
-                        opacity: 1.0,
-                        opacityBrush: std::mem::ManuallyDrop::new(None),
-                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                    };
-                    self.d2d_ctx.PushLayer(&params, None);
-                    self.d2d_ctx.DrawGeometry(
-                        &geom,
-                        &brush,
-                        liquid_glass::BEVEL_STROKE_W,
-                        &self.round_stroke,
-                    );
-                    self.d2d_ctx.PopLayer();
-                    let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
-                }
+                stops.bevel_brush.SetStartPoint(diag_props.startPoint);
+                stops.bevel_brush.SetEndPoint(diag_props.endPoint);
+                let params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: D2D_RECT_F {
+                        left: pill.left - 2.0,
+                        top: pill.top - 2.0,
+                        right: pill.right() + 2.0,
+                        bottom: pill.bottom() + 2.0,
+                    },
+                    geometricMask: std::mem::ManuallyDrop::new(Some(geom.clone().into())),
+                    maskAntialiasMode:
+                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                self.d2d_ctx.PushLayer(&params, None);
+                self.d2d_ctx.DrawGeometry(
+                    &geom,
+                    &stops.bevel_brush,
+                    liquid_glass::BEVEL_STROKE_W,
+                    &self.round_stroke,
+                );
+                self.d2d_ctx.PopLayer();
+                let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
             }
 
             // 3. Diagonal 135-deg outer specular rim: crisp top-left light catch -> soft mid -> cool-ice bottom-right bounce.
             unsafe {
-                if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&diag_props, None, &stops.rim) {
-                    self.d2d_ctx.DrawGeometry(
-                        &geom,
-                        &brush,
-                        liquid_glass::RIM_STROKE_W,
-                        &self.round_stroke,
-                    );
-                }
+                stops.rim_brush.SetStartPoint(diag_props.startPoint);
+                stops.rim_brush.SetEndPoint(diag_props.endPoint);
+                self.d2d_ctx.DrawGeometry(
+                    &geom,
+                    &stops.rim_brush,
+                    liquid_glass::RIM_STROKE_W,
+                    &self.round_stroke,
+                );
             }
 
             // 4. Cursor-reactive radial specular sheen (rim catch + subtle inner liquid glow).
@@ -1602,28 +1698,24 @@ mod win_impl {
                         && hy >= pill.top - r
                         && hy <= pill.bottom() + r
                     {
-                        let sheen_props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                            center: D2D_POINT_2F { x: hx, y: hy },
-                            gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                            radiusX: r,
-                            radiusY: r,
-                        };
+                        let center = D2D_POINT_2F { x: hx, y: hy };
+                        let origin = D2D_POINT_2F { x: 0.0, y: 0.0 };
                         unsafe {
-                            if let Ok(brush) =
-                                self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &stops.sheen_inner)
-                            {
-                                self.d2d_ctx.FillGeometry(&geom, &brush, None);
-                            }
-                            if let Ok(brush) =
-                                self.d2d_ctx.CreateRadialGradientBrush(&sheen_props, None, &stops.sheen_rim)
-                            {
-                                self.d2d_ctx.DrawGeometry(
-                                    &geom,
-                                    &brush,
-                                    liquid_glass::SHEEN_STROKE_W,
-                                    &self.round_stroke,
-                                );
-                            }
+                            stops.sheen_inner_brush.SetCenter(center);
+                            stops.sheen_inner_brush.SetGradientOriginOffset(origin);
+                            stops.sheen_inner_brush.SetRadiusX(r);
+                            stops.sheen_inner_brush.SetRadiusY(r);
+                            self.d2d_ctx.FillGeometry(&geom, &stops.sheen_inner_brush, None);
+                            stops.sheen_rim_brush.SetCenter(center);
+                            stops.sheen_rim_brush.SetGradientOriginOffset(origin);
+                            stops.sheen_rim_brush.SetRadiusX(r);
+                            stops.sheen_rim_brush.SetRadiusY(r);
+                            self.d2d_ctx.DrawGeometry(
+                                &geom,
+                                &stops.sheen_rim_brush,
+                                liquid_glass::SHEEN_STROKE_W,
+                                &self.round_stroke,
+                            );
                         }
                     }
                 }
@@ -1639,20 +1731,6 @@ mod win_impl {
             let Ok(geom) = self.cached_shell_geometry(pill) else {
                 return;
             };
-            let stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: color.with_alpha(0.0).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.55,
-                    color: color.with_alpha(bottom_alpha * 0.35).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: color.with_alpha(bottom_alpha).to_d2d(),
-                },
-            ];
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F {
                     x: pill.left + pill.width * 0.5,
@@ -1663,16 +1741,57 @@ mod win_impl {
                     y: pill.bottom(),
                 },
             };
-            unsafe {
-                if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                    &self.d2d_ctx,
-                    &stops,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                ) {
-                    if let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                        self.d2d_ctx.FillGeometry(&geom, &brush, None);
+            let alpha_bits = bottom_alpha.to_bits();
+            let mut cache = self.ambient_glow_cache.borrow_mut();
+            if !cache
+                .iter()
+                .any(|c| c.color == color && c.alpha_bits == alpha_bits)
+            {
+                let stops = [
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: color.with_alpha(0.0).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.55,
+                        color: color.with_alpha(bottom_alpha * 0.35).to_d2d(),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: color.with_alpha(bottom_alpha).to_d2d(),
+                    },
+                ];
+                unsafe {
+                    let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
+                        &self.d2d_ctx,
+                        &stops,
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    ) else {
+                        return;
+                    };
+                    let Ok(brush) = self.d2d_ctx.CreateLinearGradientBrush(&props, None, &coll) else {
+                        return;
+                    };
+                    if cache.len() >= 4 {
+                        cache.remove(0);
                     }
+                    cache.push(AmbientGlowCache {
+                        color,
+                        alpha_bits,
+                        _stops: coll,
+                        brush,
+                    });
+                }
+            }
+            if let Some(entry) = cache
+                .iter()
+                .find(|c| c.color == color && c.alpha_bits == alpha_bits)
+            {
+                unsafe {
+                    entry.brush.SetStartPoint(props.startPoint);
+                    entry.brush.SetEndPoint(props.endPoint);
+                    self.d2d_ctx.FillGeometry(&geom, &entry.brush, None);
                 }
             }
         }
@@ -1802,6 +1921,142 @@ mod win_impl {
 
         /// Draw `s` with a type-ramp style inside `rect` (vertically centered, single line,
         /// trailing-ellipsis trimmed). Tabular figures follow the style (`Display` only).
+        fn text_key_hash(
+            kind: u8,
+            style: TextStyle,
+            align: Align,
+            tnum: bool,
+            w_bits: u32,
+            h_bits: u32,
+            s: &str,
+        ) -> u64 {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            let mut mix = |bytes: &[u8]| {
+                for &b in bytes {
+                    h ^= b as u64;
+                    h = h.wrapping_mul(0x100_0000_01b3);
+                }
+            };
+            mix(&[kind, style as u8, align as u8, tnum as u8]);
+            mix(&w_bits.to_le_bytes());
+            mix(&h_bits.to_le_bytes());
+            mix(s.as_bytes());
+            h
+        }
+
+        fn cached_text_layout(
+            &self,
+            s: &str,
+            style: TextStyle,
+            align: Align,
+            tnum: bool,
+            w: f32,
+            h: f32,
+            wrapped: bool,
+        ) -> Option<IDWriteTextLayout> {
+            let kind = if wrapped { 1 } else { 0 };
+            let w_bits = w.to_bits();
+            let h_bits = h.to_bits();
+            let hash = Self::text_key_hash(kind, style, align, tnum, w_bits, h_bits, s);
+            if let Some(bucket) = self.text_layout_cache.borrow().get(&hash) {
+                if let Some(e) = bucket.iter().find(|e| {
+                    e.kind == kind
+                        && e.style == style
+                        && e.align == align
+                        && e.tnum == tnum
+                        && e.w_bits == w_bits
+                        && e.h_bits == h_bits
+                        && e.text == s
+                }) {
+                    return Some(e.layout.clone());
+                }
+            }
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let i = TextFormats::idx(style, align);
+            unsafe {
+                let layout = self
+                    ._dwrite_factory
+                    .CreateTextLayout(&wide, &self.formats.ramp[i], w, h)
+                    .ok()?;
+                let _ = layout.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    },
+                    &self.formats.ellipsis[i],
+                );
+                if wrapped {
+                    let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                }
+                if tnum {
+                    let _ = layout.SetTypography(
+                        &self.formats.tnum,
+                        DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 },
+                    );
+                }
+                let mut cache = self.text_layout_cache.borrow_mut();
+                if cache.len() >= 256 && !cache.contains_key(&hash) {
+                    cache.clear();
+                }
+                cache.entry(hash).or_default().push(CachedTextLayout {
+                    kind,
+                    style,
+                    align,
+                    tnum,
+                    w_bits,
+                    h_bits,
+                    text: s.to_string(),
+                    layout: layout.clone(),
+                });
+                Some(layout)
+            }
+        }
+
+        fn cached_measure(&self, s: &str, style: TextStyle, tnum: bool) -> f32 {
+            let hash = Self::text_key_hash(2, style, Align::Leading, tnum, 0, 0, s);
+            if let Some(bucket) = self.measure_cache.borrow().get(&hash) {
+                if let Some(e) = bucket
+                    .iter()
+                    .find(|e| e.style == style && e.tnum == tnum && e.text == s)
+                {
+                    return e.width;
+                }
+            }
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let i = TextFormats::idx(style, Align::Leading);
+            let width = unsafe {
+                let Ok(layout) =
+                    self._dwrite_factory.CreateTextLayout(&wide, &self.formats.ramp[i], 4096.0, 64.0)
+                else {
+                    return 0.0;
+                };
+                if tnum {
+                    let _ = layout.SetTypography(
+                        &self.formats.tnum,
+                        DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 },
+                    );
+                }
+                let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+                if layout.GetMetrics(&mut m).is_ok() {
+                    m.widthIncludingTrailingWhitespace
+                } else {
+                    0.0
+                }
+            };
+            let mut cache = self.measure_cache.borrow_mut();
+            if cache.len() >= 512 && !cache.contains_key(&hash) {
+                cache.clear();
+            }
+            cache.entry(hash).or_default().push(CachedMeasure {
+                style,
+                tnum,
+                text: s.to_string(),
+                width,
+            });
+            width
+        }
+
         /// Colour alpha is honoured; layer opacity multiplies on top.
         pub fn text(&self, s: &str, style: TextStyle, rect: D2D_RECT_F, color: Rgba, align: Align) {
             self.draw_text_impl(s, style, rect, color, align, style.token().tnum);
@@ -1820,23 +2075,11 @@ mod win_impl {
             if s.is_empty() || color.a <= 0.003 || w <= 1.0 || h <= 1.0 {
                 return;
             }
-            let wide: Vec<u16> = s.encode_utf16().collect();
-            let i = TextFormats::idx(style, align);
+            let Some(layout) = self.cached_text_layout(s, style, align, false, w, h, true) else {
+                return;
+            };
+            let color = self.remap_ink(color);
             unsafe {
-                let Ok(layout) = self._dwrite_factory.CreateTextLayout(&wide, &self.formats.ramp[i], w, h)
-                else {
-                    return;
-                };
-                let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                let _ = layout.SetTrimming(
-                    &DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        delimiter: 0,
-                        delimiterCount: 0,
-                    },
-                    &self.formats.ellipsis[i],
-                );
-                let color = self.remap_ink(color);
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.DrawTextLayout(
                     D2D_POINT_2F { x: rect.left, y: rect.top },
@@ -1860,28 +2103,11 @@ mod win_impl {
             if s.is_empty() || color.a <= 0.003 || w <= 1.0 || h <= 1.0 {
                 return;
             }
-            let wide: Vec<u16> = s.encode_utf16().collect();
-            let i = TextFormats::idx(style, align);
+            let Some(layout) = self.cached_text_layout(s, style, align, tnum, w, h, false) else {
+                return;
+            };
+            let color = self.remap_ink(color);
             unsafe {
-                let Ok(layout) = self._dwrite_factory.CreateTextLayout(&wide, &self.formats.ramp[i], w, h)
-                else {
-                    return;
-                };
-                let _ = layout.SetTrimming(
-                    &DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        delimiter: 0,
-                        delimiterCount: 0,
-                    },
-                    &self.formats.ellipsis[i],
-                );
-                if tnum {
-                    let _ = layout.SetTypography(
-                        &self.formats.tnum,
-                        DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 },
-                    );
-                }
-                let color = self.remap_ink(color);
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx.DrawTextLayout(
                     D2D_POINT_2F { x: rect.left, y: rect.top },
@@ -1894,27 +2120,7 @@ mod win_impl {
 
         /// Laid-out width (logical px) of `s` in a ramp style (for right-aligned / inline layouts).
         pub fn measure_text(&self, s: &str, style: TextStyle, tnum: bool) -> f32 {
-            let wide: Vec<u16> = s.encode_utf16().collect();
-            let i = TextFormats::idx(style, Align::Leading);
-            unsafe {
-                let Ok(layout) =
-                    self._dwrite_factory.CreateTextLayout(&wide, &self.formats.ramp[i], 4096.0, 64.0)
-                else {
-                    return 0.0;
-                };
-                if tnum {
-                    let _ = layout.SetTypography(
-                        &self.formats.tnum,
-                        DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 },
-                    );
-                }
-                let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
-                if layout.GetMetrics(&mut m).is_ok() {
-                    m.widthIncludingTrailingWhitespace
-                } else {
-                    0.0
-                }
-            }
+            self.cached_measure(s, style, tnum)
         }
 
         /// Shared text format for the icon font at `size` px (cached per size).
@@ -2020,7 +2226,7 @@ mod win_impl {
                 return;
             }
             let color = self.remap_ink(color);
-            if let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) {
+            if let Some(g) = self.cached_squircle_geometry(rect, radius) {
                 unsafe {
                     self.text_brush.SetColor(&color.to_d2d());
                     self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
@@ -2034,7 +2240,7 @@ mod win_impl {
                 return;
             }
             let color = self.remap_ink(color);
-            if let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) {
+            if let Some(g) = self.cached_squircle_geometry(rect, radius) {
                 unsafe {
                     self.text_brush.SetColor(&color.to_d2d());
                     self.d2d_ctx.DrawGeometry(&g, &self.text_brush, width, &self.round_stroke);
@@ -2048,7 +2254,7 @@ mod win_impl {
                 return;
             }
             let color = self.remap_ink(color);
-            let Ok(g) = self.path_geometry(&squircle_path(rect, [radius; 4], 0.0)) else {
+            let Some(g) = self.cached_squircle_geometry(rect, radius) else {
                 return;
             };
             unsafe {

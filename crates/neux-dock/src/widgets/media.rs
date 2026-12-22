@@ -430,6 +430,8 @@ pub struct MediaWidget {
     pub wave_amp: f32,
     pub target_audio_level: f32,
     pub detached_player: DetachedPlayerState,
+    last_art_hash: Option<u64>,
+    last_lrc: String,
 }
 
 impl Default for MediaWidget {
@@ -444,8 +446,19 @@ impl Default for MediaWidget {
             wave_amp: 0.0,
             target_audio_level: 0.0,
             detached_player: DetachedPlayerState::default(),
+            last_art_hash: None,
+            last_lrc: String::new(),
         }
     }
+}
+
+fn art_hash(rgba: &[u8], w: u32, h: u32) -> u64 {
+    let mut hsh: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in rgba {
+        hsh ^= b as u64;
+        hsh = hsh.wrapping_mul(0x100_0000_01b3);
+    }
+    hsh ^ ((w as u64) << 32) ^ (h as u64)
 }
 
 impl MediaWidget {
@@ -453,8 +466,12 @@ impl MediaWidget {
     pub fn update_track(&mut self, track: MediaTrack, album_art_rgba: Option<(&[u8], u32, u32)>) {
         self.track = track;
         if let Some((rgba, w, h)) = album_art_rgba {
-            let next = extract_ambient_palette(rgba, w, h);
-            self.set_target_palette(next);
+            let hash = art_hash(rgba, w, h);
+            if self.last_art_hash != Some(hash) {
+                self.last_art_hash = Some(hash);
+                let next = extract_ambient_palette(rgba, w, h);
+                self.set_target_palette(next);
+            }
         }
     }
 
@@ -681,6 +698,9 @@ impl DockWidget for MediaWidget {
     }
 
     fn on_live_data(&mut self, data: &crate::DockLiveData) {
+        if let Some(level) = data.media_audio_level {
+            self.set_audio_level(level);
+        }
         if let Some(m) = &data.media {
             let track = MediaTrack {
                 title: m.title.clone(),
@@ -698,7 +718,10 @@ impl DockWidget for MediaWidget {
             self.update_track(track, art_ref);
             self.set_audio_level(m.audio_level);
             if let Some(lrc) = &m.lrc_lyrics {
-                self.detached_player.load_lrc(lrc);
+                if self.last_lrc != *lrc {
+                    self.last_lrc = lrc.clone();
+                    self.detached_player.load_lrc(lrc);
+                }
             }
         }
     }
@@ -802,5 +825,38 @@ mod tests {
         player.load_lrc("[00:10.aキ]broken\n[00:10.25]ok\n");
         assert_eq!(player.lyrics.len(), 1);
         assert_eq!(player.lyrics[0].text, "ok");
+    }
+
+    #[test]
+    fn audio_level_live_data_updates_level_without_replacing_track() {
+        let mut widget = MediaWidget::default();
+        let data = crate::DockLiveData {
+            media_audio_level: Some(0.75),
+            ..Default::default()
+        };
+        widget.on_live_data(&data);
+        assert!((widget.target_audio_level - 0.75).abs() < 1e-6);
+        assert!(widget.track.title.is_empty());
+    }
+
+    #[test]
+    fn repeated_album_art_skips_palette_reextraction() {
+        let mut widget = MediaWidget::default();
+        let art = [255u8, 0, 0, 255, 0, 255, 0, 255];
+        let track = MediaTrack {
+            title: "Track".to_string(),
+            duration_ms: 180_000,
+            ..Default::default()
+        };
+        widget.update_track(track.clone(), Some((&art, 2, 1)));
+        let custom = AmbientPalette {
+            primary: [0.5, 0.5, 0.5, 1.0],
+            secondary: [0.2, 0.4, 0.9, 1.0],
+            accent: [1.0, 0.8, 0.3, 1.0],
+            is_monochrome: false,
+        };
+        widget.target_palette = custom;
+        widget.update_track(track, Some((&art, 2, 1)));
+        assert_eq!(widget.target_palette, custom);
     }
 }

@@ -742,7 +742,7 @@ impl AppState {
                         self.motion.snap("pulse_kick", 1.0);
                     }
                     if self.dock.is_some() {
-                        self.push_dock_media();
+                        self.push_dock_audio_level(level);
                     }
                     need_render |= self.audio_pulse_gate.is_active();
                 }

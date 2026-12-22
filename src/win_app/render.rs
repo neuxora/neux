@@ -544,7 +544,6 @@ impl AppState {
         } else {
             pill
         };
-
         self.compositor.begin_frame();
         let day_tint = if self.settings.appearance.day_tint {
             self.day_tint_col
@@ -623,7 +622,6 @@ impl AppState {
             };
             self.compositor.draw_pill_rim_glow(&shell, rim_col);
         }
-
         self.pages.peek_hits.clear();
         if compact_opacity > 0.02 && self.mode == 4 && self.ocr_toast.is_some() {
             if let Some(t) = self.ocr_toast.as_mut() {
@@ -814,7 +812,6 @@ impl AppState {
                 draw_compact_pill(c, &pill, &vm, album_bmp.as_ref())
             });
         }
-
         if expanded_opacity > 0.05 {
             let pages = self.visible_pages();
             if self.active_page_idx >= pages.len() {
@@ -1002,6 +999,7 @@ impl AppState {
         }
 
         let _ = self.compositor.end_frame();
+        self.last_render_end = Instant::now();
         if self.motion.is_animating() {
             self.ensure_anim_timer();
         }

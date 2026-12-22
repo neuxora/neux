@@ -417,6 +417,8 @@ impl AppState {
             photo_gif_path: Some(self.settings.general.photo_gif_path.clone()),
             dnd_enabled: Some(self.dock_dnd_active),
             scenario_profile: Some(self.applied_scenario.clone()),
+            media_audio_level: None,
+            media_progress: None,
         };
         if let Some(dock) = &self.dock {
             dock.update_live_data(data);
@@ -434,6 +436,27 @@ impl AppState {
                 ..Default::default()
             });
         }
+    }
+
+    pub(super) fn push_dock_audio_level(&self, level: f32) {
+        let Some(dock) = &self.dock else { return };
+        let elapsed_ms = self.media_snapshot_at.elapsed().as_millis() as u64;
+        let pos_ms = extrapolate_position(
+            self.media.position_ms,
+            self.media.duration_ms,
+            self.media.playing,
+            elapsed_ms,
+        );
+        let progress = if self.media.duration_ms > 0 {
+            (pos_ms as f32 / self.media.duration_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        dock.update_live_data(neux_dock::DockLiveData {
+            media_audio_level: Some(level),
+            media_progress: Some(progress),
+            ..Default::default()
+        });
     }
 
     pub(super) fn push_dock_weather(&self) {
