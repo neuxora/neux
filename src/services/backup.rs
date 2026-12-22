@@ -91,7 +91,7 @@ pub fn create_backup_zip_at(
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
                 continue;
             };
-            if !is_safe_data_file_name(&name) {
+            if !is_safe_data_file_name(&name) || is_temp_artifact(&name) {
                 continue;
             }
             names.push(name);
@@ -250,6 +250,8 @@ pub fn restore_backup_zip_at(
         match kind {
             EntryKind::Manifest => manifest_idx = Some(i),
             EntryKind::Settings => settings_idx = Some(i),
+            // Ignore leftover atomic-write temp files from backups made by older versions.
+            EntryKind::Data(file_name) if is_temp_artifact(&file_name) => {}
             EntryKind::Data(file_name) => data_entries.push((i, file_name)),
         }
     }
@@ -414,6 +416,10 @@ fn is_windows_reserved_name(name: &str) -> bool {
         || (upper.len() == 4
             && (upper.starts_with("COM") || upper.starts_with("LPT"))
             && upper.as_bytes()[3].is_ascii_digit())
+}
+
+fn is_temp_artifact(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".tmp")
 }
 
 fn is_safe_data_file_name(name: &str) -> bool {
@@ -650,6 +656,69 @@ mod tests {
 
         cleanup(&src_base);
         cleanup(&dst_base);
+    }
+
+    #[test]
+    fn backup_skips_leftover_tmp_files_and_restores() {
+        let src_base = temp_dir("tmp_create");
+        let dst_base = temp_dir("tmp_create_restore");
+        let zip_path = src_base.join("backup.zip");
+        let src_store = SettingsStore::open_at(src_base.join("settings.json"));
+        let src_data = src_base.join("data");
+        fs::create_dir_all(&src_data).unwrap();
+        let notes = br#"[{"id":1,"text":"hello"}]"#;
+        fs::write(src_data.join("notes.json"), notes).unwrap();
+        fs::write(src_data.join("notes.json.tmp"), b"{partial").unwrap();
+
+        let summary = create_backup_zip_at(&zip_path, &src_base, &src_store.get()).unwrap();
+        assert_eq!(summary.data_files, 1);
+        let names = zip_names(&zip_path);
+        assert!(names.contains(&"data/notes.json".to_string()));
+        assert!(
+            !names.iter().any(|n| n.ends_with(".tmp")),
+            "temp artifacts must be excluded: {names:?}"
+        );
+
+        let dst_store = SettingsStore::open_at(dst_base.join("settings.json"));
+        let restored = restore_backup_zip(&zip_path, &dst_store).unwrap();
+        assert_eq!(restored.data_files, 1);
+        assert_eq!(
+            fs::read(dst_base.join("data").join("notes.json")).unwrap(),
+            notes
+        );
+        assert!(!dst_base.join("data").join("notes.json.tmp").exists());
+
+        cleanup(&src_base);
+        cleanup(&dst_base);
+    }
+
+    #[test]
+    fn restore_ignores_tmp_entries_in_archive() {
+        let base = temp_dir("restore_tmp");
+        let zip_path = base.join("backup.zip");
+        let store = SettingsStore::open_at(base.join("settings.json"));
+        let manifest = manifest_bytes(BACKUP_FORMAT, BACKUP_VERSION);
+        let settings = valid_settings_bytes();
+        write_zip(
+            &zip_path,
+            &[
+                ("manifest.json", &manifest),
+                ("settings.json", &settings),
+                ("data/notes.json", br#"{"notes":[]}"#),
+                ("data/foo.json.tmp", b"{not valid json"),
+            ],
+        );
+
+        let summary = restore_backup_zip(&zip_path, &store).unwrap();
+        assert_eq!(summary.data_files, 1);
+        let data = base.join("data");
+        assert_eq!(
+            fs::read(data.join("notes.json")).unwrap(),
+            br#"{"notes":[]}"#
+        );
+        assert!(!data.join("foo.json.tmp").exists());
+
+        cleanup(&base);
     }
 
     #[test]

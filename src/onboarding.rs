@@ -64,7 +64,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsWindow, KillTimer, LoadCursorW,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW,
     ShowWindow, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    SWP_NOZORDER, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSW,
     WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_POPUP,
 };
@@ -154,6 +154,12 @@ pub enum NavOutcome {
     Goto(Step),
     Close { mark_done: bool },
     NoOp,
+}
+
+/// Pure close rule for window-manager close requests (`WM_CLOSE` from taskbar Close / Alt+F4):
+/// closing the window behaves like Skip/X and persists `onboardingDone` so it does not reappear.
+fn close_marks_done_on(msg: u32) -> bool {
+    msg == WM_CLOSE
 }
 
 /// Pure onboarding navigation: Back/Next move between steps, Skip/Finish close the window and
@@ -684,12 +690,21 @@ impl OnboardingWin {
             }
             OnboardingHit::ToggleLaunchAtStartup => {
                 let next = !self.store.get().general.launch_at_startup;
-                let _ = autostart::set_enabled(next);
-                let _ = self
-                    .store
-                    .update_patch(json!({ "general": { "launchAtStartup": next } }));
-                self.bus.emit(AppEvent::SettingsChanged);
-                self.invalidate();
+                match autostart::set_enabled(next) {
+                    Ok(()) => {
+                        let _ = self
+                            .store
+                            .update_patch(json!({ "general": { "launchAtStartup": next } }));
+                        self.bus.emit(AppEvent::SettingsChanged);
+                        self.invalidate();
+                    }
+                    Err(e) => {
+                        crate::services::log::error(
+                            "onboarding",
+                            format!("Failed to update launch at startup: {e}"),
+                        );
+                    }
+                }
             }
             OnboardingHit::ToggleDock => {
                 let next = !self.store.get().dock.enabled;
@@ -1477,6 +1492,11 @@ unsafe extern "system" fn wnd_proc(
                 }
                 result = Some(LRESULT(0));
             }
+            WM_CLOSE => {
+                w.close_with(close_marks_done_on(msg));
+                close = true;
+                result = Some(LRESULT(0));
+            }
             WM_TIMER if wparam.0 == TIMER_POLL => {
                 if w.step == Step::QuickSetup {
                     w.invalidate();
@@ -1704,6 +1724,14 @@ mod tests {
             hit_test(Step::Done, close.0, close.1),
             Some(OnboardingHit::Close)
         );
+    }
+
+    #[test]
+    fn window_close_message_marks_onboarding_done() {
+        assert!(close_marks_done_on(WM_CLOSE));
+        assert!(!close_marks_done_on(WM_DESTROY));
+        assert!(!close_marks_done_on(WM_PAINT));
+        assert!(!close_marks_done_on(WM_KEYDOWN));
     }
 
     #[test]

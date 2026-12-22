@@ -7,8 +7,12 @@
 //!
 //! Run manually with:
 //! `cargo test -p neux-dock --test visual_qa_popups -- --ignored --nocapture`
+//!
+//! PNGs are written to `NEUX_VISUAL_QA_DIR` when set, otherwise to
+//! `<workspace>/target/visual-qa/popups`.
 
 use std::collections::hash_map::DefaultHasher;
+use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -34,9 +38,23 @@ use neux_glass_wgpu::{
     GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
 
-const OUT_DIR: &str =
-    r"C:\Users\Vaii\.gemini\antigravity\brain\5db6105a-03dd-4b14-9afd-9ff0716df067\scratch\popup_qa";
 const POPUP_SHADOW_PAD: f32 = 18.0;
+
+fn resolve_output_dir(override_dir: Option<&OsStr>) -> PathBuf {
+    match override_dir {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .map(|root| root.join("target").join("visual-qa").join("popups"))
+            .unwrap_or_else(|| std::env::temp_dir().join("neux-visual-qa")),
+    }
+}
+
+fn output_dir() -> PathBuf {
+    resolve_output_dir(std::env::var_os("NEUX_VISUAL_QA_DIR").as_deref())
+}
+
 const MEDIA_ART_TEX_ID: u64 = 0x4D45_4441_0000_0001;
 
 struct QaRenderer {
@@ -568,10 +586,22 @@ fn build_sample_widgets() -> WidgetRegistry {
 }
 
 #[test]
+fn output_dir_resolves_env_override_or_workspace_default() {
+    let custom = resolve_output_dir(Some(OsStr::new(r"D:\qa\popups")));
+    assert_eq!(custom, PathBuf::from(r"D:\qa\popups"));
+    let empty = resolve_output_dir(Some(OsStr::new("")));
+    assert_eq!(empty, resolve_output_dir(None));
+    let default = resolve_output_dir(None);
+    assert!(default.is_absolute());
+    assert!(default.ends_with(Path::new("target").join("visual-qa").join("popups")));
+}
+
+#[test]
 #[ignore = "GPU visual QA renderer: run explicitly with --ignored --nocapture"]
 fn render_all_9_popups_visual_qa() {
-    let out_dir = PathBuf::from(OUT_DIR);
+    let out_dir = output_dir();
     std::fs::create_dir_all(&out_dir).expect("create popup_qa output directory");
+    println!("Rendering popup QA PNGs to {}", out_dir.display());
 
     let mut qa = QaRenderer::new();
     let theme = qa.popup_theme.clone();
