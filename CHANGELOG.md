@@ -1,0 +1,218 @@
+# Changelog
+
+All notable changes to Neux are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.2.5] - 2026-12-20
+
+### Added
+
+- Full Mascot Idle Dynamic Island mode with expressive glowing eyes, blinking, cursor gaze tracking, hover arcs, Focus/Sleepy moods, and Sparkle/Surprised reactions.
+- Ask Neuxie animated mascot avatar inside the Ask Neux input field, reacting to Ready, Typing, Thinking/Translating, Reply, and Error states.
+- Hybrid Windows volume and brightness OSD suppression: WASAPI volume key interception with configurable `2% / 4% / 5%` steps, external volume change detection via `IAudioEndpointVolumeCallback`, native Windows 10/11 brightness and fallback OSD hiding via `SetWinEventHook`, and fullscreen HUD peeks.
+- 6-mode Live Notch Hero Preview in Settings → Notch (`Idle`, `Mascot`, `Music`, `HUD`, `Popup`, `Activity`).
+
+## [1.2.4] - 2026-12-18
+
+### Added
+
+- Bundled Plus Jakarta Sans font option alongside the default Geist font.
+
+### Fixed
+
+- Launchpad cell selection background is now hidden until hover or keyboard navigation.
+
+## [1.2.3] - 2026-12-18
+
+### Fixed
+
+- Windows updater helper no longer fails with `ERROR_INVALID_PARAMETER` (87) from combining `DETACHED_PROCESS` with `CREATE_NO_WINDOW`.
+- Fixed `WM_DESTROY` zombie exit.
+
+## [1.2.2] - 2026-12-18
+
+### Added
+
+- Live App Font switcher in Settings.
+- Unified bundled Geist font across all laptops.
+
+## [1.2.1] - 2026-12-18
+
+### Added
+
+- Native Liquid Glass Update Available popup with release notes, download progress, and Skip/Later/Update Now actions.
+
+### Fixed
+
+- Bulletproof detached relaunch for the updater helper.
+
+## [1.2.0] - 2026-12-18
+
+### Added
+
+- Settings Hero Previews.
+- Control Center Wi-Fi, Bluetooth, Media, and Power controls.
+- Launchpad Folders.
+- Notch Themes.
+
+### Changed
+
+- Performance improvements.
+
+## [1.1.4] - 2026-12-18
+
+### Added
+
+- Fast hybrid Spotlight with `Ctrl+Space` shortcut.
+- Auto-hide taskbar restore.
+- Startup auto-update.
+- Clean Notch privacy UI.
+
+## [1.1.3] - 2026-12-17
+
+### Added
+
+- Floating right-click menu in Launchpad.
+- Persistent unlimited pins, drag reorder, A-Z headers, and Quick Folders in Launchpad.
+
+## [1.1.2] - 2026-12-17
+
+### Added
+
+- Hide Notch and Dock overlays from screenshots with a live Settings toggle.
+
+## [1.1.1] - 2026-12-17
+
+### Fixed
+
+- Startup taskbar hiding.
+- Locked 3-zone Dock app ordering.
+- Clean Windows shutdown.
+
+## [1.1.0] - 2026-12-17
+
+### Changed
+
+- macOS Sequoia Liquid Glass Dock promoted to Stable GA.
+
+## [1.1.0-beta.1] - 2026-12-16
+
+### Added
+
+- macOS Sequoia Liquid Glass Dock.
+- `Shell_TrayWnd` system tray proxy.
+- CPU/RAM optimizations.
+
+## [1.0.9] - 2026-12-17
+
+### Added
+
+- macOS Sequoia Liquid Glass Dock.
+- `Shell_TrayWnd` system tray proxy.
+
+### Changed
+
+- CPU/RAM optimizations.
+
+## [1.0.8] - 2026-12-17
+
+### Added
+
+- 7-tab Liquid Glass Settings window.
+- Native Browse pickers.
+- Dock configuration schema.
+
+## [1.0.7] - 2026-12-17
+
+### Changed
+
+- Music vertical alignment, spring polish, weather, and fullscreen refinements.
+
+## [1.0.6] - 2026-12-17
+
+### Fixed
+
+- Notch `ResizeBuffers` fix.
+
+### Changed
+
+- Settings polish and updated README.
+
+## [1.0.5] - 2026-12-16
+
+### Added
+
+- Beta update channel with SemVer pre-release support.
+
+## [1.0.4] - 2026-12-16
+
+### Changed
+
+- Default active slides limited to 4 core pages.
+- Settings schema v2 migration.
+
+## [1.0.3] - 2026-12-16
+
+### Fixed
+
+- Silent auto-updater race.
+- Inno Setup `AppMutex` abort.
+
+## [1.0.2] - 2026-12-16
+
+### Changed
+
+- Compact lyric notch width updates in real time.
+
+## [1.0.1] - 2026-12-16
+
+### Added
+
+- GitHub Releases auto-updater.
+
+### Changed
+
+- Cleaned up `.gitignore` for Rust builds.
+
+## [1.0.0] - 2026-12-16
+
+### Added
+
+- Initial Neux release: pure native Rust Windows Dynamic Island with native Settings window, expanded pages, Quick Tools (Ask Neux, Smart OCR, Eyedropper, Quick Mirror, Caffeine), and per-user Inno Setup installer.
+- Comprehensive English README and live showcase screenshots.
+- Pure-Rust QR encoder and ephemeral LAN file share server.
+- Shortcuts Control Center page and Settings customization.
+- Dedicated Preview tab with colored iOS icon badges.
+- Celestial Liquid Glass Prayer Time Card.
+- iOS 26 Liquid Glass Floating Dock page indicator.
+- SF Symbols-style Direct2D vector icons and symbol animations.
+- Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
+- Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
+
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.2.5...HEAD
+[1.2.5]: https://github.com/neuxora/neux/releases/tag/v1.2.5
+[1.2.4]: https://github.com/neuxora/neux/releases/tag/v1.2.4
+[1.2.3]: https://github.com/neuxora/neux/releases/tag/v1.2.3
+[1.2.2]: https://github.com/neuxora/neux/releases/tag/v1.2.2
+[1.2.1]: https://github.com/neuxora/neux/releases/tag/v1.2.1
+[1.2.0]: https://github.com/neuxora/neux/releases/tag/v1.2.0
+[1.1.4]: https://github.com/neuxora/neux/releases/tag/v1.1.4
+[1.1.3]: https://github.com/neuxora/neux/releases/tag/v1.1.3
+[1.1.2]: https://github.com/neuxora/neux/releases/tag/v1.1.2
+[1.1.1]: https://github.com/neuxora/neux/releases/tag/v1.1.1
+[1.1.0]: https://github.com/neuxora/neux/releases/tag/v1.1.0
+[1.1.0-beta.1]: https://github.com/neuxora/neux/releases/tag/v1.1.0-beta.1
+[1.0.9]: https://github.com/neuxora/neux/releases/tag/v1.0.9
+[1.0.8]: https://github.com/neuxora/neux/releases/tag/v1.0.8
+[1.0.7]: https://github.com/neuxora/neux/releases/tag/v1.0.7
+[1.0.6]: https://github.com/neuxora/neux/releases/tag/v1.0.6
+[1.0.5]: https://github.com/neuxora/neux/releases/tag/v1.0.5
+[1.0.4]: https://github.com/neuxora/neux/releases/tag/v1.0.4
+[1.0.3]: https://github.com/neuxora/neux/releases/tag/v1.0.3
+[1.0.2]: https://github.com/neuxora/neux/releases/tag/v1.0.2
+[1.0.1]: https://github.com/neuxora/neux/releases/tag/v1.0.1
+[1.0.0]: https://github.com/neuxora/neux/releases/tag/v1.0.0

@@ -20,6 +20,8 @@
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
+**[Architecture](ARCHITECTURE.md)** &nbsp;•&nbsp; **[Contributing](CONTRIBUTING.md)** &nbsp;•&nbsp; **[Changelog](CHANGELOG.md)** &nbsp;•&nbsp; **[License](LICENSE)**
+
 <br />
 
 ![Neux Hero Banner](docs/screenshots/hero-banner.png)
@@ -34,6 +36,8 @@
 - **Ask Neuxie Animated Mascot Avatar:** A mini dark Liquid Glass mascot capsule sits inside the Ask Neux input field and reacts live to Ready, Typing, Thinking/Translating, Reply, and Error states.
 - **Hybrid Windows Volume & Brightness OSD Suppression:** Zero-flicker WASAPI volume key interception with configurable `2% / 4% / 5%` steps, external volume change detection (headset wheels / mouse buttons via `IAudioEndpointVolumeCallback`), native Windows 10/11 brightness & fallback OSD hiding via `SetWinEventHook`, and brief fullscreen HUD peeks even when *Hide in Fullscreen* is active.
 - **6-Mode Live Notch Hero Preview & Plus Jakarta Sans:** Preview all 6 mascot expressions live inside **Settings → Notch** (`Idle`, `Mascot`, `Music`, `HUD`, `Popup`, `Activity`), alongside bundled **Plus Jakarta Sans** typography and refined Launchpad selection highlights.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ## Neux Liquid Glass Dock
 
@@ -59,7 +63,7 @@ Most desktop overlay utilities ship an embedded Chromium browser, consuming hund
 - **Direct GPU Rendering Pipeline:** Built on Win32, Direct3D 11, DXGI premultiplied composition swapchains, Direct2D 1, DirectWrite, WIC, DirectComposition, and WinRT `HostBackdropBrush`. Dynamic `SetWindowRgn` hardware click-through keeps every pixel outside the island transparent to mouse input.
 - **Six-Preset Spring Physics with 0% Idle CPU:** Every expansion, collapse, peek, and HUD bounce runs on a sub-stepped damped harmonic oscillator (`mass = 1.0`) with six tuned presets (`Open`, `Close`, `PeekIn`, `PeekOut`, `IdleMini`, `HUD`). Once springs settle (`|v| < 0.05` and `|Δ| < 0.1`), the render timer stops completely, background threads park on `Condvar`s, the Tokio runtime stays capped at 2 workers, and `IDXGIDevice3::Trim()` releases transient GPU buffers.
 - **iOS 26 Liquid Glass Material Engine:** Real GPU `CompositionEffectBrush` (`CLSID_D2D1GaussianBlur` + `CLSID_D2D1Saturation`) in **Regular** (22 px blur, 1.45× saturation) and **Clear** (11 px blur, 1.65× saturation) styles over `HostBackdropBrush`, layered with a 3.5 px inner curved lens bevel, a diagonal 135° outer specular rim, and a cursor-reactive radial sheen. Switch freely between **Classic Top-Edge Notch** and **Floating Pill** shapes, with automatic fallback when Windows Transparency is off or Battery Saver is active.
-- **Crisp Native Typography & Vector Iconography:** Auto-detects SF Pro if installed, falls back to bundled Inter v4.1 static fonts loaded in-memory via `IDWriteFactory5` (zero disk writes), and renders 59 custom SF Symbols-style Direct2D vector paths with live symbol animations (`Bounce`, `Rotate`, `Wiggle`, `VariableWave`) that respect Windows Reduced Motion.
+- **Crisp Native Typography & Vector Iconography:** Ships bundled Geist (default) and Plus Jakarta Sans static fonts loaded in-memory via `IDWriteFactory5` (zero disk writes), with an App Font switcher for locally installed SF Pro or Segoe UI, and renders 59 custom SF Symbols-style Direct2D vector paths with live symbol animations (`Bounce`, `Rotate`, `Wiggle`, `VariableWave`) that respect Windows Reduced Motion.
 
 ---
 
@@ -89,7 +93,7 @@ The compact island sits cleanly at the top center of your display and adapts aut
 
 ### All 10 Expanded Island Pages
 
-Hover (or click, if configured) the compact island to expand into your workspace. Four core slides — **Music**, **Shortcuts**, **File Shelf & Clipboard**, and **Widgets Hub** — are enabled by default for a clean, focused dock, and all 10 pages can be toggled or reordered anytime in **Settings → Pages**.
+Hover (or click, if configured) the compact island to expand into your workspace. Four core slides — **Music**, **Shortcuts**, **File Shelf & Clipboard**, and **Widgets Hub** — are enabled by default for a clean, focused dock, and all 10 pages can be toggled or reordered anytime in **Settings → Notch → Pages**.
 
 ![Expanded Pages 1](docs/screenshots/expanded-pages-1.png)
 
@@ -105,7 +109,7 @@ Hover (or click, if configured) the compact island to expand into your workspace
    - **Local QR AirDrop File Share:** Pure-Rust ISO/IEC 18004 QR encoder + ephemeral LAN HTTP server (`GET /<token>/<filename>`) with automatic 5-minute expiration — scan from your phone on the same Wi-Fi to download any shelf file instantly.
    - **Clipboard History:** Tracks copied text (`5–50` items, optional persistence across restarts), supports pin/copy, and automatically excludes password managers.
 4. **Pomodoro Focus Timer**
-   - Configurable Focus (`5–90 min`), Short Break (`1–30 min`), and Long Break (`1–60 min`) durations with a 4-round tracker.
+   - Configurable Focus (`5–90 min`), Short Break (`1–30 min`), and Long Break (`5–60 min`) durations with a 4-round tracker.
    - **Smart Flow Mode** mutes non-critical HUD popups while focusing, **Context Awareness** gently nudges you to start a session after coding continuously, and **Focus Summary** delivers a recap peek when a session wraps up.
 5. **To-do & iCal Calendar**
    - Persistent task list with ordered-task mode and inline `@HH:MM` or `@HH:MM-HH:MM` timed reminders featuring a compact **5 / 10 / 15 min snooze peek**.
@@ -153,11 +157,11 @@ At rest, the bottom page indicator stays completely unobtrusive as pure minimali
 
 ![Settings & Preview Studio](docs/screenshots/settings-studio.png)
 
-Open Settings from the system tray or the Shortcuts page to access a native Direct2D iPadOS 26 / macOS Tahoe-inspired interface across **17 organized sections**:
+Open Settings from the system tray or the Shortcuts page to access a native Direct2D iPadOS 26 / macOS Tahoe-inspired interface across **7 organized sections** (General, Dock, Notch, Media, Productivity, Widgets, About):
 
 - **Dedicated Live Hero Preview & Studio:** Includes a 6-mode **Live Notch Hero Card** (`Idle`, `Mascot`, `Music`, `HUD`, `Popup`, `Activity`) with animated mascot expressions plus **10 live feature preview triggers** grouped into *HUD & System* (Volume HUD, Bluetooth Card, MagSafe Charging Card, Download Activity), *Alerts & Prayer* (Prayer Time Card, Notification Banner, Focus Summary Peek), and *Quick Tools* (Color Picker, Quick Mirror, Caffeine).
 - **Multi-Monitor & Auto-Scale:** Pin the island to your **Main display**, **Follow cursor** (250 ms hysteresis), or a **Specific monitor**, with automatic scale adaptation (`Auto`, `100%`, `115%`, `130%`, `150%`) and automatic hide in fullscreen apps/games (`QUNS_RUNNING_D3D_FULL_SCREEN` + foreground occlusion check).
-- **GitHub Releases Auto-Updater:** Checks GitHub Releases (`neuxora/neux`) automatically on startup (15-second non-blocking delay, toggleable in *Settings → About*) or on demand via **Check now**, validates downloaded PE headers before applying, and supports silent upgrades for both Inno Setup installations and portable `neux.exe` builds.
+- **GitHub Releases Auto-Updater:** Checks GitHub Releases (`neuxora/neux`) automatically on startup (4-second non-blocking delay, then every 4 hours; toggleable in *Settings → About*) or on demand via **Check now**, validates downloaded PE headers before applying, and supports silent upgrades for both Inno Setup installations and portable `neux.exe` builds.
 
 ---
 
@@ -170,7 +174,7 @@ Open Settings from the system tray or the Shortcuts page to access a native Dire
 | `Tab` | Inside Ask Neux | Toggle between **Ask** and **Translate** tabs |
 | `Esc` | Quick Tools / Eyedropper | Close Ask Neux or cancel Live Eyedropper |
 | `Left` / `Right` Arrow | Expanded Island (not typing) | Switch to previous / next page |
-| **Hover** (or **Click**) | Compact Island | Expand the island (configurable in *Appearance → Open the notch*) |
+| **Hover** (or **Click**) | Compact Island | Expand the island (configurable in *Settings → Notch → Open the notch*) |
 | **Middle Click** | Compact or Expanded | Play / Pause current media |
 | **Swipe Left / Right** (`≥ 28 px`) | Compact Island | Next / Previous media track |
 | **Press & Hold** (`550 ms`) | Compact Island | Open **Ask Neux** |
@@ -222,7 +226,7 @@ Disabled by default for security. Enable **Settings → General → Local API** 
 
 ```json
 {"type":"activity","id":"build","label":"cargo build","value":40,"done":false,"fail":false,"clear":false}
-{"type":"notify","title":"Deploy Complete","body":"Production v1.0.0 is live"}
+{"type":"notify","title":"Deploy Complete","body":"Production deploy is live"}
 ```
 
 **PowerShell Client:**
@@ -256,7 +260,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.1.0.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.1.0.exe)** (`4.83 MB`).
+Download and run **[Neux-Setup-1.2.5.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.2.5.exe)** (`4.78 MB`).
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -264,11 +268,13 @@ Download and run **[Neux-Setup-1.1.0.exe](https://github.com/neuxora/neux/releas
 
 ### Option 2 — Portable Executable
 
-Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/neux.exe)** (`7.46 MB`) and run it from any folder. No installation required. Built-in auto-updates swap the executable cleanly on relaunch.
+Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/neux.exe)** (`7.13 MB`) and run it from any folder. No installation required. Built-in auto-updates swap the executable cleanly on relaunch.
 
 > **Automatic Migration from Legacy XarrIsland:** On first launch, if `%APPDATA%\Neux\settings.json` does not exist yet and a legacy `%APPDATA%\XarrIsland` directory is found, Neux automatically copies `settings.json`, `ai.key.bin`, and `data/` into `%APPDATA%\Neux` without deleting your legacy backup.
 
 ### Building from Source
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for commit conventions, PR guidelines, and bug reporting.
 
 **Prerequisites:**
 - Windows 10 (1903+) or Windows 11 (x64)
@@ -279,19 +285,21 @@ Download **[neux.exe](https://github.com/neuxora/neux/releases/latest/download/n
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (427 tests across workspace)
+# Run the full unit test suite (470 tests across workspace)
 cargo test --workspace
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.1.0.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.2.5.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
 ---
 
 ## Architecture, Performance & Security
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the workspace crate map, module layout, data flows, and testing strategy.
 
 ### Tech Stack
 
@@ -306,13 +314,15 @@ powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 
 ### Local Storage & Privacy
 
-All user data stays locally on your machine under `%APPDATA%\Neux`:
+All user data stays locally on your machine under `%APPDATA%\Neux` and `%LOCALAPPDATA%\Neux`:
 
 | Path | Purpose |
 | :--- | :--- |
 | `%APPDATA%\Neux\settings.json` | Atomic JSON configuration (`schemaVersion: 2`) |
 | `%APPDATA%\Neux\ai.key.bin` | Windows DPAPI-encrypted Gemini API key (`CryptProtectData`, current-user scope) |
-| `%APPDATA%\Neux\data\` | Local JSON stores for Notes, To-dos, Focus, Water, Clipboard history, and File Shelf |
+| `%APPDATA%\Neux\data\` | Local JSON stores and caches for Notes, To-dos, Focus, Water, Clipboard history, File Shelf metadata, calendar, weather, and currency |
+| `%APPDATA%\Neux\shell_restore.json` | Dock taskbar auto-hide restore backup |
+| `%LOCALAPPDATA%\Neux\Shelf\` | File Shelf copies and dropped files |
 
 - **Zero Telemetry:** Neux collects no analytics, crash dumps, or usage metrics.
 - **Minimal Network Footprint:** Network requests are only made when you actively use optional online features (LRCLIB lyrics, MET Norway weather, Frankfurter exchange rates, your `.ics` calendar URL, or BYOK Gemini chat/translation).
