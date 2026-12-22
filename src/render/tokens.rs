@@ -192,8 +192,12 @@ pub mod header_layout {
     pub const BATTERY_R: f32 = 6.5;
 }
 
-/// Extra music-page height when the track has synced lyrics (two lyric rows).
-pub const MUSIC_LYRIC_EXTRA: f32 = 40.0;
+/// Extra music-page height when synced lyrics carry romaji secondaries (2-line layout:
+/// current + next, each with a caption row).
+pub const MUSIC_LYRIC_EXTRA: f32 = 20.0;
+
+/// Extra music-page height for the plain-lyrics fallback with romaji secondaries.
+pub const MUSIC_PLAIN_LYRIC_EXTRA: f32 = 40.0;
 
 /// Ask Neux panel height (it covers the shell regardless of the page below).
 pub const ASK_PANEL_H: f32 = 236.0;
@@ -1331,6 +1335,7 @@ mod tests {
         assert_eq!(PILL_COMPACT_MEDIA.width, 208.0);
         assert!(PILL_EXPANDED_LYRICS_W <= MAX_ACTIVE_LOGICAL_W);
         assert!(page_height("music") + MUSIC_LYRIC_EXTRA + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
+        assert!(page_height("music") + MUSIC_PLAIN_LYRIC_EXTRA + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
         assert!(ASK_PANEL_H + FLOATING_TOP_OFFSET <= MAX_ACTIVE_LOGICAL_H);
     }
 

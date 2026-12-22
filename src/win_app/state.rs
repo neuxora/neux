@@ -216,7 +216,8 @@ impl AppState {
             return false;
         }
         if self.has_synced_lyrics() {
-            self.lyric_window()
+            let window = self.lyric_window();
+            window[1..]
                 .iter()
                 .any(|l| l.as_ref().is_some_and(|l| l.secondary.is_some()))
         } else {

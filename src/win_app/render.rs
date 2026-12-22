@@ -74,7 +74,11 @@ impl AppState {
                     && self.music_lyrics_active()
                     && self.music_lyrics_has_secondary()
                 {
-                    h += crate::render::tokens::MUSIC_LYRIC_EXTRA;
+                    h += if self.has_synced_lyrics() {
+                        crate::render::tokens::MUSIC_LYRIC_EXTRA
+                    } else {
+                        crate::render::tokens::MUSIC_PLAIN_LYRIC_EXTRA
+                    };
                 }
                 let w = if id == "music" && self.music_lyrics_active() {
                     crate::render::tokens::PILL_EXPANDED_LYRICS_W
