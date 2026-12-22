@@ -935,7 +935,7 @@ pub fn build_month_grid(
 ) -> [CalendarCell; CALENDAR_GRID_CELLS] {
     let clamped_month = month.clamp(1, 12);
     let first = NaiveDate::from_ymd_opt(year, clamped_month, 1)
-        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid fallback date"));
+        .unwrap_or_else(|| NaiveDate::from_ymd_opt(2026, 1, 1).unwrap_or(NaiveDate::MIN));
     let leading_days = u64::from(first.weekday().num_days_from_monday());
     let grid_start = first.checked_sub_days(Days::new(leading_days)).unwrap_or(first);
 
@@ -1139,5 +1139,15 @@ mod tests {
         }
         assert!((cal.scroll_offset - cal.scroll_target).abs() < 0.01);
         assert!(!cal.step_scroll(0.016));
+    }
+
+    #[test]
+    fn month_grid_out_of_range_year_falls_back_without_panicking() {
+        let today = NaiveDate::from_ymd_opt(2026, 1, 10).unwrap();
+        let grid = build_month_grid(400_000, 1, today);
+        assert_eq!(grid.len(), 42);
+        // 2026-01-01 is a Thursday -> Monday-first index 3.
+        assert_eq!(grid[3].date, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        assert!(grid.iter().all(|cell| !cell.in_current_month));
     }
 }
