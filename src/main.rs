@@ -3082,6 +3082,11 @@ mod win_app {
                             need_render = true;
                         }
                     }
+                    AppEvent::AskChunk { id, delta } => {
+                        if self.ask.as_mut().is_some_and(|a| a.apply_chunk(id, &delta)) {
+                            need_render = true;
+                        }
+                    }
                     AppEvent::AudioLevel { level, onset } => {
                         self.audio_level = level;
                         if onset {

@@ -1,9 +1,13 @@
 //! Ask Neux logic: intent routing (math / currency / translate / chat), currency query parsing,
-//! text wrapping and the background jobs (currency, Gemini). No UI code here.
+//! text wrapping and the background jobs (currency, LLM providers). No UI code here.
+
+#[path = "llm.rs"]
+pub mod llm;
 
 use crate::platform::events::{AppEvent, EventBus};
 use crate::services::gemini::{self, Turn};
-use crate::services::{currency, dpapi, math, translate};
+use self::llm::{LlmConfig, Provider};
+use crate::services::{currency, dpapi, math, store, translate};
 
 /// What the typed text means.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,15 +183,24 @@ pub enum Job {
 
 pub const NO_KEY_MSG: &str = "Set your Gemini key in Settings";
 
-/// Run `job` on the tokio runtime and report `AppEvent::AskReply { id, .. }` on the bus.
+/// Run `job` on the tokio runtime and report streamed `AppEvent::AskChunk { id, .. }` deltas
+/// plus the final `AppEvent::AskReply { id, .. }` on the bus.
 pub fn spawn_job(rt: &tokio::runtime::Runtime, bus: EventBus, id: u64, job: Job, model: String) {
     rt.spawn(async move {
-        let result = run_job(job, &model).await;
+        let cfg = LlmConfig::from_settings(&store::load_ask_settings(), &model);
+        let mut on_delta = |delta: String| {
+            bus.emit(AppEvent::AskChunk { id, delta });
+        };
+        let result = run_job(job, &cfg, &mut on_delta).await;
         bus.emit(AppEvent::AskReply { id, result });
     });
 }
 
-async fn run_job(job: Job, model: &str) -> Result<String, String> {
+async fn run_job(
+    job: Job,
+    cfg: &LlmConfig,
+    on_delta: &mut (dyn FnMut(String) + Send),
+) -> Result<String, String> {
     if let Job::Currency { amount, from, to } = &job {
         let r = currency::convert_currency(*amount, from, to).await?;
         return Ok(format!(
@@ -198,18 +211,24 @@ async fn run_job(job: Job, model: &str) -> Result<String, String> {
             r.to
         ));
     }
-    let key = dpapi::load_ai_key()?.ok_or_else(|| NO_KEY_MSG.to_string())?;
-    let body = match job {
+    let (system, history, prompt) = match job {
         Job::Chat { history, prompt } => {
             let now = chrono::Local::now().format("%A, %Y-%m-%d %H:%M").to_string();
-            gemini::build_request(&gemini::chat_system(&now), &history, &prompt)
+            (gemini::chat_system(&now), history, prompt)
         }
-        Job::Translate { text, from, to } => {
-            gemini::build_request(translate::SYSTEM, &[], &translate::build_prompt(&text, &from, &to))
-        }
+        Job::Translate { text, from, to } => (
+            translate::SYSTEM.to_string(),
+            Vec::new(),
+            translate::build_prompt(&text, &from, &to),
+        ),
         Job::Currency { .. } => unreachable!(),
     };
-    gemini::generate(&key, model, &body).await
+    let key = match cfg.provider {
+        Provider::Gemini => Some(dpapi::load_ai_key()?.ok_or_else(|| NO_KEY_MSG.to_string())?),
+        Provider::OpenAi => dpapi::load_openai_key()?,
+        Provider::Ollama => None,
+    };
+    llm::complete(cfg, &system, &history, &prompt, key.as_deref(), on_delta).await
 }
 
 /// G6: `10m`, `90s`, `1h30m`, `1h 30m`, optional leading `timer`, optional trailing label.

@@ -134,8 +134,10 @@ pub enum AppEvent {
     CalendarUpdated(Vec<crate::services::ical::IcalEvent>),
     /// Background data (agenda, weather, notification access) changed: re-render.
     DataRefreshed,
-    /// Ask Xarr background job finished (`id` matches the request the UI issued).
+    /// Ask Neux background job finished (`id` matches the request the UI issued).
     AskReply { id: u64, result: Result<String, String> },
+    /// Ask Neux streamed reply delta (`id` matches the request the UI issued).
+    AskChunk { id: u64, delta: String },
     /// Live system telemetry snapshot (CPU / RAM / Network).
     SysPulseUpdated(crate::services::sys_pulse::SystemPulse),
     /// F4 music pulse: loopback level (0..1) and onset flag, <= 30 Hz while capturing.
@@ -323,5 +325,13 @@ mod tests {
             AppEvent::from_command(CliCommand::Settings { section: "Notch".into() }),
             AppEvent::OpenSettingsAtSection(s) if s == "Notch"
         ));
+    }
+
+    #[test]
+    fn ask_chunk_event_carries_id_and_delta() {
+        let bus = EventBus::new();
+        bus.emit(AppEvent::AskChunk { id: 7, delta: "Hel".into() });
+        let events = bus.drain();
+        assert!(matches!(&events[0], AppEvent::AskChunk { id: 7, delta } if delta == "Hel"));
     }
 }
