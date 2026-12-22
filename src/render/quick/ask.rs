@@ -80,6 +80,8 @@ pub struct AskUi {
     pending_user: Option<String>,
     last_q: String,
     req_id: u64,
+    /// Partial assistant text streamed for the in-flight request.
+    partial: String,
     scroll: usize,
     max_scroll: Cell<usize>,
     wrap_cache: RefCell<Vec<(String, i32, Vec<String>)>>,
@@ -99,6 +101,7 @@ impl AskUi {
             pending_user: None,
             last_q: String::new(),
             req_id: 0,
+            partial: String::new(),
             scroll: 0,
             max_scroll: Cell::new(0),
             wrap_cache: RefCell::new(Vec::new()),
@@ -110,6 +113,7 @@ impl AskUi {
         self.context = Some(text).filter(|c| !c.trim().is_empty());
         self.translate = false;
         self.status = Status::Idle;
+        self.partial.clear();
         self.scroll = 0;
     }
 
@@ -117,6 +121,7 @@ impl AskUi {
         if self.translate != on && self.status != Status::Busy {
             self.translate = on;
             self.status = Status::Idle;
+            self.partial.clear();
             self.scroll = 0;
         }
     }
@@ -189,6 +194,7 @@ impl AskUi {
     fn new_request(&mut self) -> u64 {
         self.req_id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
         self.status = Status::Busy;
+        self.partial.clear();
         self.scroll = 0;
         self.req_id
     }
@@ -234,11 +240,21 @@ impl AskUi {
         }
     }
 
+    /// A streamed reply delta arrived. Stale chunks (older request / not busy) are ignored.
+    pub fn apply_chunk(&mut self, id: u64, delta: &str) -> bool {
+        if id != self.req_id || self.status != Status::Busy || delta.is_empty() {
+            return false;
+        }
+        self.partial.push_str(delta);
+        true
+    }
+
     /// A background job finished. Stale replies (older request / panel reopened) are ignored.
     pub fn apply_reply(&mut self, id: u64, result: Result<String, String>) -> bool {
         if id != self.req_id || self.status != Status::Busy {
             return false;
         }
+        self.partial.clear();
         self.scroll = 0;
         match result {
             Ok(text) => {
@@ -282,6 +298,9 @@ impl AskUi {
     /// Text shown in the result area plus its tone.
     fn body(&self) -> (String, Tone) {
         if self.status == Status::Busy {
+            if !self.partial.is_empty() {
+                return (self.partial.clone(), Tone::Normal);
+            }
             let t = if self.translate { "Translating\u{2026}" } else { "Thinking\u{2026}" };
             return (t.to_string(), Tone::Muted);
         }
@@ -295,7 +314,7 @@ impl AskUi {
             _ => match routed {
                 Intent::Currency { .. } => ("Press Enter (or type =) to convert".to_string(), Tone::Muted),
                 Intent::Translate(_) => ("Press Enter to translate".to_string(), Tone::Muted),
-                Intent::Chat(_) => ("Press Enter to ask Gemini".to_string(), Tone::Muted),
+                Intent::Chat(_) => ("Press Enter to ask".to_string(), Tone::Muted),
                 _ if self.context.is_some() => ("Press Enter to explain the text, or ask a question".to_string(), Tone::Muted),
                 _ => (
                     "Ask anything, or try 12 \u{00D7} 7, 100 usd to idr =\nTab: Translate    Enter: send    Esc: close".to_string(),
@@ -769,5 +788,52 @@ mod tests {
         let AskEffect::Send(id, _) = a.submit() else { panic!() };
         assert!(a.apply_reply(id, Err("boom".into())));
         assert_eq!(a.status, Status::Failed("boom".into()));
+    }
+
+    #[test]
+    fn streaming_chunks_show_partial_and_ignore_stale_ids() {
+        let mut a = ui();
+        type_str(&mut a, "hello");
+        let AskEffect::Send(id, _) = a.submit() else { panic!() };
+        assert_eq!(a.body().0, "Thinking\u{2026}");
+        assert!(!a.apply_chunk(id + 99, "stale"));
+        assert_eq!(a.body().0, "Thinking\u{2026}");
+        assert!(a.apply_chunk(id, "Hel"));
+        assert!(a.apply_chunk(id, "lo"));
+        assert_eq!(a.body().0, "Hello");
+        assert_eq!(a.status, Status::Busy);
+        assert!(a.apply_reply(id, Ok("Hello!".into())));
+        assert_eq!(a.status, Status::Reply("Hello!".into()));
+        assert_eq!(a.body().0, "Hello!");
+        assert!(!a.apply_chunk(id, "late"));
+        assert_eq!(a.body().0, "Hello!");
+
+        // History stores the final reply, not the partial text.
+        type_str(&mut a, "again");
+        match a.submit() {
+            AskEffect::Send(_, Job::Chat { history, .. }) => {
+                assert_eq!(history.len(), 2);
+                assert_eq!(history[1], (false, "Hello!".to_string()));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn streaming_error_clears_partial_and_new_request_resets_it() {
+        let mut a = ui();
+        type_str(&mut a, "hi");
+        let AskEffect::Send(id, _) = a.submit() else { panic!() };
+        assert!(a.apply_chunk(id, "partial"));
+        assert!(a.apply_reply(id, Err("boom".into())));
+        assert_eq!(a.status, Status::Failed("boom".into()));
+        assert_eq!(a.body().0, "boom");
+
+        type_str(&mut a, "next");
+        let AskEffect::Send(id2, _) = a.submit() else { panic!() };
+        assert_ne!(id, id2);
+        assert_eq!(a.body().0, "Thinking\u{2026}");
+        assert!(!a.apply_chunk(id, "old request"));
+        assert_eq!(a.body().0, "Thinking\u{2026}");
     }
 }

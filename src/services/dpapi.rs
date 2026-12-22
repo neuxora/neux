@@ -8,6 +8,11 @@ pub fn ai_key_path() -> PathBuf {
     app_data_dir().join("ai.key.bin")
 }
 
+/// Path to the DPAPI-encrypted OpenAI-compatible API key file (`%APPDATA%\Neux\ai.openai.key.bin`).
+pub fn openai_key_path() -> PathBuf {
+    app_data_dir().join("ai.openai.key.bin")
+}
+
 /// Encrypt raw bytes using Windows DPAPI (`CryptProtectData`, current-user scope).
 #[cfg(windows)]
 pub fn protect_bytes(plain: &[u8]) -> Result<Vec<u8>, String> {
@@ -180,6 +185,22 @@ pub fn clear_ai_key() -> Result<(), String> {
     clear_key_at(&ai_key_path())
 }
 
+pub fn save_openai_key(key: &str) -> Result<bool, String> {
+    save_key_at(&openai_key_path(), key)
+}
+
+pub fn load_openai_key() -> Result<Option<String>, String> {
+    load_key_at(&openai_key_path())
+}
+
+pub fn has_openai_key() -> bool {
+    has_key_at(&openai_key_path())
+}
+
+pub fn clear_openai_key() -> Result<(), String> {
+    clear_key_at(&openai_key_path())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +231,14 @@ mod tests {
 
         clear_key_at(&path).unwrap();
         assert!(!has_key_at(&path));
+    }
+
+    #[test]
+    fn openai_key_file_is_separate_from_gemini_key() {
+        let gemini = ai_key_path();
+        let openai = openai_key_path();
+        assert_eq!(gemini.file_name().unwrap(), "ai.key.bin");
+        assert_eq!(openai.file_name().unwrap(), "ai.openai.key.bin");
+        assert_ne!(gemini, openai);
     }
 }

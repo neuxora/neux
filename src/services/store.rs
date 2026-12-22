@@ -545,12 +545,43 @@ impl Default for PrayerSettings {
     }
 }
 
+fn default_ask_provider() -> String {
+    "gemini".to_string()
+}
+
+fn default_ollama_url() -> String {
+    "http://localhost:11434".to_string()
+}
+
+fn default_ollama_model() -> String {
+    "llama3.2".to_string()
+}
+
+fn default_openai_url() -> String {
+    "https://api.openai.com/v1".to_string()
+}
+
+fn default_openai_model() -> String {
+    "gpt-4o-mini".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AskXarrSettings {
     pub translate_from: String,
     pub translate_to: String,
     pub model: String,
+    /// "gemini" | "ollama" | "openai"
+    #[serde(default = "default_ask_provider")]
+    pub provider: String,
+    #[serde(default = "default_ollama_url")]
+    pub ollama_url: String,
+    #[serde(default = "default_ollama_model")]
+    pub ollama_model: String,
+    #[serde(default = "default_openai_url")]
+    pub openai_url: String,
+    #[serde(default = "default_openai_model")]
+    pub openai_model: String,
 }
 
 impl Default for AskXarrSettings {
@@ -559,6 +590,11 @@ impl Default for AskXarrSettings {
             translate_from: "auto".to_string(),
             translate_to: "en".to_string(),
             model: "gemini-2.5-flash".to_string(),
+            provider: default_ask_provider(),
+            ollama_url: default_ollama_url(),
+            ollama_model: default_ollama_model(),
+            openai_url: default_openai_url(),
+            openai_model: default_openai_model(),
         }
     }
 }
@@ -623,7 +659,7 @@ pub fn migrate_legacy_dir(legacy: &Path, target: &Path) {
     if fs::create_dir_all(target).is_err() {
         return;
     }
-    for file in ["settings.json", "ai.key.bin"] {
+    for file in ["settings.json", "ai.key.bin", "ai.openai.key.bin"] {
         let src = legacy.join(file);
         let dst = target.join(file);
         if src.is_file() && !dst.exists() {
@@ -757,6 +793,31 @@ fn sanitize_settings(state: &mut SettingsState) {
     if !matches!(state.appearance.glass_style.as_str(), "regular" | "clear") {
         state.appearance.glass_style = "regular".to_string();
     }
+    let ask = &mut state.ask_xarr;
+    ask.provider = ask.provider.trim().to_ascii_lowercase();
+    if !matches!(ask.provider.as_str(), "gemini" | "ollama" | "openai") {
+        ask.provider = default_ask_provider();
+    }
+    ask.model = ask.model.trim().to_string();
+    if ask.model.is_empty() {
+        ask.model = "gemini-2.5-flash".to_string();
+    }
+    ask.ollama_url = ask.ollama_url.trim().to_string();
+    if ask.ollama_url.is_empty() {
+        ask.ollama_url = default_ollama_url();
+    }
+    ask.ollama_model = ask.ollama_model.trim().to_string();
+    if ask.ollama_model.is_empty() {
+        ask.ollama_model = default_ollama_model();
+    }
+    ask.openai_url = ask.openai_url.trim().to_string();
+    if ask.openai_url.is_empty() {
+        ask.openai_url = default_openai_url();
+    }
+    ask.openai_model = ask.openai_model.trim().to_string();
+    if ask.openai_model.is_empty() {
+        ask.openai_model = default_openai_model();
+    }
     state.appearance.glass_tint = state.appearance.glass_tint.min(100);
     state.appearance.corner_radius_scale = state.appearance.corner_radius_scale.clamp(0.5, 2.0);
     state.shelf.clipboard_max = state.shelf.clipboard_max.clamp(5, 50);
@@ -815,6 +876,17 @@ fn sanitize_settings(state: &mut SettingsState) {
     } else if state.shortcuts.tiles.len() > DEFAULT_SHORTCUT_TILES.len() {
         state.shortcuts.tiles.truncate(DEFAULT_SHORTCUT_TILES.len());
     }
+}
+
+/// Load Ask Neux settings from `%APPDATA%\Neux\settings.json` (defaults when absent/invalid).
+/// Background jobs use this so provider changes apply without touching `main.rs`.
+pub fn load_ask_settings() -> AskXarrSettings {
+    let path = app_data_dir().join("settings.json");
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|v| migrate_settings(v).ask_xarr)
+        .unwrap_or_default()
 }
 
 /// Thread-safe settings store backed by `%APPDATA%\Neux\settings.json`.
@@ -1358,6 +1430,76 @@ mod tests {
             "appearance": { "fontFamily": "sf_pro" }
         }));
         assert_eq!(custom.appearance.font_family, "sf_pro");
+    }
+
+    #[test]
+    fn ask_settings_provider_fields_default_for_legacy_json() {
+        let def = AskXarrSettings::default();
+        assert_eq!(def.provider, "gemini");
+        assert_eq!(def.ollama_url, "http://localhost:11434");
+        assert_eq!(def.ollama_model, "llama3.2");
+        assert_eq!(def.openai_url, "https://api.openai.com/v1");
+        assert_eq!(def.openai_model, "gpt-4o-mini");
+
+        let legacy = migrate_settings(json!({
+            "schemaVersion": 2,
+            "askXarr": {
+                "translateFrom": "id",
+                "translateTo": "en",
+                "model": "gemini-2.5-pro"
+            }
+        }));
+        assert_eq!(legacy.ask_xarr.translate_from, "id");
+        assert_eq!(legacy.ask_xarr.model, "gemini-2.5-pro");
+        assert_eq!(legacy.ask_xarr.provider, "gemini");
+        assert_eq!(legacy.ask_xarr.ollama_url, "http://localhost:11434");
+        assert_eq!(legacy.ask_xarr.ollama_model, "llama3.2");
+        assert_eq!(legacy.ask_xarr.openai_url, "https://api.openai.com/v1");
+        assert_eq!(legacy.ask_xarr.openai_model, "gpt-4o-mini");
+    }
+
+    #[test]
+    fn ask_settings_provider_fields_sanitize_and_roundtrip() {
+        let invalid = migrate_settings(json!({
+            "schemaVersion": 2,
+            "askXarr": {
+                "provider": "bogus",
+                "model": "  ",
+                "ollamaUrl": "  ",
+                "ollamaModel": "",
+                "openaiUrl": " ",
+                "openaiModel": ""
+            }
+        }));
+        assert_eq!(invalid.ask_xarr.provider, "gemini");
+        assert_eq!(invalid.ask_xarr.model, "gemini-2.5-flash");
+        assert_eq!(invalid.ask_xarr.ollama_url, "http://localhost:11434");
+        assert_eq!(invalid.ask_xarr.ollama_model, "llama3.2");
+        assert_eq!(invalid.ask_xarr.openai_url, "https://api.openai.com/v1");
+        assert_eq!(invalid.ask_xarr.openai_model, "gpt-4o-mini");
+
+        let custom = migrate_settings(json!({
+            "schemaVersion": 2,
+            "askXarr": {
+                "provider": " Ollama ",
+                "ollamaUrl": " http://192.168.1.5:11434 ",
+                "ollamaModel": " qwen2.5 ",
+                "openaiUrl": "http://localhost:1234/v1",
+                "openaiModel": "local-model"
+            }
+        }));
+        assert_eq!(custom.ask_xarr.provider, "ollama");
+        assert_eq!(custom.ask_xarr.ollama_url, "http://192.168.1.5:11434");
+        assert_eq!(custom.ask_xarr.ollama_model, "qwen2.5");
+        assert_eq!(custom.ask_xarr.openai_url, "http://localhost:1234/v1");
+        assert_eq!(custom.ask_xarr.openai_model, "local-model");
+
+        let json = serde_json::to_value(&custom.ask_xarr).unwrap();
+        assert_eq!(json["provider"], "ollama");
+        assert_eq!(json["ollamaUrl"], "http://192.168.1.5:11434");
+        assert_eq!(json["ollamaModel"], "qwen2.5");
+        assert_eq!(json["openaiUrl"], "http://localhost:1234/v1");
+        assert_eq!(json["openaiModel"], "local-model");
     }
 
     #[test]
