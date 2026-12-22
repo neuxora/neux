@@ -5,7 +5,10 @@ use serde::Deserialize;
 
 use crate::platform::events::{AppEvent, EventBus};
 use crate::platform::system_hud::PopupEventPayload;
-use crate::services::activities::{ActState, ActivityMsg};
+use crate::services::activities::{
+    normalize_settings_section, normalize_timer_label, parse_page_target, validate_timer_seconds,
+    ActState, ActivityMsg, PageTarget,
+};
 
 /// Longest accepted request line (bytes, excluding the newline).
 pub const MAX_LINE: usize = 4096;
@@ -14,6 +17,10 @@ pub const MAX_LINE: usize = 4096;
 pub enum ApiMsg {
     Activity(ActivityMsg),
     Notify { title: String, body: String },
+    Timer { seconds: u64, label: Option<String> },
+    Page(PageTarget),
+    Settings { section: String },
+    Ping,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +44,22 @@ enum Raw {
         #[serde(default)]
         body: String,
     },
+    Timer {
+        seconds: i64,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    Page {
+        #[serde(default)]
+        direction: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    Settings {
+        #[serde(default)]
+        section: Option<String>,
+    },
+    Ping,
 }
 
 pub fn parse_line(line: &str) -> Result<ApiMsg, String> {
@@ -63,6 +86,22 @@ pub fn parse_line(line: &str) -> Result<ApiMsg, String> {
             }
             Ok(ApiMsg::Notify { title, body })
         }
+        Raw::Timer { seconds, label } => {
+            let seconds = validate_timer_seconds(seconds)?;
+            let label = normalize_timer_label(label)?;
+            Ok(ApiMsg::Timer { seconds, label })
+        }
+        Raw::Page { direction, name } => {
+            Ok(ApiMsg::Page(parse_page_target(direction, name)?))
+        }
+        Raw::Settings { section } => {
+            let section = match section {
+                Some(s) => normalize_settings_section(&s)?,
+                None => "General".to_string(),
+            };
+            Ok(ApiMsg::Settings { section })
+        }
+        Raw::Ping => Ok(ApiMsg::Ping),
     }
 }
 
@@ -82,6 +121,29 @@ fn handle_line(bus: &EventBus, line: &str) -> String {
                 state: "info".to_string(),
             }));
             "ok\n".into()
+        }
+        Ok(ApiMsg::Timer { seconds, label }) => {
+            bus.emit(AppEvent::StartTimer { label, seconds });
+            "ok\n".into()
+        }
+        Ok(ApiMsg::Page(PageTarget::Next)) => {
+            bus.emit(AppEvent::PageNav { direction: "next".to_string() });
+            "ok\n".into()
+        }
+        Ok(ApiMsg::Page(PageTarget::Prev)) => {
+            bus.emit(AppEvent::PageNav { direction: "prev".to_string() });
+            "ok\n".into()
+        }
+        Ok(ApiMsg::Page(PageTarget::Named(name))) => {
+            bus.emit(AppEvent::PageNavTo { name });
+            "ok\n".into()
+        }
+        Ok(ApiMsg::Settings { section }) => {
+            bus.emit(AppEvent::OpenSettingsAtSection(section));
+            "ok\n".into()
+        }
+        Ok(ApiMsg::Ping) => {
+            format!("{{\"ok\":true,\"version\":\"{}\"}}\n", env!("CARGO_PKG_VERSION"))
         }
         Err(e) => format!("error: {}\n", e.replace('\n', " ")),
     }
@@ -416,5 +478,228 @@ mod tests {
             }
             other => panic!("expected popup event, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn timer_message_parses_and_validates() {
+        use crate::services::activities::MAX_TIMER_LABEL_CHARS;
+
+        assert_eq!(
+            parse_line(r#"{"type":"timer","seconds":300,"label":"Tea"}"#).unwrap(),
+            ApiMsg::Timer { seconds: 300, label: Some("Tea".into()) }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"timer","seconds":1}"#).unwrap(),
+            ApiMsg::Timer { seconds: 1, label: None }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"timer","seconds":86400,"label":"  Tea  "}"#).unwrap(),
+            ApiMsg::Timer { seconds: 86_400, label: Some("Tea".into()) }
+        );
+        let max_label = "a".repeat(MAX_TIMER_LABEL_CHARS);
+        assert_eq!(
+            parse_line(&format!(r#"{{"type":"timer","seconds":60,"label":"{max_label}"}}"#))
+                .unwrap(),
+            ApiMsg::Timer { seconds: 60, label: Some(max_label) }
+        );
+        let too_long = "a".repeat(MAX_TIMER_LABEL_CHARS + 1);
+        assert_eq!(
+            parse_line(&format!(r#"{{"type":"timer","seconds":60,"label":"{too_long}"}}"#))
+                .unwrap_err(),
+            "label must be at most 80 characters"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"timer","seconds":60,"label":""}"#).unwrap_err(),
+            "label must not be empty"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"timer","seconds":60,"label":"   "}"#).unwrap_err(),
+            "label must not be empty"
+        );
+        for bad in ["0", "-1", "86401"] {
+            assert_eq!(
+                parse_line(&format!(r#"{{"type":"timer","seconds":{bad}}}"#)).unwrap_err(),
+                "seconds must be 1-86400",
+                "{bad}"
+            );
+        }
+        for bad in [
+            r#"{"type":"timer"}"#,
+            r#"{"type":"timer","seconds":"300"}"#,
+            r#"{"type":"timer","seconds":1.5}"#,
+            r#"{"type":"timer","seconds":300,"label":123}"#,
+        ] {
+            let err = parse_line(bad).unwrap_err();
+            assert!(err.starts_with("invalid json:"), "{bad} -> {err}");
+        }
+    }
+
+    #[test]
+    fn page_message_parses_and_validates() {
+        assert_eq!(
+            parse_line(r#"{"type":"page","direction":"next"}"#).unwrap(),
+            ApiMsg::Page(PageTarget::Next)
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","direction":"prev"}"#).unwrap(),
+            ApiMsg::Page(PageTarget::Prev)
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","direction":"NEXT"}"#).unwrap(),
+            ApiMsg::Page(PageTarget::Next)
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","name":"music"}"#).unwrap(),
+            ApiMsg::Page(PageTarget::Named("music".into()))
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","name":"Music"}"#).unwrap(),
+            ApiMsg::Page(PageTarget::Named("music".into()))
+        );
+        for name in crate::services::store::DEFAULT_PAGE_ORDER {
+            assert_eq!(
+                parse_line(&format!(r#"{{"type":"page","name":"{name}"}}"#)).unwrap(),
+                ApiMsg::Page(PageTarget::Named(name.to_string())),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            parse_line(r#"{"type":"page","name":"nope"}"#).unwrap_err(),
+            "unknown page: nope"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","name":""}"#).unwrap_err(),
+            "page name is required"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","direction":"up"}"#).unwrap_err(),
+            "direction must be next or prev"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","direction":""}"#).unwrap_err(),
+            "direction must be next or prev"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page"}"#).unwrap_err(),
+            "page requires direction or name"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"page","direction":"next","name":"music"}"#).unwrap_err(),
+            "page accepts either direction or name, not both"
+        );
+        for bad in [
+            r#"{"type":"page","direction":1}"#,
+            r#"{"type":"page","name":true}"#,
+        ] {
+            let err = parse_line(bad).unwrap_err();
+            assert!(err.starts_with("invalid json:"), "{bad} -> {err}");
+        }
+    }
+
+    #[test]
+    fn settings_message_parses_and_validates() {
+        use crate::services::activities::SETTINGS_SECTIONS;
+
+        assert_eq!(
+            parse_line(r#"{"type":"settings"}"#).unwrap(),
+            ApiMsg::Settings { section: "General".into() }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"settings","section":"notch"}"#).unwrap(),
+            ApiMsg::Settings { section: "Notch".into() }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"settings","section":"PRODUCTIVITY"}"#).unwrap(),
+            ApiMsg::Settings { section: "Productivity".into() }
+        );
+        for section in SETTINGS_SECTIONS {
+            assert_eq!(
+                parse_line(&format!(r#"{{"type":"settings","section":"{section}"}}"#)).unwrap(),
+                ApiMsg::Settings { section: section.to_string() },
+                "{section}"
+            );
+        }
+        assert_eq!(
+            parse_line(r#"{"type":"settings","section":"nope"}"#).unwrap_err(),
+            "unknown settings section: nope"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"settings","section":""}"#).unwrap_err(),
+            "section must not be empty"
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"settings","section":"   "}"#).unwrap_err(),
+            "section must not be empty"
+        );
+        let err = parse_line(r#"{"type":"settings","section":123}"#).unwrap_err();
+        assert!(err.starts_with("invalid json:"), "{err}");
+    }
+
+    #[test]
+    fn ping_replies_with_version_without_events() {
+        assert_eq!(parse_line(r#"{"type":"ping"}"#).unwrap(), ApiMsg::Ping);
+        let bus = EventBus::new();
+        let reply = handle_line(&bus, r#"{"type":"ping"}"#);
+        assert_eq!(
+            reply,
+            format!("{{\"ok\":true,\"version\":\"{}\"}}\n", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(reply.ends_with('\n'));
+        assert_eq!(reply.matches('\n').count(), 1);
+        assert!(bus.drain().is_empty());
+    }
+
+    #[test]
+    fn handle_line_dispatches_new_messages() {
+        let bus = EventBus::new();
+
+        assert_eq!(
+            handle_line(&bus, r#"{"type":"timer","seconds":300,"label":"Tea"}"#),
+            "ok\n"
+        );
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            AppEvent::StartTimer { label: Some(l), seconds: 300 } if l == "Tea"
+        ));
+
+        assert_eq!(handle_line(&bus, r#"{"type":"page","direction":"next"}"#), "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AppEvent::PageNav { direction } if direction == "next"));
+
+        assert_eq!(handle_line(&bus, r#"{"type":"page","direction":"prev"}"#), "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AppEvent::PageNav { direction } if direction == "prev"));
+
+        assert_eq!(handle_line(&bus, r#"{"type":"page","name":"Music"}"#), "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AppEvent::PageNavTo { name } if name == "music"));
+
+        assert_eq!(handle_line(&bus, r#"{"type":"settings","section":"notch"}"#), "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AppEvent::OpenSettingsAtSection(s) if s == "Notch"));
+
+        assert_eq!(handle_line(&bus, r#"{"type":"settings"}"#), "ok\n");
+        let events = bus.drain();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], AppEvent::OpenSettingsAtSection(s) if s == "General"));
+
+        for bad in [
+            r#"{"type":"timer","seconds":0}"#,
+            r#"{"type":"page","name":"nope"}"#,
+            r#"{"type":"settings","section":"nope"}"#,
+            r#"{"type":"nope"}"#,
+        ] {
+            let reply = handle_line(&bus, bad);
+            assert!(reply.starts_with("error: "), "{bad} -> {reply}");
+            assert!(reply.ends_with('\n'));
+            assert_eq!(reply.matches('\n').count(), 1);
+        }
+        assert!(bus.drain().is_empty(), "errors must not emit events");
     }
 }
