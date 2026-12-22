@@ -1,5 +1,15 @@
 use super::*;
 
+pub(crate) fn effective_lyrics_offset_ms_for(
+    lead_secs: f32,
+    global_ms: i32,
+    track_override: Option<i32>,
+) -> i64 {
+    let lead = lead_ms(lead_secs) as i64;
+    let base = track_override.unwrap_or(global_ms) as i64;
+    lead + base.clamp(-3000, 3000)
+}
+
 impl AppState {
     pub(super) fn visible_pages(&self) -> Vec<String> {
         let pages: Vec<String> = self
@@ -30,21 +40,52 @@ impl AppState {
         )
     }
 
+    pub(super) fn effective_lyrics_offset_ms(&self) -> i64 {
+        effective_lyrics_offset_ms_for(
+            self.settings.music.lyrics_earlier,
+            self.settings.music.lyrics_offset_ms,
+            self.settings
+                .music
+                .track_offsets
+                .get(&self.lyrics_track_key)
+                .copied(),
+        )
+    }
+
+    fn display_pair_for<'a>(
+        &self,
+        original: &'a str,
+        romaji: Option<&'a str>,
+    ) -> (&'a str, Option<&'a str>) {
+        let m = &self.settings.music;
+        display_pair(
+            original,
+            romaji,
+            &m.lyrics_display_mode,
+            &m.lyrics_line_order,
+            m.romanize_japanese,
+            m.romanize_korean,
+        )
+    }
+
     pub(super) fn current_lyric_index(&self) -> Option<usize> {
         if !self.settings.music.show_lyrics || !self.media.has_session {
             return None;
         }
         let res = self.lyrics.as_ref()?;
-        current_lyric_index(
+        current_lyric_index_offset(
             &res.synced,
             self.live_position_ms(),
-            lead_ms(self.settings.music.lyrics_earlier),
+            self.effective_lyrics_offset_ms(),
         )
     }
 
     pub(super) fn current_lyric_line(&self) -> Option<&str> {
         let i = self.current_lyric_index()?;
-        Some(self.lyrics.as_ref()?.synced[i].text.as_str())
+        let res = self.lyrics.as_ref()?;
+        let line = res.synced.get(i)?;
+        let romaji = res.romaji.get(i).and_then(|r| r.as_deref());
+        Some(self.display_pair_for(&line.text, romaji).0)
     }
 
     pub(super) fn has_synced_lyrics(&self) -> bool {
@@ -63,15 +104,28 @@ impl AppState {
             return (None, None);
         }
         let cur_idx = self.current_lyric_index();
-        let cur = cur_idx
-            .and_then(|i| res.synced.get(i))
-            .map(|l| l.text.trim())
-            .filter(|s| !s.is_empty());
+        let cur = cur_idx.and_then(|i| {
+            let line = res.synced.get(i)?;
+            let text = line.text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let romaji = res.romaji.get(i).and_then(|r| r.as_deref());
+            Some(self.display_pair_for(text, romaji).0)
+        });
         let start_next = cur_idx.map_or(0, |i| i + 1);
         let next = res.synced[start_next..]
             .iter()
-            .map(|l| l.text.trim())
-            .find(|s| !s.is_empty());
+            .enumerate()
+            .find_map(|(off, line)| {
+                let text = line.text.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                let idx = start_next + off;
+                let romaji = res.romaji.get(idx).and_then(|r| r.as_deref());
+                Some(self.display_pair_for(text, romaji).0)
+            });
         (cur, next)
     }
 
@@ -98,16 +152,75 @@ impl AppState {
     }
 
     /// Previous / current / next synced lines for the expanded music page.
-    pub(super) fn lyric_window(&self) -> [Option<&str>; 3] {
+    pub(super) fn lyric_window(&self) -> [Option<LyricWindowLine<'_>>; 3] {
         let (Some(i), Some(res)) = (self.current_lyric_index(), self.lyrics.as_ref()) else {
-            return [None; 3];
+            return [None, None, None];
         };
-        let get = |j: Option<usize>| {
-            j.and_then(|j| res.synced.get(j))
-                .map(|l| l.text.as_str())
-                .filter(|t| !t.is_empty())
+        let get = |j: Option<usize>| -> Option<LyricWindowLine<'_>> {
+            let j = j?;
+            let line = res.synced.get(j)?;
+            let text = line.text.as_str();
+            if text.is_empty() {
+                return None;
+            }
+            let romaji = res.romaji.get(j).and_then(|r| r.as_deref());
+            let (primary, secondary) = self.display_pair_for(text, romaji);
+            Some(LyricWindowLine { primary, secondary })
         };
         [get(i.checked_sub(1)), get(Some(i)), get(Some(i + 1))]
+    }
+
+    /// Static plain-lyrics fallback lines (when synced lyrics are absent and fallback is on).
+    pub(super) fn plain_lyric_display_lines(&self) -> Vec<LyricWindowLine<'_>> {
+        if !self.settings.music.show_lyrics || !self.media.has_session {
+            return Vec::new();
+        }
+        let Some(res) = self.lyrics.as_ref() else {
+            return Vec::new();
+        };
+        if !res.synced.is_empty() || !self.settings.music.unsynced_fallback {
+            return Vec::new();
+        }
+        let Some(plain) = res.plain.as_deref() else {
+            return Vec::new();
+        };
+        if plain.trim().is_empty() {
+            return Vec::new();
+        }
+        let romaji_lines: Vec<&str> = res
+            .plain_romaji
+            .as_deref()
+            .map(|s| s.lines().collect())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (idx, line) in plain.lines().enumerate() {
+            let text = line.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let romaji = romaji_lines
+                .get(idx)
+                .copied()
+                .filter(|r| !r.trim().is_empty() && *r != text);
+            let (primary, secondary) = self.display_pair_for(text, romaji);
+            out.push(LyricWindowLine { primary, secondary });
+        }
+        out
+    }
+
+    pub(super) fn music_lyrics_has_secondary(&self) -> bool {
+        if !self.settings.music.show_lyrics || !self.media.has_session {
+            return false;
+        }
+        if self.has_synced_lyrics() {
+            self.lyric_window()
+                .iter()
+                .any(|l| l.as_ref().is_some_and(|l| l.secondary.is_some()))
+        } else {
+            self.plain_lyric_display_lines()
+                .iter()
+                .any(|l| l.secondary.is_some())
+        }
     }
 
     pub(super) fn on_music_page(&self) -> bool {
@@ -292,5 +405,22 @@ impl AppState {
             && self.media.has_session
             && self.media.playing
             && !self.media.title.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_offset_adds_lead_and_prefers_track_override() {
+        assert_eq!(effective_lyrics_offset_ms_for(0.0, 0, None), 0);
+        assert_eq!(effective_lyrics_offset_ms_for(0.3, 0, None), 300);
+        assert_eq!(effective_lyrics_offset_ms_for(0.3, 500, None), 800);
+        assert_eq!(effective_lyrics_offset_ms_for(0.3, 500, Some(-200)), 100);
+        assert_eq!(effective_lyrics_offset_ms_for(0.0, 0, Some(1200)), 1200);
+        assert_eq!(effective_lyrics_offset_ms_for(0.0, 9999, None), 3000);
+        assert_eq!(effective_lyrics_offset_ms_for(0.0, 0, Some(-9999)), -3000);
+        assert_eq!(effective_lyrics_offset_ms_for(1.0, 3000, None), 4000);
     }
 }

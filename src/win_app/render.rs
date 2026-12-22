@@ -69,7 +69,13 @@ impl AppState {
                     .get(self.active_page_idx)
                     .map(|s| s.as_str())
                     .unwrap_or("music");
-                let h = crate::render::tokens::page_height(id);
+                let mut h = crate::render::tokens::page_height(id);
+                if id == "music"
+                    && self.music_lyrics_active()
+                    && self.music_lyrics_has_secondary()
+                {
+                    h += crate::render::tokens::MUSIC_LYRIC_EXTRA;
+                }
                 let w = if id == "music" && self.music_lyrics_active() {
                     crate::render::tokens::PILL_EXPANDED_LYRICS_W
                 } else {
@@ -932,6 +938,7 @@ impl AppState {
                 media: &self.media,
                 position_ms: self.live_position_ms(),
                 lyric_lines: self.lyric_window(),
+                plain_lyrics: self.plain_lyric_display_lines(),
                 visible_pages: &pages,
                 active_page_idx: self.active_page_idx,
                 hover_logical: self.hover_logical,
@@ -997,17 +1004,24 @@ impl AppState {
         self.stop_anim_timer_if_idle();
     }
 
-    pub(super) fn maybe_fetch_lyrics(&mut self) {
+    pub(super) fn maybe_fetch_lyrics(&mut self, force: bool) {
         if !self.settings.music.show_lyrics
             || !self.media.has_session
             || self.media.title.is_empty()
         {
             return;
         }
-        let key = format!("{}::{}", self.media.title, self.media.artist);
-        if key == self.lyrics_track_key {
+        let dur = if self.media.duration_ms > 0 {
+            Some(self.media.duration_ms as f64 / 1000.0)
+        } else {
+            None
+        };
+        let key = normalize_track_key(&self.media.title, &self.media.artist, dur);
+        if !force && key == self.lyrics_track_key {
             return;
         }
+        self.lyrics_request_seq = self.lyrics_request_seq.wrapping_add(1);
+        let request_id = self.lyrics_request_seq;
         self.lyrics_track_key = key.clone();
         self.lyrics = None;
 
@@ -1018,18 +1032,18 @@ impl AppState {
         } else {
             Some(self.media.album.clone())
         };
-        let dur = if self.media.duration_ms > 0 {
-            Some(self.media.duration_ms as f64 / 1000.0)
-        } else {
-            None
+        let opts = LyricsMatchOptions {
+            strict_duration: self.settings.music.strict_duration_match,
+            duration_tolerance_secs: self.settings.music.duration_tolerance_secs as f64,
         };
         let bus = self.bus.clone();
         self.tokio_rt.spawn(async move {
             for attempt in 0..2 {
-                match search_lyrics(&title, &artist, album.as_deref(), dur).await {
+                match search_lyrics(&title, &artist, album.as_deref(), dur, opts).await {
                     Ok(Some(res)) => {
                         bus.emit(AppEvent::LyricsUpdated {
                             track_key: key,
+                            request_id,
                             lyrics: res,
                         });
                         break;

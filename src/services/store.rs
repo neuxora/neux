@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -351,6 +352,18 @@ pub struct MusicSettings {
     pub compact_lyrics: bool,
     /// Clicking the speaker icon in Music opens an inline Audio Output device switcher.
     pub audio_switcher: bool,
+    /// "original" | "romaji" | "both"
+    pub lyrics_display_mode: String,
+    pub romanize_japanese: bool,
+    pub romanize_korean: bool,
+    /// "originalTop" | "romajiTop"
+    pub lyrics_line_order: String,
+    pub lyrics_offset_ms: i32,
+    pub track_offsets: BTreeMap<String, i32>,
+    pub strict_duration_match: bool,
+    pub duration_tolerance_secs: u32,
+    pub unsynced_fallback: bool,
+    pub romaji_opacity_pct: u32,
 }
 
 impl Default for MusicSettings {
@@ -360,6 +373,16 @@ impl Default for MusicSettings {
             lyrics_earlier: 0.3,
             compact_lyrics: true,
             audio_switcher: true,
+            lyrics_display_mode: "both".to_string(),
+            romanize_japanese: true,
+            romanize_korean: true,
+            lyrics_line_order: "originalTop".to_string(),
+            lyrics_offset_ms: 0,
+            track_offsets: BTreeMap::new(),
+            strict_duration_match: true,
+            duration_tolerance_secs: 5,
+            unsynced_fallback: true,
+            romaji_opacity_pct: 75,
         }
     }
 }
@@ -828,6 +851,31 @@ fn sanitize_settings(state: &mut SettingsState) {
     state.appearance.glass_tint = state.appearance.glass_tint.min(100);
     state.appearance.corner_radius_scale = state.appearance.corner_radius_scale.clamp(0.5, 2.0);
     state.shelf.clipboard_max = state.shelf.clipboard_max.clamp(5, 50);
+    if !matches!(
+        state.music.lyrics_display_mode.as_str(),
+        "original" | "romaji" | "both"
+    ) {
+        state.music.lyrics_display_mode = "both".to_string();
+    }
+    if !matches!(
+        state.music.lyrics_line_order.as_str(),
+        "originalTop" | "romajiTop"
+    ) {
+        state.music.lyrics_line_order = "originalTop".to_string();
+    }
+    state.music.lyrics_offset_ms = state.music.lyrics_offset_ms.clamp(-3000, 3000);
+    state.music.duration_tolerance_secs = state.music.duration_tolerance_secs.clamp(1, 15);
+    state.music.romaji_opacity_pct = state.music.romaji_opacity_pct.clamp(30, 100);
+    state.music.track_offsets.retain(|k, _| !k.trim().is_empty());
+    for value in state.music.track_offsets.values_mut() {
+        *value = (*value).clamp(-3000, 3000);
+    }
+    if state.music.track_offsets.len() > 200 {
+        state.music.track_offsets = std::mem::take(&mut state.music.track_offsets)
+            .into_iter()
+            .take(200)
+            .collect();
+    }
     state.dock.bar_size = state.dock.bar_size.clamp(36.0, 80.0);
     state.dock.floating_margin = state.dock.floating_margin.clamp(0.0, 32.0);
     state.dock.magnification_scale = state.dock.magnification_scale.clamp(1.0, 2.2);
@@ -1001,6 +1049,37 @@ impl SettingsStore {
             .state
             .write()
             .map_err(|_| "settings lock poisoned".to_string())?;
+        write_json_atomic(&self.path, &next)?;
+        *guard = next.clone();
+        Ok(next)
+    }
+
+    /// Set or remove a per-track lyrics offset override, persisted atomically.
+    pub fn set_track_offset(
+        &self,
+        track_key: &str,
+        offset: Option<i32>,
+    ) -> Result<SettingsState, String> {
+        let key = track_key.trim();
+        if key.is_empty() {
+            return Err("track key is empty".to_string());
+        }
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| "settings lock poisoned".to_string())?;
+        let mut next = guard.clone();
+        match offset {
+            Some(v) => {
+                next.music
+                    .track_offsets
+                    .insert(key.to_string(), v.clamp(-3000, 3000));
+            }
+            None => {
+                next.music.track_offsets.remove(key);
+            }
+        }
+        sanitize_settings(&mut next);
         write_json_atomic(&self.path, &next)?;
         *guard = next.clone();
         Ok(next)
@@ -2090,6 +2169,119 @@ mod tests {
         theme.opacity = 0.05;
         let updated = store.apply_theme(&theme).unwrap();
         assert_eq!(updated.dock.glass.opacity, 0.2);
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn music_lyrics_settings_defaults_legacy_and_sanitize() {
+        let defaults = MusicSettings::default();
+        assert_eq!(defaults.lyrics_display_mode, "both");
+        assert!(defaults.romanize_japanese);
+        assert!(defaults.romanize_korean);
+        assert_eq!(defaults.lyrics_line_order, "originalTop");
+        assert_eq!(defaults.lyrics_offset_ms, 0);
+        assert!(defaults.track_offsets.is_empty());
+        assert!(defaults.strict_duration_match);
+        assert_eq!(defaults.duration_tolerance_secs, 5);
+        assert!(defaults.unsynced_fallback);
+        assert_eq!(defaults.romaji_opacity_pct, 75);
+
+        let legacy: MusicSettings =
+            serde_json::from_str(r#"{"showLyrics":true,"lyricsEarlier":0.6}"#).unwrap();
+        assert_eq!(legacy.lyrics_display_mode, "both");
+        assert!(legacy.romanize_japanese);
+        assert!(legacy.romanize_korean);
+        assert_eq!(legacy.lyrics_line_order, "originalTop");
+        assert_eq!(legacy.lyrics_offset_ms, 0);
+        assert!(legacy.track_offsets.is_empty());
+        assert!(legacy.strict_duration_match);
+        assert_eq!(legacy.duration_tolerance_secs, 5);
+        assert!(legacy.unsynced_fallback);
+        assert_eq!(legacy.romaji_opacity_pct, 75);
+
+        let roundtrip: MusicSettings =
+            serde_json::from_str(&serde_json::to_string(&defaults).unwrap()).unwrap();
+        assert_eq!(roundtrip, defaults);
+
+        let high = migrate_settings(json!({
+            "schemaVersion": 2,
+            "music": {
+                "lyricsDisplayMode": "bogus",
+                "lyricsLineOrder": "bogus",
+                "lyricsOffsetMs": 99999,
+                "durationToleranceSecs": 0,
+                "romajiOpacityPct": 999,
+                "trackOffsets": { "a": 9000, "b": -9000, "": 5 }
+            }
+        }));
+        assert_eq!(high.music.lyrics_display_mode, "both");
+        assert_eq!(high.music.lyrics_line_order, "originalTop");
+        assert_eq!(high.music.lyrics_offset_ms, 3000);
+        assert_eq!(high.music.duration_tolerance_secs, 1);
+        assert_eq!(high.music.romaji_opacity_pct, 100);
+        assert_eq!(high.music.track_offsets.get("a"), Some(&3000));
+        assert_eq!(high.music.track_offsets.get("b"), Some(&-3000));
+        assert!(!high.music.track_offsets.contains_key(""));
+
+        let low = migrate_settings(json!({
+            "schemaVersion": 2,
+            "music": {
+                "lyricsDisplayMode": "romaji",
+                "lyricsLineOrder": "romajiTop",
+                "lyricsOffsetMs": -99999,
+                "durationToleranceSecs": 99,
+                "romajiOpacityPct": 5
+            }
+        }));
+        assert_eq!(low.music.lyrics_display_mode, "romaji");
+        assert_eq!(low.music.lyrics_line_order, "romajiTop");
+        assert_eq!(low.music.lyrics_offset_ms, -3000);
+        assert_eq!(low.music.duration_tolerance_secs, 15);
+        assert_eq!(low.music.romaji_opacity_pct, 30);
+
+        let mut offsets = serde_json::Map::new();
+        for i in 0..205 {
+            offsets.insert(format!("track-{i:03}"), json!(i as i32));
+        }
+        let capped = migrate_settings(json!({
+            "schemaVersion": 2,
+            "music": { "trackOffsets": Value::Object(offsets) }
+        }));
+        assert_eq!(capped.music.track_offsets.len(), 200);
+    }
+
+    #[test]
+    fn set_track_offset_persists_clamps_and_removes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "neux_settings_track_offset_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&tmp);
+        let store = SettingsStore::open_at(tmp.clone());
+        let updated = store.set_track_offset("track::key::214", Some(150)).unwrap();
+        assert_eq!(updated.music.track_offsets.get("track::key::214"), Some(&150));
+        assert_eq!(
+            SettingsStore::open_at(tmp.clone())
+                .get()
+                .music
+                .track_offsets
+                .get("track::key::214"),
+            Some(&150)
+        );
+
+        let clamped = store.set_track_offset("track::key::214", Some(99999)).unwrap();
+        assert_eq!(clamped.music.track_offsets.get("track::key::214"), Some(&3000));
+        let clamped = store.set_track_offset("track::key::214", Some(-99999)).unwrap();
+        assert_eq!(clamped.music.track_offsets.get("track::key::214"), Some(&-3000));
+
+        let removed = store.set_track_offset("track::key::214", None).unwrap();
+        assert!(!removed.music.track_offsets.contains_key("track::key::214"));
+        assert!(SettingsStore::open_at(tmp.clone())
+            .get()
+            .music
+            .track_offsets
+            .is_empty());
+        assert!(store.set_track_offset("   ", Some(10)).is_err());
         let _ = fs::remove_file(&tmp);
     }
 }

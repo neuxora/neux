@@ -1,5 +1,31 @@
 use super::*;
 
+pub(crate) fn format_dock_lrc(
+    synced: &[crate::services::lrclib::LyricLine],
+    romaji: &[Option<String>],
+    mode: &str,
+    order: &str,
+    ja_on: bool,
+    ko_on: bool,
+    offset_ms: i64,
+) -> String {
+    let mut out = String::new();
+    for (i, line) in synced.iter().enumerate() {
+        let r = romaji.get(i).and_then(|r| r.as_deref());
+        let (primary, secondary) = display_pair(&line.text, r, mode, order, ja_on, ko_on);
+        let text = match secondary {
+            Some(sec) => format!("{primary} \u{00B7} {sec}"),
+            None => primary.to_string(),
+        };
+        let t_adj = (line.time_ms as i64 - offset_ms).max(0) as u64;
+        let mins = t_adj / 60_000;
+        let secs = (t_adj % 60_000) / 1_000;
+        let centis = (t_adj % 1_000) / 10;
+        out.push_str(&format!("[{:02}:{:02}.{:02}]{}\n", mins, secs, centis, text));
+    }
+    out
+}
+
 impl AppState {
     pub(super) fn build_dock_callbacks(&self) -> neux_dock::DockCallbacks {
         let bus_settings = self.bus.clone();
@@ -165,14 +191,16 @@ impl AppState {
         };
         let lrc_lyrics = self.lyrics.as_ref().and_then(|l| {
             if !l.synced.is_empty() {
-                let mut out = String::new();
-                for line in &l.synced {
-                    let mins = line.time_ms / 60_000;
-                    let secs = (line.time_ms % 60_000) / 1_000;
-                    let centis = (line.time_ms % 1_000) / 10;
-                    out.push_str(&format!("[{:02}:{:02}.{:02}]{}\n", mins, secs, centis, line.text));
-                }
-                Some(out)
+                let m = &self.settings.music;
+                Some(format_dock_lrc(
+                    &l.synced,
+                    &l.romaji,
+                    &m.lyrics_display_mode,
+                    &m.lyrics_line_order,
+                    m.romanize_japanese,
+                    m.romanize_korean,
+                    self.effective_lyrics_offset_ms(),
+                ))
             } else {
                 l.plain.clone()
             }
@@ -531,5 +559,42 @@ fn decode_album_art_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
             .CopyPixels(std::ptr::null(), stride, &mut rgba)
             .ok()?;
         Some((target, target, rgba))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::lrclib::LyricLine;
+
+    fn ll(t: u64, s: &str) -> LyricLine {
+        LyricLine {
+            time_ms: t,
+            text: s.to_string(),
+        }
+    }
+
+    #[test]
+    fn dock_lrc_applies_display_mode_and_offset() {
+        let lines = vec![ll(1000, "夜に駆ける"), ll(2000, "Hello")];
+        let romaji = vec![Some("夜ni駆keru".to_string()), None];
+        let both = format_dock_lrc(&lines, &romaji, "both", "originalTop", true, true, 500);
+        assert_eq!(
+            both,
+            "[00:00.50]夜に駆ける \u{00B7} 夜ni駆keru\n[00:01.50]Hello\n"
+        );
+        let romaji_top = format_dock_lrc(&lines, &romaji, "both", "romajiTop", true, true, 0);
+        assert_eq!(
+            romaji_top,
+            "[00:01.00]夜ni駆keru \u{00B7} 夜に駆ける\n[00:02.00]Hello\n"
+        );
+        let romaji_only = format_dock_lrc(&lines, &romaji, "romaji", "originalTop", true, true, 0);
+        assert_eq!(romaji_only, "[00:01.00]夜ni駆keru\n[00:02.00]Hello\n");
+        let original_only = format_dock_lrc(&lines, &romaji, "original", "originalTop", true, true, 0);
+        assert_eq!(original_only, "[00:01.00]夜に駆ける\n[00:02.00]Hello\n");
+        let ja_off = format_dock_lrc(&lines, &romaji, "both", "originalTop", false, true, 0);
+        assert_eq!(ja_off, "[00:01.00]夜に駆ける\n[00:02.00]Hello\n");
+        let clamped = format_dock_lrc(&lines, &romaji, "original", "originalTop", true, true, 5000);
+        assert_eq!(clamped, "[00:00.00]夜に駆ける\n[00:00.00]Hello\n");
     }
 }

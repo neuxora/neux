@@ -1181,6 +1181,9 @@ impl Win {
                 self.apply("/dock/item_order", Value::Array(Vec::new()));
                 self.status = self.s().dock_order_reset.to_string();
             }
+            Action::ResetLyricsOffset => {
+                self.apply("/music/lyricsOffsetMs", Value::from(0));
+            }
             Action::ExportSettings => self.pending_json_action = Some(Action::ExportSettings),
             Action::ImportSettings => self.pending_json_action = Some(Action::ImportSettings),
             Action::BackupData => self.pending_json_action = Some(Action::BackupData),
@@ -3073,6 +3076,7 @@ impl Win {
                         }
                         Action::Preview(_)
                         | Action::ResetWidgetOrder
+                        | Action::ResetLyricsOffset
                         | Action::ExportSettings
                         | Action::ImportSettings
                         | Action::BackupData
