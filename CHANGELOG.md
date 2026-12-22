@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-22
+
+### Added
+
+- Ask Neux multi-provider support: Gemini (BYOK), local Ollama, and OpenAI-compatible endpoints with streamed responses.
+- Spotlight unit conversion (length, mass, temperature, data, and time) and Settings search results that open the matching section.
+- Local API v2 and CLI commands for `timer`, `page`, `settings`, `notify`, and `ping`, with matching named-pipe payloads.
+- Portable Dock theme export/import as JSON (`neux-theme.json`) in Settings.
+- Full zip backup and restore of settings and `data/*.json`, with archive validation, settings schema migration, and exclusion of API keys and logs.
+- Settings keyboard navigation (`Tab`, arrow keys, `Enter`, `Space`) and Windows High Contrast palette support.
+- English and Bahasa Indonesia localization across the Settings window, tray menu, system HUD/popups, and update popup.
+- First-run onboarding window with Welcome, Quick setup, and Done steps, reopenable from Settings → About.
+- Rotating file logs (`%APPDATA%\Neux\logs\neux.log`), a global crash handler with crash reports, and a redacted diagnostics export.
+- Update integrity verification using SHA-256 release asset digests and Windows Authenticode signatures (`WinVerifyTrust`).
+- MIT license, CHANGELOG, CONTRIBUTING, and ARCHITECTURE documentation.
+- Windows CI and tag-driven release workflows.
+- Idle benchmark script (`scripts/bench-idle.ps1`) and hardened unit tests for store, Local API, activities, and QR share.
+
+### Changed
+
+- Split `crates/neux-dock/src/runtime.rs` into cohesive submodules under `runtime/`.
+- Split `main.rs` `win_app` code into cohesive submodules under `src/win_app/`.
+
+### Fixed
+
+- Calendar month grid no longer relies on a runtime `expect` for invalid dates.
+- Dock no longer re-hides the taskbar after a crash restore, and diagnostics redact user file paths.
+
 ## [1.2.5] - 2026-12-20
 
 ### Added
@@ -193,7 +221,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.2.5...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/neuxora/neux/releases/tag/v1.3.0
 [1.2.5]: https://github.com/neuxora/neux/releases/tag/v1.2.5
 [1.2.4]: https://github.com/neuxora/neux/releases/tag/v1.2.4
 [1.2.3]: https://github.com/neuxora/neux/releases/tag/v1.2.3
