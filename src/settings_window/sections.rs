@@ -98,8 +98,6 @@ pub enum Action {
     InstallUpdate,
     Preview(PreviewKind),
     ResetWidgetOrder,
-    ExportSettings,
-    ImportSettings,
     BackupData,
     RestoreBackup,
     ExportTheme,
@@ -887,8 +885,9 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             badged_row(None, s.row_scenario_profile, Ctl::Seg("/general/scenarioProfile", scenario_opts(lang)), Icon::Grid, Rgba::hex(0x30D158, 1.0)),
             toggle(s.row_auto_gaming_mode_fullscreen, "/general/autoGamingMode"),
             badged_row(Some(s.group_language), s.row_language, Ctl::Seg("/general/language", LANGUAGE_OPTS), Icon::Globe, Rgba::hex(0x5E5CE6, 1.0)),
-            badged_row(Some(s.group_backup_restore), s.row_export_settings, Ctl::Button(s.btn_export, Action::ExportSettings), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, s.row_import_settings, Ctl::Button(s.btn_import, Action::ImportSettings), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            badged_row(Some(s.group_backup_restore), s.row_backup_all_data, Ctl::Button(s.btn_backup_all_data, Action::BackupData), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            badged_row(None, s.row_restore_backup, Ctl::Button(s.btn_restore_backup, Action::RestoreBackup), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            row(s.info_backup_includes, Ctl::Info),
         ],
         Section::Dock => vec![
             badged_toggle(Some(s.group_dock_island), s.row_enable_neux_dock, "/dock/enabled", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
@@ -1095,9 +1094,6 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             row(s.row_check_updates, Ctl::Button(s.btn_check_now, Action::CheckUpdates)),
             row(s.row_install_update, Ctl::Button(s.btn_install_update, Action::InstallUpdate)),
             row(s.row_diagnostics, Ctl::Button(s.btn_export_diagnostics, Action::ExportDiagnostics)),
-            badged_row(Some(s.group_backup_restore), s.row_backup_all_data, Ctl::Button(s.btn_backup_all_data, Action::BackupData), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, s.row_restore_backup, Ctl::Button(s.btn_restore_backup, Action::RestoreBackup), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
-            row(s.info_backup_includes, Ctl::Info),
         ],
     }
 }
@@ -2245,7 +2241,8 @@ mod tests {
         assert!(has("Translate from", "Widgets"));
         assert!(has("Check for updates automatically", "About"));
         assert!(has("Bar size preset", "Dock"));
-        assert!(has("Export settings (.json)", "General"));
+        assert!(has("Backup all data (.zip)", "General"));
+        assert!(!entries.iter().any(|(t, _, _)| *t == "Export settings (.json)" || *t == "Import settings (.json)"));
         assert!(!entries.iter().any(|(t, _, _)| t.trim().is_empty()));
         assert_eq!(Section::from_title("notch"), Some(Section::Notch));
         assert_eq!(Section::from_title("Dock"), Some(Section::Dock));
@@ -2399,17 +2396,38 @@ mod tests {
     }
 
     #[test]
-    fn about_section_exposes_backup_and_restore_buttons() {
-        let rs = rows(Section::About);
+    fn general_section_exposes_backup_and_restore_group() {
+        let rs = rows(Section::General);
+        let lang_idx = rs
+            .iter()
+            .position(|r| matches!(r.ctl, Ctl::Seg("/general/language", _)))
+            .expect("missing Language row in General");
         let backup_idx = rs
             .iter()
             .position(|r| matches!(r.ctl, Ctl::Button("Backup all data…", Action::BackupData)))
-            .expect("missing Backup all data button in About");
+            .expect("missing Backup all data button in General");
         let restore_idx = rs
             .iter()
             .position(|r| matches!(r.ctl, Ctl::Button("Restore backup…", Action::RestoreBackup)))
-            .expect("missing Restore backup button in About");
+            .expect("missing Restore backup button in General");
+        let info_idx = rs
+            .iter()
+            .position(|r| r.label == "Includes settings and local data. API keys and logs are never included.")
+            .expect("missing backup info row in General");
+        assert_eq!(backup_idx, lang_idx + 1);
         assert_eq!(restore_idx, backup_idx + 1);
+        assert_eq!(info_idx, restore_idx + 1);
+        assert_eq!(rs[backup_idx].group, Some("BACKUP & RESTORE"));
+        assert_eq!(rs[restore_idx].group, None);
+        assert_eq!(rs[info_idx].group, None);
+        assert!(matches!(rs[info_idx].ctl, Ctl::Info));
+        assert!(!rs.iter().any(|r| r.label == "Export settings (.json)" || r.label == "Import settings (.json)"));
+        assert!(!rs.iter().any(|r| matches!(r.ctl, Ctl::Button("Export", _) | Ctl::Button("Import", _))));
+
+        let about = rows(Section::About);
+        assert!(!about.iter().any(|r| matches!(r.ctl, Ctl::Button(_, Action::BackupData | Action::RestoreBackup))));
+        assert!(!about.iter().any(|r| r.group == Some("BACKUP & RESTORE")));
+
         let (lay, _) = layout_rows(&rs);
         let n = |_i: usize| 0usize;
         for idx in [backup_idx, restore_idx] {

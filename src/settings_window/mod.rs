@@ -1184,8 +1184,6 @@ impl Win {
             Action::ResetLyricsOffset => {
                 self.apply("/music/lyricsOffsetMs", Value::from(0));
             }
-            Action::ExportSettings => self.pending_json_action = Some(Action::ExportSettings),
-            Action::ImportSettings => self.pending_json_action = Some(Action::ImportSettings),
             Action::BackupData => self.pending_json_action = Some(Action::BackupData),
             Action::RestoreBackup => self.pending_json_action = Some(Action::RestoreBackup),
             Action::ExportTheme => self.pending_json_action = Some(Action::ExportTheme),
@@ -3077,8 +3075,6 @@ impl Win {
                         Action::Preview(_)
                         | Action::ResetWidgetOrder
                         | Action::ResetLyricsOffset
-                        | Action::ExportSettings
-                        | Action::ImportSettings
                         | Action::BackupData
                         | Action::RestoreBackup
                         | Action::ExportTheme
@@ -3323,12 +3319,6 @@ pub(crate) fn pick_backup_save_file(owner: HWND, lang: Language) -> Option<Strin
     )
 }
 
-/// Native Win32 save dialog for exporting Settings JSON (`GetSaveFileNameW`).
-pub(crate) fn pick_json_save_file(owner: HWND, lang: Language) -> Option<String> {
-    let s = i18n::strings(lang);
-    pick_json_save_file_as(owner, s.dialog_settings_export, "neux-settings.json", lang)
-}
-
 /// Native Win32 save dialog for exporting a portable Dock theme JSON (`GetSaveFileNameW`).
 pub(crate) fn pick_theme_save_file(owner: HWND, lang: Language) -> Option<String> {
     let s = i18n::strings(lang);
@@ -3465,12 +3455,6 @@ pub(crate) fn pick_backup_open_file(owner: HWND, lang: Language) -> Option<Strin
         "*.zip",
         s.filter_all_files,
     )
-}
-
-/// Native Win32 open dialog for importing Settings JSON (`GetOpenFileNameW`).
-pub(crate) fn pick_json_open_file(owner: HWND, lang: Language) -> Option<String> {
-    let s = i18n::strings(lang);
-    pick_json_open_file_as(owner, s.dialog_settings_import, lang)
 }
 
 /// Native Win32 open dialog for importing a portable Dock theme JSON (`GetOpenFileNameW`).
@@ -4024,42 +4008,6 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
     if let Some(act) = json_action {
         match act {
-            Action::ExportSettings => {
-                if let Some(dest) = pick_json_save_file(hwnd, active_lang) {
-                    WIN.with(|cell| {
-                        if let Ok(mut borrow) = cell.try_borrow_mut() {
-                            if let Some(w) = borrow.as_mut() {
-                                let t = i18n::strings(w.lang());
-                                match w.store.export_to_path(std::path::Path::new(&dest)) {
-                                    Ok(()) => w.status = t.settings_exported.to_string(),
-                                    Err(e) => w.status = format!("{}: {e}", t.export_failed),
-                                }
-                                w.invalidate();
-                            }
-                        }
-                    });
-                }
-            }
-            Action::ImportSettings => {
-                if let Some(src) = pick_json_open_file(hwnd, active_lang) {
-                    WIN.with(|cell| {
-                        if let Ok(mut borrow) = cell.try_borrow_mut() {
-                            if let Some(w) = borrow.as_mut() {
-                                let t = i18n::strings(w.lang());
-                                match w.store.import_from_path(std::path::Path::new(&src)) {
-                                    Ok(_) => {
-                                        w.reload_json();
-                                        w.bus.emit(AppEvent::SettingsChanged);
-                                        w.status = i18n::strings(w.lang()).settings_imported.to_string();
-                                    }
-                                    Err(e) => w.status = format!("{}: {e}", t.import_failed),
-                                }
-                                w.invalidate();
-                            }
-                        }
-                    });
-                }
-            }
             Action::BackupData => {
                 if let Some(dest) = pick_backup_save_file(hwnd, active_lang) {
                     WIN.with(|cell| {
