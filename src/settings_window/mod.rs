@@ -3179,7 +3179,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                     Ok(()) => {
                                         crate::services::log::info(
                                             "diagnostics",
-                                            format!("Diagnostics exported to {dest}"),
+                                            "Diagnostics exported",
                                         );
                                         w.status = "Diagnostics exported".to_string();
                                     }

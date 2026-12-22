@@ -355,6 +355,98 @@ pub fn diagnostics_summary(settings: &SettingsState) -> String {
     out
 }
 
+fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
+    let lower_hay = haystack.to_ascii_lowercase();
+    let lower_needle = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(haystack.len());
+    let mut last = 0;
+    let mut search_from = 0;
+    while let Some(rel) = lower_hay[search_from..].find(&lower_needle) {
+        let start = search_from + rel;
+        let end = start + needle.len();
+        out.push_str(&haystack[last..start]);
+        out.push_str(replacement);
+        last = end;
+        search_from = end;
+    }
+    out.push_str(&haystack[last..]);
+    out
+}
+
+fn redact_users_segments(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < line.len() {
+        let rest_lower = &lower[i..];
+        let next = rest_lower
+            .find(":\\users\\")
+            .map(|p| (p, 8usize))
+            .or_else(|| rest_lower.find(":/users/").map(|p| (p, 8usize)));
+        let Some((rel, sep_len)) = next else {
+            out.push_str(&line[i..]);
+            break;
+        };
+        let start = i + rel;
+        let has_drive = start > 0 && bytes[start - 1].is_ascii_alphabetic();
+        if !has_drive {
+            out.push_str(&line[i..start + 1]);
+            i = start + 1;
+            continue;
+        }
+        let user_start = start + sep_len;
+        let mut user_end = user_start;
+        while user_end < line.len() {
+            let b = bytes[user_end];
+            if matches!(
+                b,
+                b'\\' | b'/' | b'"' | b'\'' | b')' | b']' | b',' | b';' | b'\r' | b'\n' | b'\t'
+            ) {
+                break;
+            }
+            user_end += 1;
+        }
+        if user_end == user_start {
+            out.push_str(&line[i..user_start]);
+            i = user_start;
+            continue;
+        }
+        out.push_str(&line[i..user_start]);
+        out.push_str("<user>");
+        i = user_end;
+    }
+    out
+}
+
+/// Redact Windows user-profile paths from a log line before it is copied into a shareable
+/// diagnostics report (e.g. `C:\Users\Alice\...` -> `C:\Users\<user>\...`).
+fn redact_paths_in_line(line: &str) -> String {
+    let mut out = line.to_string();
+    for (var, placeholder) in [
+        ("LOCALAPPDATA", "%LOCALAPPDATA%"),
+        ("APPDATA", "%APPDATA%"),
+        ("USERPROFILE", "%USERPROFILE%"),
+        ("TEMP", "%TEMP%"),
+        ("TMP", "%TMP%"),
+    ] {
+        if let Ok(value) = std::env::var(var) {
+            let trimmed = value.trim_end_matches(['\\', '/']);
+            if trimmed.len() >= 4 {
+                out = replace_ascii_case_insensitive(&out, trimmed, placeholder);
+                let forward = trimmed.replace('\\', "/");
+                if forward != trimmed {
+                    out = replace_ascii_case_insensitive(&out, &forward, placeholder);
+                }
+            }
+        }
+    }
+    redact_users_segments(&out)
+}
+
 fn build_diagnostics_report_with(
     settings: &SettingsState,
     generated_at: &str,
@@ -377,7 +469,7 @@ fn build_diagnostics_report_with(
         out.push_str("(no log entries)\n");
     } else {
         for line in log_tail {
-            out.push_str(line);
+            out.push_str(&redact_paths_in_line(line));
             out.push('\n');
         }
     }
@@ -542,5 +634,35 @@ mod tests {
         assert!(report.contains("Recent log (last 200 lines of neux.log)"));
         assert!(report.contains("2026-12-22 16:29:00 [INFO] app: hello"));
         assert!(report.contains("crash-20261222-160000.log (42 bytes)"));
+    }
+
+    #[test]
+    fn redact_paths_in_line_hides_windows_user_segments() {
+        let line = "loaded C:\\Users\\Alice\\AppData\\Roaming\\Neux\\settings.json and C:/Users/Bob/Desktop/out.txt";
+        let redacted = redact_paths_in_line(line);
+        assert!(!redacted.contains("Alice"));
+        assert!(!redacted.contains("Bob"));
+        assert!(redacted.contains("<user>"));
+        assert!(redacted.contains("settings.json"));
+        assert!(redacted.contains("out.txt"));
+    }
+
+    #[test]
+    fn diagnostics_report_redacts_user_paths_in_log_tail() {
+        let settings = SettingsState::default();
+        let tail = vec![
+            "2026-12-22 09:00:00 [INFO] store: Settings loaded from C:\\Users\\Alice\\AppData\\Roaming\\Neux\\settings.json (existing=true)".to_string(),
+            "2026-12-22 09:01:00 [INFO] diagnostics: Diagnostics exported to C:\\Users\\Alice\\Desktop\\neux-diagnostics-2026-12-22.txt".to_string(),
+        ];
+        let report = build_diagnostics_report_with(
+            &settings,
+            "2026-12-22 09:02:00 +07:00",
+            "Windows 11 Pro build 26100 (x86_64)",
+            &tail,
+            &[],
+        );
+        assert!(!report.contains("Alice"));
+        assert!(report.contains("<user>"));
+        assert!(report.contains("neux-diagnostics-2026-12-22.txt"));
     }
 }

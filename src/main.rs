@@ -4302,11 +4302,14 @@ mod win_app {
                     backtrace
                 );
                 let _ = std::fs::write(&path, report);
+                let crash_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("crash.log");
                 crate::services::log::try_error(
                     "panic",
                     format!(
-                        "Panic in thread {thread}: {message} at {location}; crash log: {}",
-                        path.display()
+                        "Panic in thread {thread}: {message} at {location}; crash log: {crash_name}"
                     ),
                 );
                 neux_dock::shell::emergency_restore_windows_shell();
@@ -4323,6 +4326,8 @@ mod win_app {
                         MB_OK | MB_ICONERROR | MB_TOPMOST,
                     );
                 }
+                // Restore once more in case a dock tick was already in flight when the dialog opened.
+                neux_dock::shell::emergency_restore_windows_shell();
                 previous(info);
                 IN_HOOK.store(false, Ordering::SeqCst);
             }));
@@ -4369,10 +4374,7 @@ mod win_app {
             {
                 crate::services::log::error(
                     "store",
-                    format!(
-                        "Failed to read/parse settings at {}; falling back to defaults",
-                        settings_path.display()
-                    ),
+                    "Failed to read/parse %APPDATA%\\Neux\\settings.json; falling back to defaults",
                 );
             }
             let settings_store = Arc::new(SettingsStore::open_default());
@@ -4380,8 +4382,7 @@ mod win_app {
             crate::services::log::info(
                 "store",
                 format!(
-                    "Settings loaded from {} (existing={}, island_enabled={}, dock_enabled={}, update_channel={})",
-                    settings_store.path().display(),
+                    "Settings loaded from %APPDATA%\\Neux\\settings.json (existing={}, island_enabled={}, dock_enabled={}, update_channel={})",
                     settings_existed,
                     settings.general.island_enabled,
                     settings.dock.enabled,

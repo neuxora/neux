@@ -85,6 +85,9 @@ struct GlobalShellBackup {
 
 static GLOBAL_BACKUP: OnceLock<Mutex<GlobalShellBackup>> = OnceLock::new();
 static TASKBAR_HIDDEN_FLAG: AtomicBool = AtomicBool::new(false);
+/// Set by emergency restore so the dock's 1Hz maintenance tick cannot re-hide the taskbar
+/// while a crash dialog is open (release builds abort without running the guard's Drop).
+static TASKBAR_ENFORCEMENT_DISABLED: AtomicBool = AtomicBool::new(false);
 static PANIC_HOOK_ONCE: Once = Once::new();
 
 fn global_backup() -> &'static Mutex<GlobalShellBackup> {
@@ -289,6 +292,7 @@ impl TaskbarShellGuard {
         self.original_autohide = Some(orig_autohide);
         self.hide_enabled = true;
         TASKBAR_HIDDEN_FLAG.store(true, Ordering::SeqCst);
+        TASKBAR_ENFORCEMENT_DISABLED.store(false, Ordering::SeqCst);
         if let Ok(mut guard) = global_backup().lock() {
             guard.taskbar_hidden = true;
             guard.original_autohide = Some(orig_autohide);
@@ -307,6 +311,7 @@ impl TaskbarShellGuard {
     pub fn restore_windows_taskbar(&mut self) {
         self.hide_enabled = false;
         TASKBAR_HIDDEN_FLAG.store(false, Ordering::SeqCst);
+        TASKBAR_ENFORCEMENT_DISABLED.store(true, Ordering::SeqCst);
         let orig_autohide = self
             .original_autohide
             .take()
@@ -333,7 +338,7 @@ impl TaskbarShellGuard {
     /// 1Hz guard: re-hides `Shell_TrayWnd` and `Shell_SecondaryTrayWnd` if Explorer
     /// attempts to show them while Neux Dock is active.
     pub fn enforce_windows_taskbar_hidden(&mut self) {
-        if !self.hide_enabled {
+        if !self.hide_enabled || TASKBAR_ENFORCEMENT_DISABLED.load(Ordering::SeqCst) {
             return;
         }
         if self.last_enforce.elapsed() < Duration::from_secs(1) {
@@ -428,6 +433,7 @@ pub fn install_panic_restore_hook() {
 /// auto-hide state, and all saved work areas. Safe to call from panic hooks, `WM_ENDSESSION`,
 /// `Ctrl+Alt+Shift+R`, tray menu actions, or shutdown.
 pub fn emergency_restore_windows_shell() {
+    TASKBAR_ENFORCEMENT_DISABLED.store(true, Ordering::SeqCst);
     let was_hidden = TASKBAR_HIDDEN_FLAG.swap(false, Ordering::SeqCst);
     let (work_areas_to_restore, mem_autohide) = if let Ok(mut guard) = global_backup().lock() {
         let areas: Vec<ScreenRect> = guard
