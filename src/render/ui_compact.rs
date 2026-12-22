@@ -73,6 +73,15 @@ pub fn compact_lyric_display<'a>(
     }
 }
 
+/// Compact lyric text for the selected display mode: the primary line alone, or
+/// `"primary · secondary"` when the mode shows both (romanization line present).
+pub fn compact_lyric_text(primary: &str, secondary: Option<&str>) -> String {
+    match secondary {
+        Some(sec) => format!("{primary} \u{00B7} {sec}"),
+        None => primary.to_string(),
+    }
+}
+
 /// Pseudo-random equalizer target in `EQ_MIN_LEVEL..=1` for time slot `slot` and bar `bar`.
 pub fn eq_target(slot: u32, bar: usize) -> f32 {
     let mut x = slot.wrapping_mul(0x9E37_79B1) ^ (bar as u32 + 1).wrapping_mul(0x85EB_CA6B);
@@ -1633,6 +1642,19 @@ mod tests {
         assert_eq!(compact_lyric_display(true, true, None, "Song"), INSTRUMENTAL_GAP);
         assert_eq!(compact_lyric_display(true, false, None, "Song"), "Song");
         assert_eq!(compact_lyric_display(false, true, Some("Hello"), "Song"), "Song");
+    }
+
+    #[test]
+    fn compact_lyric_text_shows_secondary_only_when_present() {
+        assert_eq!(compact_lyric_text("夜に駆ける", None), "夜に駆ける");
+        assert_eq!(
+            compact_lyric_text("夜に駆ける", Some("yonikeru")),
+            "夜に駆ける \u{00B7} yonikeru"
+        );
+        assert_eq!(
+            compact_lyric_text("yonikeru", Some("夜に駆ける")),
+            "yonikeru \u{00B7} 夜に駆ける"
+        );
     }
 
     #[test]

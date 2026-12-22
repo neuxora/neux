@@ -694,7 +694,7 @@ impl AppState {
             let compact_line = crate::render::ui_compact::compact_lyric_display(
                 self.settings.music.show_lyrics,
                 self.has_synced_lyrics(),
-                cur_lyric,
+                cur_lyric.as_deref(),
                 &self.media.title,
             )
             .to_string();

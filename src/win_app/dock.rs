@@ -26,6 +26,28 @@ pub(crate) fn format_dock_lrc(
     out
 }
 
+/// LRC payload pushed to the dock. Empty when lyrics are hidden or unavailable so the dock clears
+/// stale lines instead of keeping the previous track's lyrics.
+pub(crate) fn dock_lrc_payload(
+    show_lyrics: bool,
+    synced: &[crate::services::lrclib::LyricLine],
+    romaji: &[Option<String>],
+    plain: Option<&str>,
+    mode: &str,
+    order: &str,
+    ja_on: bool,
+    ko_on: bool,
+    offset_ms: i64,
+) -> String {
+    if !show_lyrics {
+        return String::new();
+    }
+    if !synced.is_empty() {
+        return format_dock_lrc(synced, romaji, mode, order, ja_on, ko_on, offset_ms);
+    }
+    plain.unwrap_or("").to_string()
+}
+
 impl AppState {
     pub(super) fn build_dock_callbacks(&self) -> neux_dock::DockCallbacks {
         let bus_settings = self.bus.clone();
@@ -189,21 +211,27 @@ impl AppState {
                 None
             }
         };
-        let lrc_lyrics = self.lyrics.as_ref().and_then(|l| {
-            if !l.synced.is_empty() {
-                let m = &self.settings.music;
-                Some(format_dock_lrc(
-                    &l.synced,
-                    &l.romaji,
-                    &m.lyrics_display_mode,
-                    &m.lyrics_line_order,
-                    m.romanize_japanese,
-                    m.romanize_korean,
-                    self.effective_lyrics_offset_ms(),
-                ))
-            } else {
-                l.plain.clone()
-            }
+        let lrc_lyrics = Some({
+            let m = &self.settings.music;
+            let (synced, romaji, plain): (
+                &[crate::services::lrclib::LyricLine],
+                &[Option<String>],
+                Option<&str>,
+            ) = match self.lyrics.as_ref() {
+                Some(l) => (&l.synced, &l.romaji, l.plain.as_deref()),
+                None => (&[], &[], None),
+            };
+            dock_lrc_payload(
+                m.show_lyrics,
+                synced,
+                romaji,
+                plain,
+                &m.lyrics_display_mode,
+                &m.lyrics_line_order,
+                m.romanize_japanese,
+                m.romanize_korean,
+                self.effective_lyrics_offset_ms(),
+            )
         });
         neux_dock::DockLiveMedia {
             title: self.media.title.clone(),
@@ -610,6 +638,35 @@ mod tests {
         assert_eq!(ja_off, "[00:01.00]夜に駆ける\n[00:02.00]Hello\n");
         let clamped = format_dock_lrc(&lines, &romaji, "original", "originalTop", true, true, 5000);
         assert_eq!(clamped, "[00:00.00]夜に駆ける\n[00:00.00]Hello\n");
+    }
+
+    #[test]
+    fn dock_lrc_payload_respects_show_lyrics_and_clears_stale_lines() {
+        let lines = vec![ll(1000, "夜に駆ける"), ll(2000, "Hello")];
+        let romaji = vec![Some("夜ni駆keru".to_string()), None];
+        // Show lyrics off: empty payload even with synced lyrics, so the dock clears its lines.
+        assert_eq!(
+            dock_lrc_payload(false, &lines, &romaji, Some("plain"), "both", "originalTop", true, true, 0),
+            ""
+        );
+        // Show lyrics on: formatted LRC follows the display mode.
+        assert_eq!(
+            dock_lrc_payload(true, &lines, &romaji, None, "both", "originalTop", true, true, 0),
+            "[00:01.00]夜に駆ける \u{00B7} 夜ni駆keru\n[00:02.00]Hello\n"
+        );
+        assert_eq!(
+            dock_lrc_payload(true, &lines, &romaji, None, "original", "originalTop", true, true, 0),
+            "[00:01.00]夜に駆ける\n[00:02.00]Hello\n"
+        );
+        // Plain fallback when there are no synced lines; empty when nothing is available.
+        assert_eq!(
+            dock_lrc_payload(true, &[], &[], Some("plain line"), "both", "originalTop", true, true, 0),
+            "plain line"
+        );
+        assert_eq!(
+            dock_lrc_payload(true, &[], &[], None, "both", "originalTop", true, true, 0),
+            ""
+        );
     }
 
     #[test]
