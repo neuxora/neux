@@ -8,6 +8,7 @@ use crate::platform::notifications::NotificationItem;
 use crate::platform::ocr::SmartOcrResult;
 use crate::platform::shelf::ShelfItem;
 use crate::platform::system_hud::{BatteryStatus, HudEventPayload, PopupEventPayload};
+use crate::services::activities::{CliCommand, PageTarget};
 use crate::services::lrclib::LyricsResult;
 
 /// Win32 message posted to the overlay HWND whenever background threads emit events.
@@ -117,6 +118,12 @@ pub enum AppEvent {
     NotificationsUpdated(Vec<NotificationItem>),
     OcrResult(SmartOcrResult),
     PageNav { direction: String },
+    /// Navigate directly to a named island page (Local API / CLI).
+    PageNavTo { name: String },
+    /// Start a countdown timer (Local API / CLI).
+    StartTimer { label: Option<String>, seconds: u64 },
+    /// Open Settings at a specific section (Local API / CLI).
+    OpenSettingsAtSection(String),
     HotkeyAskXarr,
     HotkeySmartOcr,
     SettingsChanged,
@@ -150,6 +157,31 @@ pub enum AppEvent {
     /// Newer GitHub Release discovered by startup/periodic updater check.
     UpdateAvailable(crate::services::updater::ReleaseInfo),
     RequestExit,
+}
+
+impl AppEvent {
+    /// Map a parsed CLI command to the event handled by the UI loop.
+    pub fn from_command(cmd: CliCommand) -> Self {
+        match cmd {
+            CliCommand::Activity(m) => AppEvent::Activity(m),
+            CliCommand::Notify { title, body } => AppEvent::Popup(PopupEventPayload {
+                kind: "notify".to_string(),
+                title,
+                subtitle: body,
+                level: None,
+                state: "info".to_string(),
+            }),
+            CliCommand::Timer { seconds, label } => AppEvent::StartTimer { label, seconds },
+            CliCommand::Page(PageTarget::Next) => {
+                AppEvent::PageNav { direction: "next".to_string() }
+            }
+            CliCommand::Page(PageTarget::Prev) => {
+                AppEvent::PageNav { direction: "prev".to_string() }
+            }
+            CliCommand::Page(PageTarget::Named(name)) => AppEvent::PageNavTo { name },
+            CliCommand::Settings { section } => AppEvent::OpenSettingsAtSection(section),
+        }
+    }
 }
 
 struct EventBusInner {
@@ -239,6 +271,60 @@ mod tests {
         assert!(matches!(events[0], AppEvent::SettingsChanged));
         assert!(matches!(events[1], AppEvent::HotkeyAskXarr));
         assert!(bus.drain().is_empty());
+    }
+
+    #[test]
+    fn commands_map_to_app_events() {
+        use crate::services::activities::{ActState, ActivityMsg};
+
+        let activity = ActivityMsg {
+            id: "job".into(),
+            label: "Build".into(),
+            value: Some(40),
+            state: ActState::Running,
+            clear: false,
+            action: None,
+        };
+        assert!(matches!(
+            AppEvent::from_command(CliCommand::Activity(activity.clone())),
+            AppEvent::Activity(m) if m == activity
+        ));
+        match AppEvent::from_command(CliCommand::Notify {
+            title: "Hi".into(),
+            body: "there".into(),
+        }) {
+            AppEvent::Popup(p) => {
+                assert_eq!(p.kind, "notify");
+                assert_eq!(p.title, "Hi");
+                assert_eq!(p.subtitle, "there");
+                assert_eq!(p.level, None);
+                assert_eq!(p.state, "info");
+            }
+            other => panic!("expected popup, got {other:?}"),
+        }
+        assert!(matches!(
+            AppEvent::from_command(CliCommand::Timer {
+                seconds: 300,
+                label: Some("Tea".into()),
+            }),
+            AppEvent::StartTimer { label: Some(l), seconds: 300 } if l == "Tea"
+        ));
+        assert!(matches!(
+            AppEvent::from_command(CliCommand::Page(PageTarget::Next)),
+            AppEvent::PageNav { direction } if direction == "next"
+        ));
+        assert!(matches!(
+            AppEvent::from_command(CliCommand::Page(PageTarget::Prev)),
+            AppEvent::PageNav { direction } if direction == "prev"
+        ));
+        assert!(matches!(
+            AppEvent::from_command(CliCommand::Page(PageTarget::Named("music".into()))),
+            AppEvent::PageNavTo { name } if name == "music"
+        ));
+        assert!(matches!(
+            AppEvent::from_command(CliCommand::Settings { section: "Notch".into() }),
+            AppEvent::OpenSettingsAtSection(s) if s == "Notch"
+        ));
     }
 
     #[test]

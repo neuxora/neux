@@ -10,12 +10,14 @@ mod update_popup;
 
 #[cfg(windows)]
 fn main() {
-    // `neux.exe activity ...` is a one-shot client: parse before any GUI init.
+    // One-shot CLI clients (`activity`, `notify`, `timer`, `page`, `settings`): parse before any GUI init.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(parsed) = services::activities::parse_cli(&args) {
-        let code = match parsed.and_then(win_app::send_activity) {
+    if let Some(parsed) = services::activities::parse_cli_command(&args) {
+        let code = match parsed.and_then(win_app::send_cli_command) {
             Ok(()) => 0,
             Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "neux: {e}");
                 services::log::error("cli", format!("neux: {e}"));
                 1
             }
@@ -2877,6 +2879,34 @@ mod win_app {
                         self.step_page(if direction == "prev" { -1 } else { 1 });
                         need_render = true;
                     }
+                    AppEvent::PageNavTo { name } => {
+                        let pages = self.visible_pages();
+                        if let Some(idx) = pages.iter().position(|p| p.eq_ignore_ascii_case(&name)) {
+                            self.end_input(true);
+                            let dir = page_dir(self.active_page_idx, idx);
+                            self.go_to_page(idx, dir);
+                            need_render = true;
+                        }
+                    }
+                    AppEvent::StartTimer { label, seconds } => {
+                        self.activities.start_timer(
+                            label,
+                            std::time::Duration::from_secs(seconds),
+                            Instant::now(),
+                        );
+                        need_render = true;
+                    }
+                    AppEvent::OpenSettingsAtSection(section) => {
+                        crate::settings_window::set_pending_section(&section);
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                self.hwnd,
+                                crate::settings_window::WM_APP_OPEN_SETTINGS,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
                     AppEvent::TrayAction(cmd) => {
                         self.handle_tray_command(cmd);
                         need_render = true;
@@ -4238,22 +4268,40 @@ mod win_app {
         }
     }
 
-    /// CLI client: deliver an activity update to the running overlay window.
-    pub fn send_activity(m: crate::services::activities::ActivityMsg) -> Result<(), String> {
+    fn send_copy_data(tag: usize, json: &[u8]) -> Result<(), String> {
         use windows::Win32::System::DataExchange::COPYDATASTRUCT;
         use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW, WM_COPYDATA};
-        let json = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
         unsafe {
             let hwnd = FindWindowW(w!("NeuxOverlayWindow"), None)
                 .map_err(|_| "Neux is not running".to_string())?;
             let cds = COPYDATASTRUCT {
-                dwData: crate::services::activities::COPYDATA_TAG,
+                dwData: tag,
                 cbData: json.len() as u32,
                 lpData: json.as_ptr() as *mut _,
             };
             SendMessageW(hwnd, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize));
         }
         Ok(())
+    }
+
+    /// CLI client: deliver an activity update to the running overlay window.
+    pub fn send_activity(m: crate::services::activities::ActivityMsg) -> Result<(), String> {
+        let json = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
+        send_copy_data(crate::services::activities::COPYDATA_TAG, &json)
+    }
+
+    /// CLI client: deliver a parsed command to the running overlay window.
+    pub fn send_cli_command(cmd: crate::services::activities::CliCommand) -> Result<(), String> {
+        match cmd {
+            crate::services::activities::CliCommand::Activity(m) => send_activity(m),
+            other => {
+                let payload = other
+                    .to_payload()
+                    .ok_or_else(|| "unsupported command".to_string())?;
+                let json = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+                send_copy_data(crate::services::activities::COPYDATA_CMD_TAG, &json)
+            }
+        }
     }
 
     fn crash_log_path(
@@ -4944,14 +4992,32 @@ mod win_app {
                 windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA => {
                     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
                     let cds = lparam.0 as *const COPYDATASTRUCT;
-                    if !cds.is_null() && (*cds).dwData == crate::services::activities::COPYDATA_TAG {
+                    if !cds.is_null() && !(*cds).lpData.is_null() {
                         let bytes = std::slice::from_raw_parts(
                             (*cds).lpData as *const u8,
                             (*cds).cbData as usize,
                         );
-                        if let Ok(m) = serde_json::from_slice(bytes) {
-                            app.activities.apply(m, Instant::now());
-                            app.render_frame();
+                        match (*cds).dwData {
+                            crate::services::activities::COPYDATA_TAG => {
+                                if let Ok(m) = serde_json::from_slice(bytes) {
+                                    app.activities.apply(m, Instant::now());
+                                    app.render_frame();
+                                }
+                            }
+                            crate::services::activities::COPYDATA_CMD_TAG => {
+                                match crate::services::activities::parse_command_payload(bytes) {
+                                    Ok(cmd) => {
+                                        app.bus.emit(AppEvent::from_command(cmd));
+                                    }
+                                    Err(e) => {
+                                        crate::services::log::warn(
+                                            "cli",
+                                            format!("WM_COPYDATA command rejected: {e}"),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     handled = true;

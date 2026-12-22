@@ -22,7 +22,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 
 | Module | Responsibility |
 | :--- | :--- |
-| `events.rs` | `AppEvent`, `EventBus`, `OverlayRuntimeState`, `TrayCommand`, `PreviewKind`, `WM_APP_WAKE` / `WM_APP_TRAY`. |
+| `events.rs` | `AppEvent` (including `from_command` for CLI commands), `EventBus`, `OverlayRuntimeState`, `TrayCommand`, `PreviewKind`, `WM_APP_WAKE` / `WM_APP_TRAY`. |
 | `media.rs` | SMTC (`GlobalSystemMediaTransportControlsSessionManager`) watcher, transport controls, and album-art cache. |
 | `audio_devices.rs` | WASAPI output device enumeration and default endpoint switching. |
 | `audio_pulse.rs` | WASAPI shared-mode loopback RMS envelope for Music Pulse. |
@@ -70,7 +70,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 | :--- | :--- |
 | `store.rs` | `SettingsState`, `SettingsStore`, schema v2 migration, atomic JSON writes, `app_data_dir()` / `local_data_dir()`, legacy XarrIsland migration. |
 | `updater.rs` | GitHub Releases auto-updater (Stable/Beta channels, asset selection, PE validation, detached apply helper). |
-| `activities.rs` | Live Activities state and `neux.exe activity` CLI parsing. |
+| `activities.rs` | Live Activities state, `neux.exe` CLI command parsing (`activity`, `notify`, `timer`, `page`, `settings`), and `WM_COPYDATA` command payloads. |
 | `ask.rs` | Ask Neux intent routing (math / currency / translate / chat) and background jobs. |
 | `gemini.rs` | BYOK Gemini client (`generateContent`). |
 | `dpapi.rs` | Windows DPAPI encryption/decryption for `ai.key.bin`. |
@@ -153,7 +153,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 - `EventBus` is a cloneable handle around `Arc<EventBusInner>`: a `Mutex<VecDeque<AppEvent>>` queue (capacity 256; the oldest event is dropped when full) and an `AtomicIsize` HWND.
 - `emit(event)` pushes the event and calls `PostMessageW(hwnd, WM_APP_WAKE, 0, 0)` (`WM_APP_WAKE = 0x8000 + 1`).
 - The UI thread drains events with `drain()` in its message loop and updates `OverlayRuntimeState` (`hwnd`, `mode`, `fullscreen_hidden`, `expanded`, `input_focused`).
-- `AppEvent` carries typed updates such as `MediaChanged`, `Hud`, `Popup`, `BatteryChanged`, `ClipboardUpdated`, `ShelfUpdated`, `NotificationsUpdated`, `OcrResult`, `SettingsChanged`, `TrayAction`, `LyricsUpdated`, `CalendarUpdated`, `AskReply`, `SysPulseUpdated`, `AudioLevel`, `PrivacyChanged`, `ForegroundChanged`, `Activity`, `Preview`, `UpdateAvailable`, and `RequestExit`.
+- `AppEvent` carries typed updates such as `MediaChanged`, `Hud`, `Popup`, `BatteryChanged`, `ClipboardUpdated`, `ShelfUpdated`, `NotificationsUpdated`, `OcrResult`, `SettingsChanged`, `TrayAction`, `LyricsUpdated`, `CalendarUpdated`, `AskReply`, `SysPulseUpdated`, `AudioLevel`, `PrivacyChanged`, `ForegroundChanged`, `Activity`, `PageNav`, `PageNavTo`, `StartTimer`, `OpenSettingsAtSection`, `Preview`, `UpdateAvailable`, and `RequestExit`.
 - `TrayCommand` dispatches tray-menu actions; `PreviewKind` drives the 10 Settings preview triggers.
 
 ### SettingsStore (`src/services/store.rs`)
@@ -177,13 +177,29 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 
 - Disabled by default (`general.localApi`); when enabled, `main.rs` spawns the pipe server on startup (restart required after toggling).
 - Serves `\\.\pipe\neux` with an owner-only DACL (`D:P(A;;GA;;;OW)`) and `PIPE_REJECT_REMOTE_CLIENTS`, one client at a time.
-- Protocol: newline-terminated JSON objects, max 4096 bytes per line (`MAX_LINE`). Supported payloads are `{"type":"activity", ...}` (same fields as the CLI) and `{"type":"notify","title":"...","body":"..."}`. Replies are `ok` or `error: <reason>`.
+- Protocol: newline-terminated JSON objects, max 4096 bytes per line (`MAX_LINE`). Replies are `ok`, `error: <reason>`, or `{"ok":true,"version":"<CARGO_PKG_VERSION>"}` for `ping`.
+- Supported payloads:
+  - `{"type":"activity", ...}` — same fields as the `activity` CLI.
+  - `{"type":"notify","title":"...","body":"..."}` — notification popup.
+  - `{"type":"timer","seconds":300,"label":"Tea"}` — countdown timer; `seconds` is `1..=86400`, `label` is optional (max 80 chars).
+  - `{"type":"page","direction":"next"|"prev"}` or `{"type":"page","name":"music"}` — page navigation; names are validated against the 10-page list (`DEFAULT_PAGE_ORDER`).
+  - `{"type":"settings","section":"notch"}` — open Settings at a section (`General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About`, case-insensitive; defaults to `General`).
+  - `{"type":"ping"}` — liveness/version check.
+- Validation rejects unknown types, empty/oversized fields, out-of-range numbers, and unknown page/section names with `error: <reason>`. The API only triggers built-in app actions; it never executes arbitrary commands or accesses files.
 
-### CLI `neux.exe activity` (`src/services/activities.rs`, `src/main.rs`)
+### CLI `neux.exe` (`src/services/activities.rs`, `src/main.rs`)
 
-- `main()` parses `activity` arguments before any GUI initialization and exits with code `0` on success or `1` on error (including when Neux is not running).
-- Flags: `--id <id>` (required), `--label <text>`, `--value 0-100`, `--done`, `--fail`, `--clear`.
-- The CLI client finds the `NeuxOverlayWindow` window and sends the serialized `ActivityMsg` via `WM_COPYDATA` with `COPYDATA_TAG = 0x5841_4354`.
+- `main()` parses one-shot CLI commands before any GUI initialization and exits with code `0` on success or `1` on error (including when Neux is not running); errors are written to stderr and the Neux log. With no recognized command, `neux.exe` launches the GUI normally.
+- Commands:
+  - `activity --id <id> [--label <text>] [--value 0-100] [--done] [--fail] [--clear]`
+  - `notify --title <text> [--body <text>]`
+  - `timer <duration> [--label <text>]` — durations parsed with `ask::parse_timer` (`5m`, `90s`, `1h30m`; 1 s–24 h).
+  - `page next|prev|<page-name>` — page names validated against `DEFAULT_PAGE_ORDER`.
+  - `settings [section]` — opens Settings, optionally at a validated section (defaults to `General`).
+- The CLI client finds the `NeuxOverlayWindow` window and sends payloads via `WM_COPYDATA`:
+  - Legacy activity payload: serialized `ActivityMsg` with `COPYDATA_TAG = 0x5841_4354` ("XACT").
+  - New commands: `CommandPayload` JSON (`{"cmd":"notify",...}`, `{"cmd":"timer",...}`, `{"cmd":"page",...}`, `{"cmd":"settings",...}`) with `COPYDATA_CMD_TAG = 0x5843_4D44` ("XCMD").
+- The `WM_COPYDATA` handler applies activity payloads directly and maps command payloads to `AppEvent`s via `AppEvent::from_command`.
 - `Activities` keeps running entries for 10 minutes without updates (`STALE_TTL = 600s`), removes Done/Failed entries after 4 seconds (`FINISHED_TTL = 4s`), and exempts countdown timers from the stale rule.
 - The GUI process is single-instance via the `Local\Neux.SingleInstance` mutex; a second launch posts `WM_APP_OPEN_SETTINGS` to the existing overlay window and exits.
 
@@ -217,7 +233,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 ## Testing Strategy
 
 - **Unit tests** live inline in `#[cfg(test)]` modules across the workspace. The suite contains 470 `#[test]` functions: 317 in the root `src/`, 142 in `crates/neux-dock`, and 11 in `crates/neux-glass-wgpu`. Run them with `cargo test --workspace`.
-- Pure logic is deliberately separated from Win32 so it can be tested without a live desktop: settings migration and sanitization, updater SemVer/JSON parsing and asset selection, activity CLI parsing and TTLs, local API line parsing, spring physics, font selection, Dock layout, popup draw lists and hit-testing, prayer calculations, and more.
+- Pure logic is deliberately separated from Win32 so it can be tested without a live desktop: settings migration and sanitization, updater SemVer/JSON parsing and asset selection, activity/CLI command parsing and TTLs, `WM_COPYDATA` command payload parsing, local API line parsing, spring physics, font selection, Dock layout, popup draw lists and hit-testing, prayer calculations, and more.
 - **Visual QA test**: `crates/neux-dock/tests/visual_qa_popups.rs` contains `render_all_9_popups_visual_qa`, marked `#[ignore]`. It renders nine Dock popups through the real `wgpu` DX12 `GlassRenderer` + `UiRenderer` + DirectWrite `TextRasterizer` + `SfIconRasterizer` + `IosIconCache` pipeline into PNGs over a dark desktop backdrop. Run it explicitly with:
   ```powershell
   cargo test -p neux-dock --test visual_qa_popups -- --ignored --nocapture

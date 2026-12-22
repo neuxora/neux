@@ -186,24 +186,31 @@ Open Settings from the system tray or the Shortcuts page to access a native Dire
 
 ## Developer Integrations
 
-### Live Activities CLI
+### CLI Commands
 
-Push live progress from any build script, CI job, backup, or automation directly into the running island (*Settings → General → Live Activities*, enabled by default):
+`neux.exe` doubles as a one-shot CLI client for the running island. Commands are delivered over `WM_COPYDATA` to the running Neux window, so they work even when the Local API is disabled. With no arguments, `neux.exe` launches the app normally.
 
 ```text
 neux.exe activity --id <id> --label <text> [--value 0-100] [--done] [--fail] [--clear]
+neux.exe notify --title <text> [--body <text>]
+neux.exe timer <duration> [--label <text>]
+neux.exe page next|prev|<page-name>
+neux.exe settings [section]
 ```
 
-- Omit `--value` to show an indeterminate spinner; pass `0–100` for a deterministic progress ring.
-- `--done` shows a green checkmark and `--fail` shows a red cross; both auto-dismiss after **4 seconds**.
-- `--clear` removes the activity immediately. Stale running entries with no update for **10 minutes** are pruned automatically.
-- Exits with code `0` on success, or `1` if Neux is not currently running.
+- `activity` pushes live progress into the island (*Settings → General → Live Activities*, enabled by default). Omit `--value` to show an indeterminate spinner; pass `0–100` for a deterministic progress ring. `--done` shows a green checkmark and `--fail` shows a red cross; both auto-dismiss after **4 seconds**. `--clear` removes the activity immediately. Stale running entries with no update for **10 minutes** are pruned automatically.
+- `notify` shows a notification popup in the island. `--title` is required; `--body` is optional.
+- `timer` starts a countdown timer in the island. Durations accept `s`, `m`, and `h` units (`5m`, `90s`, `1h30m`), from **1 second to 24 hours**. `--label` is optional (up to 80 characters).
+- `page` navigates the expanded island: `next`, `prev`, or a page name (`music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Navigating to a page hidden in Settings is a no-op.
+- `settings` opens the Settings window; pass a section (`General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About`) to jump straight to it. Defaults to `General`.
+- All commands exit with code `0` on success, or `1` if Neux is not running or the arguments are invalid (the error is written to stderr and the Neux log).
 
-**PowerShell Example:**
+**PowerShell Examples:**
 
 ```powershell
 $neux = "$env:LOCALAPPDATA\Programs\Neux\neux.exe"
 
+# Live activity
 & $neux activity --id build --label "cargo build"
 cargo build --release
 if ($LASTEXITCODE -eq 0) {
@@ -211,6 +218,12 @@ if ($LASTEXITCODE -eq 0) {
 } else {
     & $neux activity --id build --label "Build failed" --fail
 }
+
+# Notification, timer, page navigation, and Settings
+& $neux notify --title "Deploy Complete" --body "Production deploy is live"
+& $neux timer 5m --label "Tea"
+& $neux page music
+& $neux settings notch
 ```
 
 ---
@@ -220,14 +233,26 @@ if ($LASTEXITCODE -eq 0) {
 Disabled by default for security. Enable **Settings → General → Local API** and restart Neux to serve the local named pipe `\\.\pipe\neux`.
 
 - **Security:** Enforces an owner-only Windows DACL (`D:P(A;;GA;;;OW)`) and `PIPE_REJECT_REMOTE_CLIENTS` — only processes running under your Windows user account on the local machine can connect.
-- **Protocol:** Send one newline-terminated JSON object per line (max **4 KiB**). Neux responds with `ok` or `error: <reason>`.
+- **Protocol:** Send one newline-terminated JSON object per line (max **4 KiB**). Neux responds with `ok`, `error: <reason>`, or a JSON line for `ping`.
+- **Scope:** The API only triggers built-in Neux actions (activities, notifications, timers, page navigation, Settings). It cannot execute commands or access files.
 
 **Supported Payloads:**
 
 ```json
 {"type":"activity","id":"build","label":"cargo build","value":40,"done":false,"fail":false,"clear":false}
 {"type":"notify","title":"Deploy Complete","body":"Production deploy is live"}
+{"type":"timer","seconds":300,"label":"Tea"}
+{"type":"page","direction":"next"}
+{"type":"page","direction":"prev"}
+{"type":"page","name":"music"}
+{"type":"settings","section":"notch"}
+{"type":"ping"}
 ```
+
+- `timer`: `seconds` is an integer from `1` to `86400`; `label` is optional (up to 80 characters).
+- `page`: use either `direction` (`next` or `prev`) or `name` (one of `music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Unknown names are rejected.
+- `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
+- `ping`: replies with `{"ok":true,"version":"1.2.5"}` (the running Neux version) and does not change any state.
 
 **PowerShell Client:**
 
@@ -236,6 +261,12 @@ $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'neux', 'InOut')
 $pipe.Connect(2000)
 $writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($pipe)
+
+$writer.WriteLine('{"type":"ping"}')
+$reader.ReadLine()  # {"ok":true,"version":"1.2.5"}
+
+$writer.WriteLine('{"type":"timer","seconds":300,"label":"Tea"}')
+$reader.ReadLine()  # ok
 
 $writer.WriteLine('{"type":"notify","title":"Hello","body":"From PowerShell"}')
 $reader.ReadLine()  # ok
@@ -249,9 +280,13 @@ $pipe.Dispose()
 import json
 
 with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
-    payload = {"type": "notify", "title": "Hello", "body": "From Python"}
-    pipe.write((json.dumps(payload) + "\n").encode("utf-8"))
-    print(pipe.readline().decode("utf-8").strip())  # ok
+    for payload in [
+        {"type": "ping"},
+        {"type": "timer", "seconds": 300, "label": "Tea"},
+        {"type": "notify", "title": "Hello", "body": "From Python"},
+    ]:
+        pipe.write((json.dumps(payload) + "\n").encode("utf-8"))
+        print(pipe.readline().decode("utf-8").strip())  # JSON for ping, ok for others
 ```
 
 ---
