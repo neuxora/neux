@@ -85,6 +85,7 @@ pub enum Action {
     ResetWidgetOrder,
     ExportSettings,
     ImportSettings,
+    ExportDiagnostics,
 }
 
 /// Interactive compact-state preview modes inside the Appearance Live Liquid Glass Preview Card.
@@ -645,6 +646,7 @@ pub fn rows(section: Section) -> Vec<Row> {
             row("Update channel", Ctl::Seg("/updates/channel", CHANNEL_OPTS)),
             row("Check for updates", Ctl::Button("Check now", Action::CheckUpdates)),
             row("Install update", Ctl::Button("Install update", Action::InstallUpdate)),
+            row("Diagnostics", Ctl::Button("Export diagnostics", Action::ExportDiagnostics)),
         ],
     }
 }
@@ -997,6 +999,9 @@ pub fn control_rect(ctl: &Ctl, n_opts: usize, lay: RowLayout) -> Rect {
         Ctl::FilePath(..) => {
             let (field, btn) = file_path_rects(lay);
             Rect::new(field.x, field.y, btn.right() - field.x, field.h)
+        }
+        Ctl::Button(_, Action::ExportDiagnostics) => {
+            Rect::new(r - 148.0, cy(L::BUTTON_H), 148.0, L::BUTTON_H)
         }
         Ctl::Button(..) => Rect::new(r - 112.0, cy(L::BUTTON_H), 112.0, L::BUTTON_H),
         Ctl::Pages => Rect::new(inner_left(), lay.y + 4.0, inner_right() - inner_left(), PAGE_COUNT as f32 * L::PAGE_ROW_H),
@@ -1540,5 +1545,26 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn about_section_exposes_export_diagnostics_button() {
+        let rs = rows(Section::About);
+        let idx = rs
+            .iter()
+            .position(|r| {
+                matches!(
+                    r.ctl,
+                    Ctl::Button("Export diagnostics", Action::ExportDiagnostics)
+                )
+            })
+            .expect("missing Export diagnostics button in About");
+        let (lay, _) = layout_rows(&rs);
+        let n = |_i: usize| 0usize;
+        let btn = control_rect(&rs[idx].ctl, 0, lay[idx]);
+        assert_eq!(
+            hit_test(&rs, &lay, &n, None, btn.x + 10.0, btn.y + 8.0, 2000.0),
+            Some(Hit::Button(idx))
+        );
     }
 }

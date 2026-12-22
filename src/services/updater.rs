@@ -59,8 +59,12 @@ pub struct ReleaseInfo {
     pub html_url: String,
     /// Direct download URL for the Inno Setup installer (`Neux-Setup-*.exe`), if attached.
     pub installer_url: Option<String>,
+    /// Expected SHA-256 hex digest for the installer asset from GitHub's `digest` field.
+    pub installer_sha256: Option<String>,
     /// Direct download URL for the portable binary (`neux.exe`), if attached.
     pub portable_url: Option<String>,
+    /// Expected SHA-256 hex digest for the portable asset from GitHub's `digest` field.
+    pub portable_sha256: Option<String>,
     /// True when the release is marked as a GitHub pre-release or carries a SemVer pre-release suffix.
     pub prerelease: bool,
     /// Trimmed release notes summary from GitHub Release `body`.
@@ -93,6 +97,9 @@ struct GitHubReleasePayload {
 struct GitHubAssetPayload {
     name: String,
     browser_download_url: String,
+    /// GitHub Releases asset digest, e.g. `"sha256:<64 hex chars>"`.
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 static CACHED_UPDATE: OnceLock<Mutex<Option<ReleaseInfo>>> = OnceLock::new();
@@ -253,21 +260,206 @@ pub fn is_installed_mode(exe_path: &Path) -> bool {
     normalized.contains("\\programs\\neux")
 }
 
+/// Selected release asset with its expected GitHub SHA-256 digest (when published).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SelectedAsset<'a> {
+    pub url: &'a str,
+    pub is_installer: bool,
+    pub sha256: Option<&'a str>,
+}
+
+/// Select the best download asset for the current installation mode, preferring the Inno Setup
+/// installer when installed and the portable `neux.exe` when portable, with fallback to whichever
+/// asset is available.
+pub fn select_asset(info: &ReleaseInfo, installed: bool) -> Option<SelectedAsset<'_>> {
+    if installed {
+        if let Some(url) = info.installer_url.as_deref() {
+            return Some(SelectedAsset {
+                url,
+                is_installer: true,
+                sha256: info.installer_sha256.as_deref(),
+            });
+        }
+        info.portable_url.as_deref().map(|url| SelectedAsset {
+            url,
+            is_installer: false,
+            sha256: info.portable_sha256.as_deref(),
+        })
+    } else {
+        if let Some(url) = info.portable_url.as_deref() {
+            return Some(SelectedAsset {
+                url,
+                is_installer: false,
+                sha256: info.portable_sha256.as_deref(),
+            });
+        }
+        info.installer_url.as_deref().map(|url| SelectedAsset {
+            url,
+            is_installer: true,
+            sha256: info.installer_sha256.as_deref(),
+        })
+    }
+}
+
 /// Select the best download asset URL for the current installation mode.
 /// Returns `(url, is_installer)` preferring the Inno Setup installer when installed and the
 /// portable `neux.exe` when portable, with fallback to whichever asset is available.
 pub fn select_asset_url(info: &ReleaseInfo, installed: bool) -> Option<(&str, bool)> {
-    if installed {
-        info.installer_url
-            .as_deref()
-            .map(|u| (u, true))
-            .or_else(|| info.portable_url.as_deref().map(|u| (u, false)))
-    } else {
-        info.portable_url
-            .as_deref()
-            .map(|u| (u, false))
-            .or_else(|| info.installer_url.as_deref().map(|u| (u, true)))
+    select_asset(info, installed).map(|asset| (asset.url, asset.is_installer))
+}
+
+/// Parse a GitHub asset digest (`"sha256:<64 hex chars>"`) into lowercase hex.
+/// Unsupported algorithms or malformed digests are treated as absent.
+pub fn parse_sha256_digest(digest: &str) -> Option<String> {
+    let (algo, hex) = digest.trim().split_once(':')?;
+    if !algo.eq_ignore_ascii_case("sha256") {
+        return None;
     }
+    let hex = hex.trim();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hex.to_ascii_lowercase())
+}
+
+/// Lowercase hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Result of Authenticode verification for a downloaded update file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureStatus {
+    /// Embedded Authenticode signature is present and trusted.
+    Valid,
+    /// Signature is present but invalid, tampered, expired, or untrusted.
+    Invalid,
+    /// File has no embedded Authenticode signature.
+    Unsigned,
+}
+
+/// Pure update integrity policy (no file or network I/O):
+/// - valid signature: pass, still enforce SHA-256 when a digest is available
+/// - invalid/tampered signature: always reject
+/// - unsigned file: require a matching GitHub SHA-256 digest; reject when absent
+pub fn verify_update_integrity(
+    actual_sha256: &str,
+    expected_sha256: Option<&str>,
+    signature: SignatureStatus,
+) -> Result<(), String> {
+    match signature {
+        SignatureStatus::Invalid => Err(
+            "Update Authenticode signature is invalid or has been tampered with; refusing to install"
+                .to_string(),
+        ),
+        SignatureStatus::Valid => {
+            if let Some(expected) = expected_sha256 {
+                verify_sha256(actual_sha256, expected)?;
+            }
+            Ok(())
+        }
+        SignatureStatus::Unsigned => match expected_sha256 {
+            Some(expected) => verify_sha256(actual_sha256, expected),
+            None => Err(
+                "Update is not Authenticode-signed and GitHub Releases provided no SHA-256 digest; refusing to install"
+                    .to_string(),
+            ),
+        },
+    }
+}
+
+fn verify_sha256(actual: &str, expected: &str) -> Result<(), String> {
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "SHA-256 mismatch: expected {expected}, got {actual}; refusing to install"
+        ))
+    }
+}
+
+/// Verify the embedded Authenticode signature of `path` with `WinVerifyTrust`.
+#[cfg(windows)]
+pub fn verify_authenticode(path: &Path) -> SignatureStatus {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HANDLE, HWND};
+    use windows::Win32::Security::WinTrust::{
+        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
+        WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE,
+        WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UICONTEXT_EXECUTE,
+        WTD_UI_NONE,
+    };
+
+    // Common HRESULTs returned when a file has no embedded signature.
+    const TRUST_E_NOSIGNATURE: i32 = 0x800B_0100u32 as i32;
+    const TRUST_E_SUBJECT_FORM_UNKNOWN: i32 = 0x800B_0003u32 as i32;
+    const TRUST_E_PROVIDER_UNKNOWN: i32 = 0x800B_0001u32 as i32;
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(wide.as_ptr()),
+        hFile: HANDLE::default(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE,
+        dwUIContext: WTD_UICONTEXT_EXECUTE,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        )
+    };
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = WinVerifyTrust(
+            HWND::default(),
+            &mut action,
+            &mut data as *mut WINTRUST_DATA as *mut core::ffi::c_void,
+        );
+    }
+
+    if status == 0 {
+        SignatureStatus::Valid
+    } else if matches!(
+        status,
+        TRUST_E_NOSIGNATURE | TRUST_E_SUBJECT_FORM_UNKNOWN | TRUST_E_PROVIDER_UNKNOWN
+    ) {
+        SignatureStatus::Unsigned
+    } else {
+        SignatureStatus::Invalid
+    }
+}
+
+#[cfg(not(windows))]
+pub fn verify_authenticode(_path: &Path) -> SignatureStatus {
+    SignatureStatus::Unsigned
 }
 
 fn release_info_from_payload(payload: GitHubReleasePayload) -> Result<ReleaseInfo, String> {
@@ -281,7 +473,9 @@ fn release_info_from_payload(payload: GitHubReleasePayload) -> Result<ReleaseInf
         .to_string();
 
     let mut installer_url: Option<String> = None;
+    let mut installer_sha256: Option<String> = None;
     let mut portable_url: Option<String> = None;
+    let mut portable_sha256: Option<String> = None;
 
     for asset in payload.assets {
         let lower = asset.name.trim().to_ascii_lowercase();
@@ -289,10 +483,13 @@ fn release_info_from_payload(payload: GitHubReleasePayload) -> Result<ReleaseInf
         if url.is_empty() {
             continue;
         }
+        let digest = asset.digest.as_deref().and_then(parse_sha256_digest);
         if lower.starts_with("neux-setup-") && lower.ends_with(".exe") {
             installer_url = Some(url.to_string());
+            installer_sha256 = digest;
         } else if lower == "neux.exe" {
             portable_url = Some(url.to_string());
+            portable_sha256 = digest;
         }
     }
 
@@ -304,7 +501,9 @@ fn release_info_from_payload(payload: GitHubReleasePayload) -> Result<ReleaseInf
         tag_name,
         html_url: payload.html_url,
         installer_url,
+        installer_sha256,
         portable_url,
+        portable_sha256,
         prerelease,
         body,
     })
@@ -383,7 +582,11 @@ fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(format!("Neux/{}", current_version()))
         .build()
-        .map_err(|e| format!("HTTP client error: {e}"))
+        .map_err(|e| {
+            let msg = format!("HTTP client error: {e}");
+            crate::services::log::error("updater", &msg);
+            msg
+        })
 }
 
 /// Async check against GitHub Releases API (`neuxora/neux`) for the requested [`UpdateChannel`].
@@ -400,16 +603,23 @@ pub async fn check_latest_release_for_channel_async(
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| format!("Network error: {e}"))?;
+        .map_err(|e| {
+            let msg = format!("Network error: {e}");
+            crate::services::log::warn("updater", &msg);
+            msg
+        })?;
 
     if !resp.status().is_success() {
-        return Err(format!("GitHub API returned HTTP {}", resp.status().as_u16()));
+        let msg = format!("GitHub API returned HTTP {}", resp.status().as_u16());
+        crate::services::log::warn("updater", &msg);
+        return Err(msg);
     }
 
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response: {e}"))?;
+    let body = resp.text().await.map_err(|e| {
+        let msg = format!("Failed to read response: {e}");
+        crate::services::log::warn("updater", &msg);
+        msg
+    })?;
     let info = match channel {
         UpdateChannel::Stable => parse_github_release_json(&body)?,
         UpdateChannel::Beta => parse_github_releases_list_json(&body, UpdateChannel::Beta)?,
@@ -454,11 +664,19 @@ pub async fn download_and_apply_update_with_progress_async<F>(
 where
     F: Fn(f32) + Send + Sync,
 {
-    let current_exe =
-        std::env::current_exe().map_err(|e| format!("Cannot resolve current executable: {e}"))?;
+    let current_exe = std::env::current_exe().map_err(|e| {
+        let msg = format!("Cannot resolve current executable: {e}");
+        crate::services::log::error("updater", &msg);
+        msg
+    })?;
     let installed = is_installed_mode(&current_exe);
-    let (url, is_installer) = select_asset_url(info, installed)
-        .ok_or_else(|| "Release contains no downloadable Windows executable asset".to_string())?;
+    let selected = select_asset(info, installed).ok_or_else(|| {
+        let msg = "Release contains no downloadable Windows executable asset".to_string();
+        crate::services::log::error("updater", &msg);
+        msg
+    })?;
+    let (url, is_installer, expected_sha256) =
+        (selected.url, selected.is_installer, selected.sha256);
 
     let client = build_http_client(DOWNLOAD_TIMEOUT_SECS)?;
     let mut resp = client
@@ -466,10 +684,16 @@ where
         .header("Accept", "application/octet-stream")
         .send()
         .await
-        .map_err(|e| format!("Download failed: {e}"))?;
+        .map_err(|e| {
+            let msg = format!("Download failed: {e}");
+            crate::services::log::error("updater", &msg);
+            msg
+        })?;
 
     if resp.status() != reqwest::StatusCode::OK {
-        return Err(format!("Download returned HTTP {}", resp.status().as_u16()));
+        let msg = format!("Download returned HTTP {}", resp.status().as_u16());
+        crate::services::log::error("updater", &msg);
+        return Err(msg);
     }
 
     let total_len = resp.content_length();
@@ -479,11 +703,11 @@ where
     let mut bytes = Vec::with_capacity(cap);
     on_progress(0.0);
 
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("Failed to read download stream: {e}"))?
-    {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        let msg = format!("Failed to read download stream: {e}");
+        crate::services::log::error("updater", &msg);
+        msg
+    })? {
         bytes.extend_from_slice(&chunk);
         let progress = match total_len {
             Some(total) if total > 0 => (bytes.len() as f32 / total as f32).clamp(0.0, 0.99),
@@ -492,14 +716,41 @@ where
         on_progress(progress);
     }
     on_progress(1.0);
-    validate_pe_payload(&bytes)?;
+    validate_pe_payload(&bytes).map_err(|e| {
+        crate::services::log::error("updater", format!("Downloaded update failed PE validation: {e}"));
+        e
+    })?;
 
+    let actual_sha256 = sha256_hex(&bytes);
     let safe_ver = sanitize_version_for_filename(&info.version);
     let temp_path: PathBuf = std::env::temp_dir().join(format!("neux-update-{safe_ver}.exe"));
-    std::fs::write(&temp_path, &bytes)
-        .map_err(|e| format!("Failed to write update file: {e}"))?;
+    std::fs::write(&temp_path, &bytes).map_err(|e| {
+        let msg = format!("Failed to write update file: {e}");
+        crate::services::log::error("updater", &msg);
+        msg
+    })?;
 
-    spawn_apply_helper(&temp_path, &current_exe, is_installer)
+    let signature = verify_authenticode(&temp_path);
+    if let Err(e) = verify_update_integrity(&actual_sha256, expected_sha256, signature) {
+        let _ = std::fs::remove_file(&temp_path);
+        crate::services::log::error("updater", format!("Update v{} rejected: {e}", info.version));
+        return Err(e);
+    }
+    crate::services::log::info(
+        "updater",
+        format!(
+            "Update v{} verified (signature={:?}, sha256={}, digest_present={})",
+            info.version,
+            signature,
+            actual_sha256,
+            expected_sha256.is_some()
+        ),
+    );
+
+    spawn_apply_helper(&temp_path, &current_exe, is_installer).map_err(|e| {
+        crate::services::log::error("updater", format!("Failed to launch update helper: {e}"));
+        e
+    })
 }
 
 /// Download the selected release asset to `%TEMP%\neux-update-<version>.exe`, validate its HTTP
@@ -721,7 +972,9 @@ mod tests {
             tag_name: "v1.0.2".into(),
             html_url: "https://github.com/neuxora/neux/releases/tag/v1.0.2".into(),
             installer_url: Some("https://example.com/Neux-Setup-1.0.2.exe".into()),
+            installer_sha256: Some("a".repeat(64)),
             portable_url: Some("https://example.com/neux.exe".into()),
+            portable_sha256: Some("b".repeat(64)),
             prerelease: false,
             body: String::new(),
         };
@@ -762,6 +1015,94 @@ mod tests {
     }
 
     #[test]
+    fn select_asset_carries_matching_sha256_digest() {
+        let info = ReleaseInfo {
+            version: "1.0.2".into(),
+            tag_name: "v1.0.2".into(),
+            html_url: String::new(),
+            installer_url: Some("https://example.com/Neux-Setup-1.0.2.exe".into()),
+            installer_sha256: Some("a".repeat(64)),
+            portable_url: Some("https://example.com/neux.exe".into()),
+            portable_sha256: Some("b".repeat(64)),
+            prerelease: false,
+            body: String::new(),
+        };
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let installed = select_asset(&info, true).expect("installer asset");
+        assert!(installed.is_installer);
+        assert_eq!(installed.sha256, Some(a.as_str()));
+
+        let portable = select_asset(&info, false).expect("portable asset");
+        assert!(!portable.is_installer);
+        assert_eq!(portable.sha256, Some(b.as_str()));
+    }
+
+    #[test]
+    fn parse_sha256_digest_accepts_only_valid_sha256() {
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            parse_sha256_digest(&format!("sha256:{hex}")),
+            Some(hex.to_string())
+        );
+        assert_eq!(
+            parse_sha256_digest(&format!("SHA256:{}", hex.to_uppercase())),
+            Some(hex.to_string())
+        );
+        assert_eq!(parse_sha256_digest("sha512:abc"), None);
+        assert_eq!(parse_sha256_digest("sha256:abc"), None);
+        assert_eq!(parse_sha256_digest(&format!("sha256:{}", "z".repeat(64))), None);
+        assert_eq!(parse_sha256_digest(""), None);
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    #[test]
+    fn verify_update_integrity_enforces_signature_and_digest_policy() {
+        let actual = "a".repeat(64);
+        let other = "b".repeat(64);
+        let actual_s = actual.as_str();
+        let other_s = other.as_str();
+
+        // Valid signature passes with or without a digest, but still enforces a present digest.
+        assert!(verify_update_integrity(actual_s, None, SignatureStatus::Valid).is_ok());
+        assert!(verify_update_integrity(actual_s, Some(actual_s), SignatureStatus::Valid).is_ok());
+        assert!(verify_update_integrity(actual_s, Some(other_s), SignatureStatus::Valid).is_err());
+
+        // Invalid/tampered signature is always rejected.
+        assert!(verify_update_integrity(actual_s, Some(actual_s), SignatureStatus::Invalid).is_err());
+        assert!(verify_update_integrity(actual_s, None, SignatureStatus::Invalid).is_err());
+
+        // Unsigned files require a matching GitHub digest.
+        assert!(verify_update_integrity(actual_s, Some(actual_s), SignatureStatus::Unsigned).is_ok());
+        assert!(verify_update_integrity(actual_s, Some(other_s), SignatureStatus::Unsigned).is_err());
+        assert!(verify_update_integrity(actual_s, None, SignatureStatus::Unsigned).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verify_authenticode_reports_unsigned_temp_file() {
+        let path = std::env::temp_dir().join(format!(
+            "neux-unsigned-{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"not a signed executable").expect("write temp file");
+        let status = verify_authenticode(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(status, SignatureStatus::Unsigned);
+    }
+
+    #[test]
     fn is_installed_mode_detects_programs_neux_path() {
         assert!(is_installed_mode(Path::new(
             r"C:\Users\Vaii\AppData\Local\Programs\Neux\neux.exe"
@@ -789,26 +1130,34 @@ mod tests {
 
     #[test]
     fn parse_github_release_json_extracts_installer_and_portable_assets() {
-        let payload = r#"{
+        let installer_digest =
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111";
+        let portable_digest =
+            "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+        let payload = format!(
+            r#"{{
             "tag_name": "v1.0.2",
             "html_url": "https://github.com/neuxora/neux/releases/tag/v1.0.2",
             "assets": [
-                {
+                {{
                     "name": "Neux-Setup-1.0.2.exe",
-                    "browser_download_url": "https://github.com/neuxora/neux/releases/download/v1.0.2/Neux-Setup-1.0.2.exe"
-                },
-                {
+                    "browser_download_url": "https://github.com/neuxora/neux/releases/download/v1.0.2/Neux-Setup-1.0.2.exe",
+                    "digest": "{installer_digest}"
+                }},
+                {{
                     "name": "neux.exe",
-                    "browser_download_url": "https://github.com/neuxora/neux/releases/download/v1.0.2/neux.exe"
-                },
-                {
+                    "browser_download_url": "https://github.com/neuxora/neux/releases/download/v1.0.2/neux.exe",
+                    "digest": "{portable_digest}"
+                }},
+                {{
                     "name": "SHA256SUMS.txt",
                     "browser_download_url": "https://github.com/neuxora/neux/releases/download/v1.0.2/SHA256SUMS.txt"
-                }
+                }}
             ]
-        }"#;
+        }}"#
+        );
 
-        let info = parse_github_release_json(payload).expect("valid GitHub release JSON");
+        let info = parse_github_release_json(&payload).expect("valid GitHub release JSON");
         assert_eq!(info.version, "1.0.2");
         assert_eq!(info.tag_name, "v1.0.2");
         assert_eq!(
@@ -823,6 +1172,36 @@ mod tests {
             info.portable_url.as_deref(),
             Some("https://github.com/neuxora/neux/releases/download/v1.0.2/neux.exe")
         );
+        assert_eq!(
+            info.installer_sha256.as_deref(),
+            Some("1111111111111111111111111111111111111111111111111111111111111111")
+        );
+        assert_eq!(
+            info.portable_sha256.as_deref(),
+            Some("2222222222222222222222222222222222222222222222222222222222222222")
+        );
+    }
+
+    #[test]
+    fn parse_github_release_json_handles_missing_or_invalid_digest() {
+        let payload = r#"{
+            "tag_name": "v1.0.3",
+            "html_url": "",
+            "assets": [
+                {
+                    "name": "neux.exe",
+                    "browser_download_url": "https://example.com/neux.exe"
+                },
+                {
+                    "name": "Neux-Setup-1.0.3.exe",
+                    "browser_download_url": "https://example.com/Neux-Setup-1.0.3.exe",
+                    "digest": "sha512:not-sha256"
+                }
+            ]
+        }"#;
+        let info = parse_github_release_json(payload).expect("valid release JSON");
+        assert_eq!(info.portable_sha256, None);
+        assert_eq!(info.installer_sha256, None);
     }
 
     #[test]

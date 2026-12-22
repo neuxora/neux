@@ -7,6 +7,7 @@ pub mod dpapi;
 pub mod focus;
 pub mod gemini;
 pub mod ical;
+pub mod log;
 pub mod lrclib;
 pub mod math;
 pub mod mood;

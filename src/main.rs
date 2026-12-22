@@ -16,20 +16,20 @@ fn main() {
         let code = match parsed.and_then(win_app::send_activity) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("neux: {e}");
+                services::log::error("cli", format!("neux: {e}"));
                 1
             }
         };
         std::process::exit(code);
     }
     if let Err(e) = win_app::run() {
-        eprintln!("Neux error: {e}");
+        services::log::error("main", format!("Neux error: {e}"));
     }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Neux native engine targets Windows.");
+    services::log::warn("main", "Neux native engine targets Windows.");
 }
 
 #[cfg(windows)]
@@ -3106,9 +3106,14 @@ mod win_app {
                     AppEvent::DockEmergencyRestore => {
                         self.shutdown_dock_and_restore_shell();
                         if self.settings.dock.enabled {
-                            let _ = self.settings_store.update_patch(serde_json::json!({
+                            if let Err(e) = self.settings_store.update_patch(serde_json::json!({
                                 "dock": { "enabled": false }
-                            }));
+                            })) {
+                                crate::services::log::error(
+                                    "store",
+                                    format!("Failed to disable dock after emergency restore: {e}"),
+                                );
+                            }
                             self.settings = self.settings_store.get();
                             self.reposition_and_resize();
                         }
@@ -3267,10 +3272,15 @@ mod win_app {
             {
                 return false;
             }
-            let _ = self.settings_store.update_patch(serde_json::json!({
+            if let Err(e) = self.settings_store.update_patch(serde_json::json!({
                 "appearance": { "themeId": target_notch },
                 "dock": { "glass": { "theme": target_dock_str } }
-            }));
+            })) {
+                crate::services::log::error(
+                    "store",
+                    format!("Failed to persist Windows theme sync: {e}"),
+                );
+            }
             self.settings = self.settings_store.get();
             self.sync_dock_runtime();
             true
@@ -3347,9 +3357,15 @@ mod win_app {
                 root.insert("dock".to_string(), serde_json::json!({ "auto_hide": ah }));
             }
             if !root.is_empty() {
-                let _ = self
+                if let Err(e) = self
                     .settings_store
-                    .update_patch(serde_json::Value::Object(root));
+                    .update_patch(serde_json::Value::Object(root))
+                {
+                    crate::services::log::error(
+                        "store",
+                        format!("Failed to persist scenario profile: {e}"),
+                    );
+                }
                 self.settings = self.settings_store.get();
             }
             self.sync_dock_runtime();
@@ -3420,7 +3436,14 @@ mod win_app {
                 })),
                 on_config_changed: Some(Arc::new(move |cfg| {
                     if let Ok(val) = serde_json::to_value(&cfg) {
-                        let _ = store_cfg.update_patch(serde_json::json!({ "dock": val }));
+                        if let Err(e) =
+                            store_cfg.update_patch(serde_json::json!({ "dock": val }))
+                        {
+                            crate::services::log::error(
+                                "store",
+                                format!("Failed to persist dock config: {e}"),
+                            );
+                        }
                         bus_cfg.emit(AppEvent::SettingsChanged);
                     }
                 })),
@@ -3500,14 +3523,21 @@ mod win_app {
                     let cb = self.build_dock_callbacks();
                     match neux_dock::DockRuntime::start(cfg, cb) {
                         Ok(rt) => {
+                            crate::services::log::info("dock", "Neux Dock runtime started");
                             self.dock = Some(rt);
                             self.push_dock_live_data_full();
                         }
-                        Err(e) => eprintln!("Neux Dock start failed: {e}"),
+                        Err(e) => {
+                            crate::services::log::error(
+                                "dock",
+                                format!("Neux Dock start failed: {e}"),
+                            );
+                        }
                     }
                 }
             } else if let Some(mut dock) = self.dock.take() {
                 dock.shutdown();
+                crate::services::log::info("dock", "Neux Dock runtime stopped");
             }
         }
 
@@ -4203,7 +4233,105 @@ mod win_app {
         Ok(())
     }
 
+    fn crash_log_path(
+        dir: &std::path::Path,
+        timestamp: &chrono::DateTime<chrono::Local>,
+    ) -> std::path::PathBuf {
+        let base = format!("crash-{}", timestamp.format("%Y%m%d-%H%M%S"));
+        let mut path = dir.join(format!("{base}.log"));
+        let mut suffix = 1u32;
+        while path.exists() {
+            path = dir.join(format!("{base}-{suffix}.log"));
+            suffix += 1;
+        }
+        path
+    }
+
+    /// Global panic hook: writes a crash report, restores the Windows shell, notifies the user,
+    /// then delegates to the previous hook so debug/test panics are never swallowed.
+    fn install_panic_hook() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, MB_ICONERROR, MB_OK, MB_TOPMOST,
+        };
+
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        static IN_HOOK: AtomicBool = AtomicBool::new(false);
+        INSTALLED.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if IN_HOOK.swap(true, Ordering::SeqCst) {
+                    previous(info);
+                    return;
+                }
+                let message = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "non-string panic payload".to_string()
+                };
+                let location = info
+                    .location()
+                    .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                    .unwrap_or_else(|| "unknown".to_string());
+                let thread = std::thread::current()
+                    .name()
+                    .unwrap_or("<unnamed>")
+                    .to_string();
+                let timestamp = chrono::Local::now();
+                let dir = crate::services::log::logs_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let path = crash_log_path(&dir, &timestamp);
+                let backtrace = if std::env::var("RUST_BACKTRACE")
+                    .map(|v| v != "0")
+                    .unwrap_or(false)
+                {
+                    format!("{}", std::backtrace::Backtrace::force_capture())
+                } else {
+                    "(backtrace disabled; set RUST_BACKTRACE=1 to capture)".to_string()
+                };
+                let report = format!(
+                    "Neux crash report\n=================\nTimestamp: {}\nVersion: {}\nOS: {}\nThread: {}\nPanic: {}\nLocation: {}\n\nBacktrace:\n{}\n",
+                    timestamp.format("%Y-%m-%d %H:%M:%S %:z"),
+                    env!("CARGO_PKG_VERSION"),
+                    crate::services::log::os_summary(),
+                    thread,
+                    message,
+                    location,
+                    backtrace
+                );
+                let _ = std::fs::write(&path, report);
+                crate::services::log::try_error(
+                    "panic",
+                    format!(
+                        "Panic in thread {thread}: {message} at {location}; crash log: {}",
+                        path.display()
+                    ),
+                );
+                neux_dock::shell::emergency_restore_windows_shell();
+                let text = format!(
+                    "Neux encountered an unexpected error and needs to close.\n\nA crash log was saved to:\n{}\n\nPlease report this issue with the crash log attached.",
+                    path.display()
+                );
+                let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                unsafe {
+                    let _ = MessageBoxW(
+                        HWND::default(),
+                        windows::core::PCWSTR(wide.as_ptr()),
+                        w!("Neux crashed"),
+                        MB_OK | MB_ICONERROR | MB_TOPMOST,
+                    );
+                }
+                previous(info);
+                IN_HOOK.store(false, Ordering::SeqCst);
+            }));
+        });
+    }
+
     pub fn run() -> Result<(), String> {
+        crate::services::log::init();
+        install_panic_hook();
         unsafe {
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -4214,6 +4342,10 @@ mod win_app {
             let mutex_name = w!("Local\\Neux.SingleInstance");
             let _mutex = CreateMutexW(None, false, mutex_name);
             if GetLastError() == ERROR_ALREADY_EXISTS {
+                crate::services::log::info(
+                    "app",
+                    "Another Neux instance is already running; waking its Settings window",
+                );
                 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
                 if let Ok(existing) = FindWindowW(w!("NeuxOverlayWindow"), None) {
                     let _ = PostMessageW(
@@ -4227,8 +4359,35 @@ mod win_app {
                 return Ok(());
             }
 
+            let settings_path = crate::services::store::app_data_dir().join("settings.json");
+            let settings_existed = settings_path.exists();
+            if settings_existed
+                && std::fs::read_to_string(&settings_path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                    .is_none()
+            {
+                crate::services::log::error(
+                    "store",
+                    format!(
+                        "Failed to read/parse settings at {}; falling back to defaults",
+                        settings_path.display()
+                    ),
+                );
+            }
             let settings_store = Arc::new(SettingsStore::open_default());
             let settings = settings_store.get();
+            crate::services::log::info(
+                "store",
+                format!(
+                    "Settings loaded from {} (existing={}, island_enabled={}, dock_enabled={}, update_channel={})",
+                    settings_store.path().display(),
+                    settings_existed,
+                    settings.general.island_enabled,
+                    settings.dock.enabled,
+                    settings.updates.channel
+                ),
+            );
             let bus = EventBus::new();
             let overlay_state = Arc::new(OverlayRuntimeState::new());
             let monitor_ctrl = Arc::new(MonitorController::new());
@@ -4517,6 +4676,10 @@ mod win_app {
                 crate::platform::downloads::spawn(bus.clone());
             }
             if settings.general.local_api {
+                crate::services::log::info(
+                    "local_api",
+                    "Local API enabled; starting named-pipe server",
+                );
                 crate::platform::local_api::spawn(bus.clone());
             }
             service_registry.sync_with_settings(&bus, &settings);
@@ -4563,18 +4726,32 @@ mod win_app {
                                             level: None,
                                             state: info.tag_name.clone(),
                                         }));
-                                        if crate::services::updater::download_and_apply_update_async(
+                                        match crate::services::updater::download_and_apply_update_async(
                                             &info,
                                         )
                                         .await
-                                        .is_ok()
                                         {
-                                            update_bus.emit(AppEvent::TrayAction(
-                                                TrayCommand::Exit,
-                                            ));
-                                            return;
+                                            Ok(()) => {
+                                                update_bus.emit(AppEvent::TrayAction(
+                                                    TrayCommand::Exit,
+                                                ));
+                                                return;
+                                            }
+                                            Err(e) => {
+                                                crate::services::log::error(
+                                                    "updater",
+                                                    format!(
+                                                        "Auto-install v{} failed: {e}",
+                                                        info.version
+                                                    ),
+                                                );
+                                            }
                                         }
                                     }
+                                    crate::services::log::info(
+                                        "updater",
+                                        format!("Update available: v{}", info.version),
+                                    );
                                     update_bus.emit(AppEvent::UpdateAvailable(info));
                                 }
                             }
@@ -4592,7 +4769,10 @@ mod win_app {
                 if let Err(e) =
                     crate::settings_window::open(Arc::clone(&settings_store), bus.clone())
                 {
-                    eprintln!("NEUX_OPEN_SETTINGS failed: {e}");
+                    crate::services::log::error(
+                        "settings",
+                        format!("NEUX_OPEN_SETTINGS failed: {e}"),
+                    );
                 }
             }
 
@@ -4671,6 +4851,7 @@ mod win_app {
                     app.tokio_rt.shutdown_background();
                 }
             });
+            crate::services::log::info("app", "Neux shutting down");
             neux_dock::shell::emergency_restore_windows_shell();
             OleUninitialize();
             CoUninitialize();
