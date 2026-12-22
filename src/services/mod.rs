@@ -9,6 +9,8 @@ pub mod focus;
 pub mod gemini;
 pub mod i18n;
 pub mod ical;
+pub(crate) mod kana_stream;
+pub(crate) mod kanji_table;
 pub mod log;
 pub mod lrclib;
 pub mod math;

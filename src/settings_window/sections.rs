@@ -1087,6 +1087,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
         Section::About => vec![
             group_row(s.group_neux, "", Ctl::Version),
             row(s.row_tagline_about, Ctl::Info),
+            row(s.info_kanji_credit, Ctl::Info),
             row(s.row_show_welcome_tour, Ctl::Button(s.btn_show_welcome_tour, Action::ShowOnboarding)),
             badged_toggle(Some(s.group_updates), s.row_check_updates_auto, "/updates/autoCheck", Icon::External, Rgba::hex(0x0A84FF, 1.0)),
             toggle(s.row_auto_install_updates, "/updates/autoInstall"),

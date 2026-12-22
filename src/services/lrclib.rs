@@ -1215,12 +1215,12 @@ mod tests {
         assert_eq!(res.synced[1].time_ms, 2000);
         assert_eq!(res.synced[2].time_ms, 3000);
         assert_eq!(res.romaji.len(), 3);
-        assert_eq!(res.romaji[0].as_deref(), Some("夜ni駆keru"));
+        assert_eq!(res.romaji[0].as_deref(), Some("yorunikakeru"));
         assert_eq!(res.romaji[1], None);
         assert_eq!(res.romaji[2].as_deref(), Some("annyeonghaseyo"));
         assert_eq!(
             res.plain_romaji.as_deref(),
-            Some("夜ni駆keru\nHello\nannyeonghaseyo")
+            Some("yorunikakeru\nHello\nannyeonghaseyo")
         );
 
         let latin = entry("Song", "Artist", Some(200.0), Some("[00:01.00]Hello"), Some("Hello"));
