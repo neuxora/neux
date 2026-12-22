@@ -497,7 +497,7 @@ struct Win {
     update_state: Arc<Mutex<UpdateUiState>>,
     /// Deferred Win32 `GetOpenFileNameW` target JSON path (executed outside `WIN` borrow).
     pending_browse: Option<&'static str>,
-    /// Deferred Win32 `GetSaveFileNameW` / `GetOpenFileNameW` Settings JSON export/import action.
+    /// Deferred Win32 `GetSaveFileNameW` / `GetOpenFileNameW` file action (settings JSON or diagnostics).
     pending_json_action: Option<Action>,
     /// Per-section selected mode index inside the sticky Live Hero Preview switcher.
     hero_modes: [usize; SECTIONS.len()],
@@ -1452,6 +1452,9 @@ impl Win {
                 }
                 Ctl::Button(_, Action::ImportSettings) => {
                     self.pending_json_action = Some(Action::ImportSettings);
+                }
+                Ctl::Button(_, Action::ExportDiagnostics) => {
+                    self.pending_json_action = Some(Action::ExportDiagnostics);
                 }
                 _ => {}
             },
@@ -2423,7 +2426,8 @@ impl Win {
                         Action::Preview(_)
                         | Action::ResetWidgetOrder
                         | Action::ExportSettings
-                        | Action::ImportSettings => {
+                        | Action::ImportSettings
+                        | Action::ExportDiagnostics => {
                             p.button(rect, label, hov, false, false);
                         }
                     }
@@ -2560,6 +2564,62 @@ pub(crate) fn pick_json_save_file(owner: HWND) -> Option<String> {
         .iter_mut()
         .zip("neux-settings.json".encode_utf16())
     {
+        *dst = src;
+    }
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner.0,
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..end]);
+    (!path.trim().is_empty()).then_some(path)
+}
+
+/// Native Win32 save dialog for exporting diagnostics text (`GetSaveFileNameW`).
+pub(crate) fn pick_diagnostics_save_file(owner: HWND) -> Option<String> {
+    const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_EXPLORER: u32 = 0x0008_0000;
+
+    let filter: Vec<u16> = "Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Export Neux Diagnostics\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = "txt\0".encode_utf16().collect();
+    let default_name = format!(
+        "neux-diagnostics-{}.txt",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    let mut file_buf = vec![0u16; 4096];
+    for (dst, src) in file_buf.iter_mut().zip(default_name.encode_utf16()) {
         *dst = src;
     }
 
@@ -3126,6 +3186,36 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                                         w.status = "Settings imported".to_string();
                                     }
                                     Err(e) => w.status = format!("Import failed: {e}"),
+                                }
+                                w.invalidate();
+                            }
+                        }
+                    });
+                }
+            }
+            Action::ExportDiagnostics => {
+                if let Some(dest) = pick_diagnostics_save_file(hwnd) {
+                    WIN.with(|cell| {
+                        if let Ok(mut borrow) = cell.try_borrow_mut() {
+                            if let Some(w) = borrow.as_mut() {
+                                match crate::services::log::export_diagnostics(
+                                    std::path::Path::new(&dest),
+                                    &w.store.get(),
+                                ) {
+                                    Ok(()) => {
+                                        crate::services::log::info(
+                                            "diagnostics",
+                                            "Diagnostics exported",
+                                        );
+                                        w.status = "Diagnostics exported".to_string();
+                                    }
+                                    Err(e) => {
+                                        crate::services::log::error(
+                                            "diagnostics",
+                                            format!("Diagnostics export failed: {e}"),
+                                        );
+                                        w.status = format!("Export failed: {e}");
+                                    }
                                 }
                                 w.invalidate();
                             }
