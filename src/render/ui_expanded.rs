@@ -348,10 +348,7 @@ pub fn draw_expanded_notch(
     if vm.opacity <= 0.05 {
         return hits;
     }
-    let theme = crate::render::tokens::NotchTheme::resolve(
-        &vm.settings.appearance.theme_id,
-        &vm.settings.appearance.accent_color,
-    );
+    let theme = comp.notch_theme(&vm.settings.appearance);
     comp.with_light_ink_remap(theme.is_light, || {
         if let Some(mirror) = vm.mirror_overlay.as_ref() {
             draw_mirror_overlay(comp, pill, vm, mirror, &mut hits);
@@ -1174,10 +1171,7 @@ unsafe fn draw_music_page(
     } else {
         0.0
     };
-    let theme = crate::render::tokens::NotchTheme::resolve(
-        &vm.settings.appearance.theme_id,
-        &vm.settings.appearance.accent_color,
-    );
+    let theme = comp.notch_theme(&vm.settings.appearance);
     comp.fill_squircle((bar_l, bar_t, bar_r, bar_t + bar_h), bar_h * 0.5, theme.track_bg.fade(alpha));
     if frac > 0.002 {
         let fw = ((bar_r - bar_l) * frac).max(bar_h);

@@ -556,7 +556,8 @@ mod win_impl {
         }
     }
 
-    /// Desktop behind the Notch -> blur -> saturation -> tone curve that keeps the ink readable.
+    /// Desktop behind the Notch -> blur -> saturation -> tone curve that keeps the ink readable
+    /// -> colours restored.
     fn build_liquid_glass_brush(
         compositor: &Compositor,
         host_backdrop: &CompositionBrush,
@@ -585,8 +586,11 @@ mod win_impl {
             curve.extend([num(amplitude)?, num(exponent)?, num(offset)?, flag(alpha)?]);
         }
         curve.push(flag(true)?);
-        let tone: IGraphicsEffect = node("Tone", CLSID_D2D1GammaTransfer, curve, sat.into()).into();
-        let brush = compositor.CreateEffectFactory(&tone)?.CreateBrush()?;
+        let tone = node("Tone", CLSID_D2D1GammaTransfer, curve, sat.into());
+        // The curve washes colours out; this brings them back without changing their lightness.
+        let vivid: IGraphicsEffect =
+            node("Vivid", CLSID_D2D1Saturation, vec![num(liquid_glass::VIVID)?], tone.into()).into();
+        let brush = compositor.CreateEffectFactory(&vivid)?.CreateBrush()?;
         brush.SetSourceParameter(h!("Backdrop"), host_backdrop)?;
         brush.cast()
     }
@@ -760,6 +764,8 @@ mod win_impl {
         /// When true (Frost light glass content pass), near-white monochrome ink/fills are remapped
         /// onto deep slate (`#0F172A`) so every page remains high-contrast on light frosted glass.
         light_ink_remap: Cell<bool>,
+        /// Whether the desktop behind the live glass is light; `None` while the shell is solid.
+        pub glass_over_light: Cell<Option<bool>>,
         /// At most one blurred layer per frame (design-spec §7).
         blur_used: Cell<bool>,
         blur_fx: RefCell<Option<ID2D1Effect>>,
@@ -1036,6 +1042,7 @@ mod win_impl {
                     icon_formats: RefCell::new(std::collections::HashMap::new()),
                     reduced_motion: Cell::new(false),
                     light_ink_remap: Cell::new(false),
+                    glass_over_light: Cell::new(None),
                     blur_used: Cell::new(false),
                     blur_fx: RefCell::new(None),
                     shadow_cache: RefCell::new(None),
@@ -1592,7 +1599,8 @@ mod win_impl {
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
                 self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             }
-            if theme.shell_wash.a > 0.004 {
+            // Light glass gets its white from the tone curve alone, so it stays clear.
+            if theme.shell_wash.a > 0.004 && !(glass_active && theme.is_light) {
                 self.draw_pill_ambient_glow(pill, theme.shell_wash, theme.shell_wash.a);
             }
             if !glass_active {
@@ -1928,6 +1936,11 @@ mod win_impl {
             out
         }
 
+        /// The Notch palette for these settings and the desktop behind the glass.
+        pub fn notch_theme(&self, a: &crate::services::store::AppearanceSettings) -> NotchTheme {
+            NotchTheme::resolve_over(&a.theme_id, &a.accent_color, self.glass_over_light.get())
+        }
+
         #[inline]
         pub(crate) fn remap_ink(&self, c: Rgba) -> Rgba {
             if !self.light_ink_remap.get() {
@@ -2253,7 +2266,14 @@ mod win_impl {
             if color.a <= 0.003 {
                 return;
             }
-            let color = self.remap_ink(color);
+            // Groups and buttons on light glass are soft white, like the Dock's. Thin shapes are
+            // tracks and hairlines, which need ink.
+            let soft = self.glass_over_light.get() == Some(true)
+                && self.light_ink_remap.get()
+                && color.a < 0.24
+                && rect.3 - rect.1 > 8.0
+                && color.r.min(color.g).min(color.b) >= 0.92;
+            let color = if soft { color.with_alpha(color.a * 4.0) } else { self.remap_ink(color) };
             if let Some(g) = self.cached_squircle_geometry(rect, radius) {
                 unsafe {
                     self.text_brush.SetColor(&color.to_d2d());

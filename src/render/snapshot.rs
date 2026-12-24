@@ -34,7 +34,7 @@ use crate::render::pages::widgets::{WidgetContent, WidgetsView};
 use crate::render::pages::{peek, Peek, PeekSource};
 use crate::render::quick::ask::{self, AskUi, Status};
 use crate::render::text_input::TextBuffer;
-use crate::render::tokens::{self, GlassStyle, NotchTheme, PillGeometry};
+use crate::render::tokens::{self, GlassStyle, PillGeometry};
 use crate::render::ui_compact::{draw_compact_pill, CompactFx, CompactViewModel, FxInput};
 use crate::render::ui_expanded::{draw_expanded_notch, ExpandedViewModel, LyricWindowLine, MirrorOverlayView};
 use crate::services::agenda::AgendaLine;
@@ -110,22 +110,26 @@ fn save_over(name: &str, backdrop: impl Fn(usize) -> [u8; 3]) {
     neux_dock::write_rgba_png(out_dir().join(format!("{name}.png")), w, h, &rgba).expect("png");
 }
 
-/// A busy desktop: a colorful wallpaper with a white window full of text on its right side.
-fn desktop(w: usize, h: usize) -> Vec<[f32; 3]> {
+/// A busy desktop: a colorful wallpaper with a white window full of text on its right side, or
+/// all over when `bright`.
+fn desktop(w: usize, h: usize, bright: bool) -> Vec<[f32; 3]> {
     (0..w * h)
         .map(|i| {
             let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
-            if x > 0.6 && y > 0.12 {
+            if bright && (0.36..0.44).contains(&x) && y < 0.3 {
+                return [0.95, 0.35, 0.3];
+            }
+            if bright || x > 0.6 && y > 0.12 {
                 let line = (y * 40.0) as u32 % 3 == 0 && (x * 90.0) as u32 % 7 != 0;
                 return if line { [0.12; 3] } else { [0.98; 3] };
             }
-            let wave = |a: f32, b: f32, c: f32| 0.5 + 0.5 * (a * x + b * y + c).sin();
+            let wave = |a: f32, b: f32, c: f32| 0.3 + 0.3 * (a * x + b * y + c).sin();
             [wave(9.0, 4.0, 0.0), wave(5.0, -6.0, 2.0) * 0.8, wave(-7.0, 5.0, 4.0)]
         })
         .collect()
 }
 
-/// What the live backdrop brush makes of `desktop`: blur, saturation, tone curve.
+/// What the live backdrop brush makes of `desktop`: blur, saturation, tone curve, saturation.
 fn through_glass(desktop: &[[f32; 3]], w: usize, h: usize, style: GlassStyle, light: bool) -> Vec<[f32; 3]> {
     let (sigma, saturation) = style.backdrop_blur();
     let r = (sigma * 2.5) as isize;
@@ -152,10 +156,12 @@ fn through_glass(desktop: &[[f32; 3]], w: usize, h: usize, style: GlassStyle, li
         .into_iter()
         .map(|c| {
             let luma = 0.213 * c[0] + 0.715 * c[1] + 0.072 * c[2];
-            c.map(|v| {
+            let toned = c.map(|v| {
                 let v = (luma + (v - luma) * saturation).clamp(0.0, 1.0);
                 (amplitude * v.powf(exponent) + offset).clamp(0.0, 1.0)
-            })
+            });
+            let luma = 0.213 * toned[0] + 0.715 * toned[1] + 0.072 * toned[2];
+            toned.map(|v| (luma + (v - luma) * tokens::liquid_glass::VIVID).clamp(0.0, 1.0))
         })
         .collect()
 }
@@ -248,16 +254,26 @@ fn visual_qa_notch() {
         assert!(comp.update_glass_backdrop(&pill, true, style, false), "{style:?} glass brush");
     }
     let comp = comp;
-    let wallpaper = desktop(w as usize, h as usize);
 
-    let glass_themes = [("glass", "", [0; 3]), ("glass_light", "frost", [0; 3])];
+    // The same theme over a dark and a bright desktop: the glass picks its own ink.
+    let glass_themes = [("glass", "", [0; 3]), ("glass_light", "", [0; 3])];
     // `NEUX_VISUAL_QA_THEME` renders one theme, so the four can run side by side.
     let only = std::env::var("NEUX_VISUAL_QA_THEME").ok();
     let wanted = |t: &(&str, &str, [u8; 3])| only.as_deref().is_none_or(|o| o == t.0);
     for (theme_name, theme_id, backdrop) in THEMES.into_iter().chain(glass_themes).filter(wanted) {
         let settings = settings_for(theme_id);
-        let theme = NotchTheme::resolve(&settings.appearance.theme_id, &settings.appearance.accent_color);
         let glass = theme_name.starts_with("glass");
+        let wallpaper = desktop(w as usize, h as usize, theme_name == "glass_light");
+        comp.glass_over_light.set(glass.then(|| {
+            let bgra: Vec<u8> = wallpaper
+                .iter()
+                .flat_map(|c| [c[2], c[1], c[0], 1.0].map(|v| (v * 255.0) as u8))
+                .collect();
+            // The part behind the expanded card.
+            neux_dock::themes::backdrop_is_light(&bgra, w, h, [0.15, 0.0, 0.7, 0.7], None)
+        }));
+        let theme = comp.notch_theme(&settings.appearance);
+        assert_eq!(theme.is_light, theme_name.ends_with("light"), "{theme_name} ink");
         let style = GlassStyle::parse(&settings.appearance.glass_style);
         let behind = if glass {
             through_glass(&wallpaper, w as usize, h as usize, style, theme.is_light)

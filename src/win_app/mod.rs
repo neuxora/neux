@@ -303,6 +303,8 @@ struct AppState {
     clock_ticks: u64,
     /// Last observed Windows `AppsUseLightTheme` value (`Some(true)` = Light, `Some(false)` = Dark).
     last_win_light_theme: Option<bool>,
+    /// Whether the desktop behind the glass Notch is light, once it has been looked at.
+    glass_over_light: Option<bool>,
     /// True when Dock Control Center DND / Focus is active (suppresses Notch alerts).
     dock_dnd_active: bool,
     /// Last applied smart scenario profile (`"normal" | "work" | "gaming"`).

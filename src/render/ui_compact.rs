@@ -434,10 +434,7 @@ mod win {
             return;
         }
         let alpha = vm.opacity.clamp(0.0, 1.0);
-        let theme = NotchTheme::resolve(
-            &vm.settings.appearance.theme_id,
-            &vm.settings.appearance.accent_color,
-        );
+        let theme = comp.notch_theme(&vm.settings.appearance);
         let fx = vm.fx;
         let center = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
         // Cross-dissolve: opacity + scale 0.9 -> 1 about the shell center.

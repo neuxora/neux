@@ -407,6 +407,43 @@ impl AppState {
         pill
     }
 
+    fn wants_glass(&self) -> bool {
+        self.settings.appearance.glass && self.win_transparency && !self.battery.battery_saver
+    }
+
+    /// Look at the desktop behind the Notch and pick light or dark ink for the glass, by the
+    /// Dock's own rule. Returns whether the ink changed.
+    pub(super) fn sample_glass_backdrop(&mut self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        if !self.wants_glass() || self.overlay_state.fullscreen_hidden.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut wr = windows::Win32::Foundation::RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_err() {
+            return false;
+        }
+        let pill = self.current_pill_rect();
+        let px = |v: f32| (v * self.compositor.effective_scale) as i32;
+        // The Notch is left out of captures. When the user lets it be captured it would see
+        // itself, so look at the strip just below it instead.
+        let top = if self.settings.general.hide_from_capture { pill.top } else { pill.bottom() + 4.0 };
+        let seen = neux_dock::preview::capture_screen_region_bgra(
+            wr.left + px(pill.left),
+            wr.top + px(top),
+            px(pill.width),
+            px(pill.height),
+            4,
+        );
+        let before = self.glass_over_light;
+        self.glass_over_light = Some(match seen {
+            Some((w, h, bgra)) => {
+                neux_dock::themes::backdrop_is_light(&bgra, w, h, [0.0, 0.0, 1.0, 1.0], before)
+            }
+            None => before.unwrap_or(self.settings.appearance.theme_id == "frost"),
+        });
+        self.glass_over_light != before
+    }
+
     pub(super) fn render_frame(&mut self) {
         // Re-sync springs when mode or dynamic target dimensions (page height, lyrics) change.
         let (next_mode, next_pill) = self.compute_target_mode_and_pill();
@@ -471,17 +508,21 @@ impl AppState {
             self.springs.is_settled(),
         );
 
-        let want_glass = self.settings.appearance.glass
-            && self.win_transparency
-            && !self.battery.battery_saver;
+        let want_glass = self.wants_glass();
+        if want_glass && self.glass_over_light.is_none() {
+            self.sample_glass_backdrop();
+        }
+        self.compositor.glass_over_light.set(self.glass_over_light.filter(|_| want_glass));
         let glass_style = crate::render::tokens::GlassStyle::parse(&self.settings.appearance.glass_style);
-        let notch_theme = crate::render::tokens::NotchTheme::resolve(
-            &self.settings.appearance.theme_id,
-            &self.settings.appearance.accent_color,
-        );
+        let mut notch_theme = self.compositor.notch_theme(&self.settings.appearance);
         let glass_active = self
             .compositor
             .update_glass_backdrop(&pill, want_glass, glass_style, notch_theme.is_light);
+        if !glass_active {
+            // A solid shell keeps the ink of its own theme.
+            self.compositor.glass_over_light.set(None);
+            notch_theme = self.compositor.notch_theme(&self.settings.appearance);
+        }
 
         // Resolve cached album art GPU bitmap if SMTC provided an art hash.
         let art_bytes = self

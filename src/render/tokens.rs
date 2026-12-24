@@ -598,14 +598,18 @@ pub mod liquid_glass {
     pub const SATURATION_REGULAR: f32 = 1.45;
     pub const SATURATION_CLEAR: f32 = 1.65;
 
+    /// Saturation after the tone curve, which flattens colours channel by channel.
+    pub const VIVID: f32 = 1.9;
+
     /// Per-channel tone curve `(amplitude, exponent, offset)` of the desktop seen through the
     /// glass. Under white ink only bright areas are held back, under dark ink only dark ones are
-    /// lifted, so labels stay readable without a smoky tint.
+    /// lifted, so labels stay readable without a smoky tint. The curves follow the Dock's lens
+    /// glass behind text: its breath of white, then its luma limit (0.45) or floor (0.60).
     pub const fn tone_curve(light: bool) -> (f32, f32, f32) {
         if light {
-            (0.40, 1.0, 0.60)
+            (0.34, 1.8, 0.60)
         } else {
-            (0.44, 0.65, 0.0)
+            (0.383, 0.5, 0.05)
         }
     }
 
@@ -810,6 +814,17 @@ pub struct NotchTheme {
 }
 
 impl NotchTheme {
+    /// The palette over live glass. Neutral glass has no colour of its own, so like the Dock's it
+    /// takes dark or light ink from the desktop behind it (`over_light`); `None` means no glass.
+    pub fn resolve_over(theme_id: &str, accent_hex: &str, over_light: Option<bool>) -> Self {
+        let id = match (NotchThemeId::parse(theme_id), over_light) {
+            (NotchThemeId::Obsidian | NotchThemeId::Frost, Some(true)) => "frost",
+            (NotchThemeId::Obsidian | NotchThemeId::Frost, Some(false)) => "obsidian",
+            _ => theme_id,
+        };
+        Self::resolve(id, accent_hex)
+    }
+
     /// Resolve a complete, contrast-safe palette from `appearance.theme_id` and `appearance.accent_color`.
     pub fn resolve(theme_id: &str, accent_hex: &str) -> Self {
         let id = NotchThemeId::parse(theme_id);
@@ -856,8 +871,8 @@ impl NotchTheme {
                 glass_regular_bg: Rgba::hex(0xF2F6FB, 1.0),
                 glass_clear_bg: Rgba::hex(0xF7FAFE, 1.0),
                 frost_tint: Rgba::hex(0xFFFFFF, 1.0),
-                frost_alpha_regular: 0.22,
-                frost_alpha_clear: 0.15,
+                frost_alpha_regular: liquid_glass::FROST_LUMINANCE_REGULAR,
+                frost_alpha_clear: liquid_glass::FROST_LUMINANCE_CLEAR,
                 specular: Rgba::hex(0xFFFFFF, 1.0),
                 rim_bounce: Rgba::hex(0xB6C6DC, 1.0),
                 shell_wash: Rgba::hex(0xFFFFFF, 0.14),
@@ -1456,6 +1471,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn neutral_glass_follows_the_desktop_and_coloured_glass_keeps_its_theme() {
+        let light = |id, over| NotchTheme::resolve_over(id, "#60a5fa", over).is_light;
+        for id in ["obsidian", "frost"] {
+            assert!(light(id, Some(true)) && !light(id, Some(false)), "{id}");
+        }
+        assert!(!light("obsidian", None) && light("frost", None));
+        assert!(!light("midnight", Some(true)) && !light("custom", Some(true)));
     }
 
     #[test]
