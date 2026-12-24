@@ -262,7 +262,7 @@ pub const DOCK_THEMES: [DockThemeSwatch; 14] = [
 pub struct Row {
     pub label: &'static str,
     pub ctl: Ctl,
-    /// When `Some`, starts a new iOS Inset Grouped List card with this uppercase header
+    /// When `Some`, starts a new iOS Inset Grouped List card with this header
     /// (empty string starts a new card without a header).
     pub group: Option<&'static str>,
     /// Optional iOS colored squircle icon badge drawn on the left of the row label.
@@ -275,26 +275,6 @@ const fn row(label: &'static str, ctl: Ctl) -> Row {
 
 const fn group_row(group: &'static str, label: &'static str, ctl: Ctl) -> Row {
     Row { label, ctl, group: Some(group), badge: None }
-}
-
-const fn badged_row(
-    group: Option<&'static str>,
-    label: &'static str,
-    ctl: Ctl,
-    icon: Icon,
-    color: Rgba,
-) -> Row {
-    Row { label, ctl, group, badge: Some((icon, color)) }
-}
-
-const fn badged_toggle(
-    group: Option<&'static str>,
-    label: &'static str,
-    path: &'static str,
-    icon: Icon,
-    color: Rgba,
-) -> Row {
-    Row { label, ctl: Ctl::Toggle(path), group, badge: Some((icon, color)) }
 }
 
 const fn badged_preview_row(
@@ -862,46 +842,46 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
     let s = i18n::strings(lang);
     match section {
         Section::General => vec![
-            badged_row(Some(s.group_user_profile), s.row_display_name, Ctl::Text("/general/profileName", s.ph_your_name), Icon::Settings, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, s.row_avatar_image, Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF"), Icon::Camera, Rgba::hex(0x5E5CE6, 1.0)),
-            badged_toggle(Some(s.group_startup_size), s.row_start_with_windows, "/general/launchAtStartup", Icon::Storm, Rgba::hex(0x30D158, 1.0)),
+            group_row(s.group_user_profile, s.row_display_name, Ctl::Text("/general/profileName", s.ph_your_name)),
+            row(s.row_avatar_image, Ctl::FilePath("/general/profileAvatarPath", "PNG / JPG / GIF")),
+            group_row(s.group_startup_size, s.row_start_with_windows, Ctl::Toggle("/general/launchAtStartup")),
             row(s.row_notch_size, Ctl::Drop("/general/size", size_opts(lang))),
             toggle(s.row_minimal_idle_strip, "/general/minimal"),
             toggle(s.row_full_mascot_idle, "/general/mascotIdle"),
             toggle(s.row_compact_system_pulse, "/general/compactSysPulse"),
-            badged_row(Some(s.group_display_monitor), s.row_notch_screen, Ctl::Seg("/display/monitorMode", mode_opts(lang)), Icon::Brightness, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_display_monitor, s.row_notch_screen, Ctl::Seg("/display/monitorMode", mode_opts(lang))),
             row(s.row_monitor, Ctl::Monitor),
-            badged_toggle(Some(s.group_experience), s.row_neux_mascot, "/general/mascot", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            group_row(s.group_experience, s.row_neux_mascot, Ctl::Toggle("/general/mascot")),
             toggle(s.row_live_activities, "/general/liveActivities"),
             toggle(s.row_downloads_as_activities, "/general/downloadActivities"),
             toggle(s.row_local_api, "/general/localApi"),
-            badged_toggle(Some(s.group_clock_interaction), s.row_date_time, "/general/showClock", Icon::Timer, Rgba::hex(0xFF9F0A, 1.0)),
+            group_row(s.group_clock_interaction, s.row_date_time, Ctl::Toggle("/general/showClock")),
             row(s.row_ring_next_to_clock, Ctl::Drop("/general/statusRing", ring_opts(lang))),
             toggle(s.row_reminder_sounds, "/general/sound"),
             toggle(s.row_island_gestures, "/general/gestures"),
             toggle(s.row_context_awareness, "/general/contextAware"),
             toggle(s.row_hide_in_fullscreen, "/general/hideFullscreen"),
             toggle(s.row_hide_from_screenshots, "/general/hideFromCapture"),
-            badged_toggle(Some(s.group_theme_profiles), s.row_follow_windows_theme, "/general/followWindowsTheme", Icon::Sun, Rgba::hex(0xFFD60A, 1.0)),
-            badged_row(None, s.row_app_font, Ctl::Seg("/appearance/fontFamily", FONT_OPTS), Icon::Document, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, s.row_scenario_profile, Ctl::Seg("/general/scenarioProfile", scenario_opts(lang)), Icon::Grid, Rgba::hex(0x30D158, 1.0)),
+            group_row(s.group_theme_profiles, s.row_follow_windows_theme, Ctl::Toggle("/general/followWindowsTheme")),
+            row(s.row_app_font, Ctl::Seg("/appearance/fontFamily", FONT_OPTS)),
+            row(s.row_scenario_profile, Ctl::Seg("/general/scenarioProfile", scenario_opts(lang))),
             toggle(s.row_auto_gaming_mode_fullscreen, "/general/autoGamingMode"),
-            badged_row(Some(s.group_language), s.row_language, Ctl::Seg("/general/language", LANGUAGE_OPTS), Icon::Globe, Rgba::hex(0x5E5CE6, 1.0)),
-            badged_row(Some(s.group_backup_restore), s.row_backup_all_data, Ctl::Button(s.btn_backup_all_data, Action::BackupData), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, s.row_restore_backup, Ctl::Button(s.btn_restore_backup, Action::RestoreBackup), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            group_row(s.group_language, s.row_language, Ctl::Seg("/general/language", LANGUAGE_OPTS)),
+            group_row(s.group_backup_restore, s.row_backup_all_data, Ctl::Button(s.btn_backup_all_data, Action::BackupData)),
+            row(s.row_restore_backup, Ctl::Button(s.btn_restore_backup, Action::RestoreBackup)),
             row(s.info_backup_includes, Ctl::Info),
         ],
         Section::Dock => vec![
-            badged_toggle(Some(s.group_dock_island), s.row_enable_neux_dock, "/dock/enabled", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_dock_island, s.row_enable_neux_dock, Ctl::Toggle("/dock/enabled")),
             toggle(s.row_hide_windows_taskbar, "/dock/hide_windows_taskbar"),
             toggle(s.row_show_top_dynamic_island, "/general/islandEnabled"),
-            badged_row(Some(s.group_position_autohide), s.row_screen_edge, Ctl::Seg("/dock/edge", dock_edge_opts(lang)), Icon::External, Rgba::hex(0x30D158, 1.0)),
+            group_row(s.group_position_autohide, s.row_screen_edge, Ctl::Seg("/dock/edge", dock_edge_opts(lang))),
             row(s.row_active_monitors, Ctl::Seg("/dock/monitors", dock_monitor_opts(lang))),
             toggle(s.row_auto_hide, "/dock/auto_hide"),
             row(s.row_bar_size_preset, Ctl::Seg("/dock/bar_size", bar_size_preset_opts(lang))),
             slider(s.row_bar_height, "/dock/bar_size", 36.0, 80.0, 2.0, " px"),
             slider(s.row_floating_margin, "/dock/floating_margin", 0.0, 32.0, 1.0, " px"),
-            badged_toggle(Some(s.group_motion_interaction), s.row_hover_magnification, "/dock/hover_magnification", Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            group_row(s.group_motion_interaction, s.row_hover_magnification, Ctl::Toggle("/dock/hover_magnification")),
             slider(s.row_magnification_strength, "/dock/magnification_scale", 1.0, 2.0, 0.05, "x"),
             toggle(s.row_launch_bounce, "/dock/launch_bounce"),
             toggle(s.row_alt_tab_switcher, "/dock/alt_tab_switcher"),
@@ -910,11 +890,11 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             toggle(s.row_hover_live_thumbnails, "/dock/hover_live_previews"),
             toggle(s.row_24h_clock, "/dock/widgets/clock_24h"),
             toggle(s.row_show_seconds, "/dock/widgets/clock_seconds"),
-            badged_row(None, s.row_spotlight_hotkey, Ctl::Seg("/general/spotlightHotkey", SPOTLIGHT_HOTKEY_OPTS), Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
+            row(s.row_spotlight_hotkey, Ctl::Seg("/general/spotlightHotkey", SPOTLIGHT_HOTKEY_OPTS)),
             row(s.row_emergency_restore, Ctl::KeyValue("Ctrl + Alt + Shift + R")),
             group_row(s.group_dock_glass_optics, "", Ctl::ThemeGrid("/dock/glass/theme")),
-            badged_row(None, s.row_export_theme, Ctl::Button(s.btn_export_theme, Action::ExportTheme), Icon::External, Rgba::hex(0x0A84FF, 1.0)),
-            badged_row(None, s.row_import_theme, Ctl::Button(s.btn_import_theme, Action::ImportTheme), Icon::Folder, Rgba::hex(0x5E5CE6, 1.0)),
+            row(s.row_export_theme, Ctl::Button(s.btn_export_theme, Action::ExportTheme)),
+            row(s.row_import_theme, Ctl::Button(s.btn_import_theme, Action::ImportTheme)),
             group_slider(s.group_surface_optics, s.row_frost, "/dock/glass/frost", 0.0, 1.0, 0.02, ""),
             slider(s.row_refraction, "/dock/glass/refraction", 0.0, 1.0, 0.02, ""),
             slider(s.row_clarity, "/dock/glass/clarity", 0.0, 1.0, 0.02, ""),
@@ -923,7 +903,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             slider(s.row_opacity, "/dock/glass/opacity", 0.2, 1.0, 0.02, ""),
             group_row(s.group_accent_branding, s.row_accent_color, Ctl::Text("/dock/glass/accent_hex", "#RRGGBB")),
             row(s.row_custom_start_icon, Ctl::FilePath("/dock/glass/custom_start_icon", "PNG / GIF")),
-            badged_toggle(Some(s.group_dock_widgets), s.row_spotlight_search, "/dock/widgets/spotlight", Icon::Search, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_dock_widgets, s.row_spotlight_search, Ctl::Toggle("/dock/widgets/spotlight")),
             toggle(s.row_media_pill, "/dock/widgets/media_pill"),
             toggle(s.row_audio_reactive_wave, "/dock/widgets/audio_wave"),
             toggle(s.row_photo_gif_widget, "/general/photoGifEnabled"),
@@ -947,15 +927,15 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             row(s.info_drag_dock, Ctl::Info),
         ],
         Section::Notch => vec![
-            badged_row(Some(s.group_shape_liquid_glass), s.row_shape, Ctl::Seg("/appearance/notchStyle", style_opts(lang)), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            group_row(s.group_shape_liquid_glass, s.row_shape, Ctl::Seg("/appearance/notchStyle", style_opts(lang))),
             toggle(s.row_glass, "/appearance/glass"),
             row(s.row_glass_style, Ctl::Seg("/appearance/glassStyle", glass_style_opts(lang))),
             slider(s.row_glass_tint, "/appearance/glassTint", 0.0, 100.0, 1.0, "%"),
-            badged_row(Some(s.group_accent_branding), s.row_theme, Ctl::Seg("/appearance/themeId", theme_opts(lang)), Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
+            group_row(s.group_accent_branding, s.row_theme, Ctl::Seg("/appearance/themeId", theme_opts(lang))),
             row(s.row_accent_color, Ctl::Text("/appearance/accentColor", "#RRGGBB")),
             slider(s.row_corner_radius, "/appearance/cornerRadiusScale", 0.5, 2.0, 0.05, "x"),
             row(s.row_open_the_notch, Ctl::Seg("/appearance/openClick", open_opts(lang))),
-            badged_toggle(Some(s.group_visual_effects_motion), s.row_page_icons, "/appearance/pageIcons", Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_visual_effects_motion, s.row_page_icons, Ctl::Toggle("/appearance/pageIcons")),
             toggle(s.row_idle_micro_progress, "/appearance/idleProgressStrip"),
             toggle(s.row_context_rim_glow, "/appearance/contextRimGlow"),
             toggle(s.row_mascot_moods, "/appearance/mascotMoods"),
@@ -966,7 +946,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             toggle(s.row_reduce_motion, "/appearance/reducedMotion"),
             badged_preview_row(Some(s.group_preview_studio), s.row_volume_hud, s.btn_preview, PreviewKind::VolumeHud, Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
             badged_preview_row(None, s.row_bluetooth_device_card, s.btn_preview, PreviewKind::BluetoothCard, Icon::Bluetooth, Rgba::hex(0x5E5CE6, 1.0)),
-            badged_preview_row(None, s.row_magsafe_charging_card, s.btn_preview, PreviewKind::ChargingCard, Icon::Storm, Rgba::hex(0x30D158, 1.0)),
+            badged_preview_row(None, s.row_magsafe_charging_card, s.btn_preview, PreviewKind::ChargingCard, Icon::BatteryCharging(7), Rgba::hex(0x30D158, 1.0)),
             badged_preview_row(None, s.row_download_live_activity, s.btn_preview, PreviewKind::DownloadActivity, Icon::External, Rgba::hex(0x64D2FF, 1.0)),
             badged_preview_row(None, s.row_prayer_time_card, s.btn_preview, PreviewKind::PrayerCard, Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
             badged_preview_row(None, s.row_notification_banner, s.btn_preview, PreviewKind::Notification, Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
@@ -974,7 +954,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             badged_preview_row(None, s.row_color_picker, s.btn_pick, PreviewKind::ColorPicker, Icon::WaterDrop, Rgba::hex(0xFF375F, 1.0)),
             badged_preview_row(None, s.row_quick_mirror, s.btn_toggle, PreviewKind::QuickMirror, Icon::Camera, Rgba::hex(0x30D158, 1.0)),
             badged_preview_row(None, s.row_caffeine, s.btn_toggle, PreviewKind::CaffeineToggle, Icon::Sun, Rgba::hex(0xFF9F0A, 1.0)),
-            badged_toggle(Some(s.group_notch_alerts), s.row_enable_notch_notifications, "/general/notchAlerts", Icon::Bell, Rgba::hex(0xFF453A, 1.0)),
+            group_row(s.group_notch_alerts, s.row_enable_notch_notifications, Ctl::Toggle("/general/notchAlerts")),
             toggle(s.row_prayer_reminders, "/prayer/reminder"),
             toggle(s.row_prayer_10min_early, "/prayer/earlyReminder"),
             toggle(s.row_water_reminders, "/water/enabled"),
@@ -983,7 +963,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             toggle(s.row_windows_notifications, "/today/notifications"),
             toggle(s.row_focus_summary, "/pomodoro/focusSummary"),
             row(s.info_hidden_pages_alerts, Ctl::Info),
-            badged_toggle(Some(s.group_hud_popups), s.row_volume, "/hud/volume", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_hud_popups, s.row_volume, Ctl::Toggle("/hud/volume")),
             toggle(s.row_brightness, "/hud/brightness"),
             toggle(s.row_hide_windows_osd, "/hud/hideWindowsOsd"),
             row(s.row_volume_key_step, Ctl::Seg("/hud/volumeStep", VOLUME_STEP_OPTS)),
@@ -996,7 +976,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             row(s.info_drag_page, Ctl::Info),
         ],
         Section::Media => vec![
-            badged_toggle(Some(s.group_music_lyrics), s.row_show_lyrics, "/music/showLyrics", Icon::MusicNote, Rgba::hex(0xFF375F, 1.0)),
+            group_row(s.group_music_lyrics, s.row_show_lyrics, Ctl::Toggle("/music/showLyrics")),
             toggle(s.row_compact_lyrics, "/music/compactLyrics"),
             row(s.row_lyrics_earlier, Ctl::Seg("/music/lyricsEarlier", lead_opts(lang))),
             group_row(s.group_lyrics, s.row_lyrics_display_mode, Ctl::Seg("/music/lyricsDisplayMode", lyrics_display_mode_opts(lang))),
@@ -1009,10 +989,10 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             slider(s.row_duration_tolerance, "/music/durationToleranceSecs", 1.0, 15.0, 1.0, " s"),
             toggle(s.row_unsynced_fallback, "/music/unsyncedFallback"),
             slider(s.row_romaji_opacity, "/music/romajiOpacityPct", 30.0, 100.0, 5.0, " %"),
-            badged_toggle(Some(s.group_audio), s.row_audio_output_switcher, "/music/audioSwitcher", Icon::Volume, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_audio, s.row_audio_output_switcher, Ctl::Toggle("/music/audioSwitcher")),
         ],
         Section::Productivity => vec![
-            badged_row(Some(s.group_shortcuts), "Slot 1", Ctl::Drop("/shortcuts/tiles/0", shortcut_opts(lang)), Icon::Sparkle, Rgba::hex(0x5E5CE6, 1.0)),
+            group_row(s.group_shortcuts, "Slot 1", Ctl::Drop("/shortcuts/tiles/0", shortcut_opts(lang))),
             row("Slot 2", Ctl::Drop("/shortcuts/tiles/1", shortcut_opts(lang))),
             row("Slot 3", Ctl::Drop("/shortcuts/tiles/2", shortcut_opts(lang))),
             row("Slot 4", Ctl::Drop("/shortcuts/tiles/3", shortcut_opts(lang))),
@@ -1026,13 +1006,13 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             row(s.row_prev_next_track, Ctl::KeyValue(s.kv_swipe_lr)),
             row(s.row_ask_neux_hold, Ctl::KeyValue(s.kv_hold_550ms)),
             row(s.row_switch_pages, Ctl::KeyValue(s.kv_scroll_wheel)),
-            badged_toggle(Some(s.group_shelf_clipboard), s.row_clear_shelf_startup, "/shelf/clearOnStartup", Icon::Folder, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_shelf_clipboard, s.row_clear_shelf_startup, Ctl::Toggle("/shelf/clearOnStartup")),
             toggle(s.row_clipboard_history, "/shelf/clipboardEnabled"),
             slider(s.row_max_clipboard_items, "/shelf/clipboardMax", 5.0, 50.0, 1.0, ""),
             toggle(s.row_keep_history_after_restart, "/shelf/clipboardKeep"),
             toggle(s.row_smart_clipboard, "/shelf/smartClipboard"),
             toggle(s.row_screenshot_pill, "/shelf/screenshotPill"),
-            badged_toggle(Some(s.group_todo_calendar), s.row_remind_at_start, "/todo/remindStart", Icon::CheckboxChecked, Rgba::hex(0xFF9F0A, 1.0)),
+            group_row(s.group_todo_calendar, s.row_remind_at_start, Ctl::Toggle("/todo/remindStart")),
             toggle(s.row_remind_at_end, "/todo/remindEnd"),
             row(s.row_snooze, Ctl::Seg("/todo/snoozeMin", snooze_opts(lang))),
             toggle(s.row_ordered_tasks, "/todo/ordered"),
@@ -1040,27 +1020,27 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             row(s.row_default_calendar_view, Ctl::Seg("/todo/calendarWeek", view_opts(lang))),
             row(s.row_calendar_ics_link, Ctl::Text("/todo/calendarIcsUrl", "https://\u{2026}")),
             toggle(s.row_meeting_countdown, "/todo/meetingCountdown"),
-            badged_row(Some(s.group_pomodoro), s.row_focus, Ctl::Slider { path: "/pomodoro/focusMin", min: 5.0, max: 90.0, step: 5.0, suffix: " min" }, Icon::Timer, Rgba::hex(0xFF453A, 1.0)),
+            group_row(s.group_pomodoro, s.row_focus, Ctl::Slider { path: "/pomodoro/focusMin", min: 5.0, max: 90.0, step: 5.0, suffix: " min" }),
             slider(s.row_short_break, "/pomodoro/shortBreakMin", 1.0, 30.0, 1.0, " min"),
             slider(s.row_long_break, "/pomodoro/longBreakMin", 5.0, 60.0, 5.0, " min"),
             toggle(s.row_smart_flow_mode, "/pomodoro/flowMode"),
             toggle(s.row_mute_popups_flow, "/pomodoro/flowMuteNotifications"),
             toggle(s.row_focus_summary, "/pomodoro/focusSummary"),
-            badged_toggle(Some(s.group_today_notifications), s.row_show_notifications, "/today/notifications", Icon::Bell, Rgba::hex(0x30D158, 1.0)),
+            group_row(s.group_today_notifications, s.row_show_notifications, Ctl::Toggle("/today/notifications")),
             toggle(s.row_show_message_preview, "/today/notificationPreview"),
-            badged_toggle(Some(s.group_water), s.row_water_reminders, "/water/enabled", Icon::WaterDrop, Rgba::hex(0x64D2FF, 1.0)),
+            group_row(s.group_water, s.row_water_reminders, Ctl::Toggle("/water/enabled")),
             slider(s.row_daily_goal, "/water/goalMl", 1000.0, 4000.0, 250.0, " ml"),
             slider(s.row_bottle_size, "/water/bottleMl", 100.0, 1000.0, 50.0, " ml"),
             slider(s.row_active_from, "/water/startHour", 0.0, 23.0, 1.0, " h"),
             slider(s.row_active_until, "/water/endHour", 0.0, 23.0, 1.0, " h"),
         ],
         Section::Widgets => vec![
-            badged_row(Some(s.group_widgets_weather), s.row_left_widget, Ctl::Drop("/widgets/left", widget_opts(lang)), Icon::Cloud, Rgba::hex(0x30D158, 1.0)),
+            group_row(s.group_widgets_weather, s.row_left_widget, Ctl::Drop("/widgets/left", widget_opts(lang))),
             row(s.row_right_widget, Ctl::Drop("/widgets/right", widget_opts(lang))),
             row(s.row_world_clock_city_1, Ctl::Drop("/widgets/worldClockCities/0", CITY_OPTS)),
             row(s.row_world_clock_city_2, Ctl::Drop("/widgets/worldClockCities/1", CITY_OPTS)),
             row(s.row_countdown_event, Ctl::Drop("/widgets/countdownEvent", event_opts(lang))),
-            badged_toggle(Some(s.group_prayer), s.row_prayer_times, "/prayer/enabled", Icon::Moon, Rgba::hex(0xFFD60A, 1.0)),
+            group_row(s.group_prayer, s.row_prayer_times, Ctl::Toggle("/prayer/enabled")),
             row(s.row_location, Ctl::Seg("/prayer/locationMode", loc_opts(lang))),
             row(s.row_city, Ctl::Text("/prayer/city", "Jakarta")),
             row(s.row_calculation_method, Ctl::Drop("/prayer/method", method_opts(lang))),
@@ -1073,7 +1053,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             slider(s.row_ashar_adjustment, "/prayer/adjustments/ashar", -30.0, 30.0, 1.0, " min"),
             slider(s.row_maghrib_adjustment, "/prayer/adjustments/maghrib", -30.0, 30.0, 1.0, " min"),
             slider(s.row_isya_adjustment, "/prayer/adjustments/isya", -30.0, 30.0, 1.0, " min"),
-            badged_row(Some(s.group_ask_neux), s.row_provider, Ctl::Seg("/askXarr/provider", PROVIDER_OPTS), Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
+            group_row(s.group_ask_neux, s.row_provider, Ctl::Seg("/askXarr/provider", PROVIDER_OPTS)),
             row(s.row_gemini_api_key, Ctl::ApiKey(KeyTarget::Gemini)),
             row(s.row_gemini_model, Ctl::Drop("/askXarr/model", MODEL_OPTS)),
             row(s.row_ollama_base_url, Ctl::Text("/askXarr/ollamaUrl", "http://localhost:11434")),
@@ -1091,7 +1071,7 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             row(s.row_tagline_about, Ctl::Info),
             row(s.info_kanji_credit, Ctl::Info),
             row(s.row_show_welcome_tour, Ctl::Button(s.btn_show_welcome_tour, Action::ShowOnboarding)),
-            badged_toggle(Some(s.group_updates), s.row_check_updates_auto, "/updates/autoCheck", Icon::External, Rgba::hex(0x0A84FF, 1.0)),
+            group_row(s.group_updates, s.row_check_updates_auto, Ctl::Toggle("/updates/autoCheck")),
             toggle(s.row_auto_install_updates, "/updates/autoInstall"),
             row(s.row_update_channel, Ctl::Seg("/updates/channel", channel_opts(lang))),
             row(s.row_check_updates, Ctl::Button(s.btn_check_now, Action::CheckUpdates)),
@@ -1499,7 +1479,7 @@ pub fn layout_cards(rows: &[Row], lay: &[RowLayout]) -> Vec<CardGroup> {
         let bottom = last.y + last.h;
         cards.push(CardGroup {
             header,
-            header_y: top - 19.0,
+            header_y: top - 23.0,
             start_row: start,
             end_row: end,
             rect: Rect::new(x, top, w, bottom - top),
@@ -1894,8 +1874,8 @@ mod tests {
     fn media_section_has_lyrics_group_and_controls() {
         let rs = rows(Section::Media);
         let groups: Vec<&str> = rs.iter().filter_map(|r| r.group).collect();
-        assert_eq!(groups, vec!["MUSIC & LYRICS", "LYRICS", "AUDIO"]);
-        let idx = rs.iter().position(|r| r.group == Some("LYRICS")).unwrap();
+        assert_eq!(groups, vec!["Music & lyrics", "Lyrics", "Audio"]);
+        let idx = rs.iter().position(|r| r.group == Some("Lyrics")).unwrap();
         let lyrics = &rs[idx..idx + 10];
         assert!(matches!(
             lyrics[0].ctl,
@@ -2350,7 +2330,6 @@ mod tests {
             .find(|r| matches!(r.ctl, Ctl::Seg("/appearance/fontFamily", _)))
             .expect("missing App font selector in General");
         assert_eq!(font_row.label, "App font");
-        assert!(font_row.badge.is_some());
         if let Ctl::Seg(_, opts) = font_row.ctl {
             assert_eq!(
                 opts,
@@ -2472,7 +2451,7 @@ mod tests {
         assert_eq!(backup_idx, lang_idx + 1);
         assert_eq!(restore_idx, backup_idx + 1);
         assert_eq!(info_idx, restore_idx + 1);
-        assert_eq!(rs[backup_idx].group, Some("BACKUP & RESTORE"));
+        assert_eq!(rs[backup_idx].group, Some("Backup & restore"));
         assert_eq!(rs[restore_idx].group, None);
         assert_eq!(rs[info_idx].group, None);
         assert!(matches!(rs[info_idx].ctl, Ctl::Info));
@@ -2481,7 +2460,7 @@ mod tests {
 
         let about = rows(Section::About);
         assert!(!about.iter().any(|r| matches!(r.ctl, Ctl::Button(_, Action::BackupData | Action::RestoreBackup))));
-        assert!(!about.iter().any(|r| r.group == Some("BACKUP & RESTORE")));
+        assert!(!about.iter().any(|r| r.group == Some("Backup & restore")));
 
         let (lay, _) = layout_rows(&rs);
         let n = |_i: usize| 0usize;

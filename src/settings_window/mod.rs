@@ -10,7 +10,6 @@ pub mod hero_preview;
 pub mod sections;
 
 use std::cell::{Cell, RefCell};
-use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,13 +21,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1,
     ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
+    D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
     D2D1_STROKE_STYLE_PROPERTIES1,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0};
@@ -390,7 +389,7 @@ fn build_fmts(fonts: &ResolvedFonts, dw: &IDWriteFactory) -> Result<Fmts, String
         small: fonts.create_text_format(dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
         small_right: fonts.create_text_format(dw, L::FONT_SMALL, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
         small_center: fonts.create_text_format(dw, 10.5, 500, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-        group_header: fonts.create_text_format(dw, 11.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+        group_header: fonts.create_text_format(dw, 13.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
         title: fonts.create_text_format(dw, L::FONT_TITLE, 700, DWRITE_TEXT_ALIGNMENT_LEADING)?,
     })
 }
@@ -2247,98 +2246,6 @@ impl Win {
         }
     }
 
-    /// Draw a rounded rectangle with a crisp 135-deg diagonal Liquid Glass specular rim.
-    fn stroke_diagonal_rim(&self, p: &Painter, r: Rect, radius: f32, width: f32) {
-        if self.hc_palette.active {
-            p.stroke_rr(r, radius, self.hc_palette.window_text, width);
-            return;
-        }
-        if p.pal.is_light {
-            p.stroke_rr(r, radius, Rgba::hex(0x000000, 0.10), width);
-            return;
-        }
-        let half = width * 0.5;
-        let rr = D2D1_ROUNDED_RECT {
-            rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
-                left: r.x + half,
-                top: r.y + half,
-                right: r.right() - half,
-                bottom: r.bottom() - half,
-            },
-            radiusX: (radius - half).max(0.0),
-            radiusY: (radius - half).max(0.0),
-        };
-        let stops = [
-            D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.28).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 0.5, color: Rgba::hex(0xFFFFFF, 0.06).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xD2EBFF, 0.16).to_d2d() },
-        ];
-        unsafe {
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: D2D_POINT_2F { x: r.x, y: r.y },
-                    endPoint: D2D_POINT_2F { x: r.right(), y: r.bottom() },
-                };
-                if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                    p.ctx.DrawRoundedRectangle(&rr, &grad, width, None);
-                    return;
-                }
-            }
-        }
-        p.stroke_rr(r, radius, Rgba::hex(0xFFFFFF, 0.18), width);
-    }
-
-    /// Draw a top-heavy 1 px specular border around an iOS Inset Grouped List card.
-    fn stroke_card_specular(&self, p: &Painter, r: Rect, radius: f32) {
-        if self.hc_palette.active {
-            p.stroke_rr(r, radius, self.hc_palette.window_text, 1.0);
-            return;
-        }
-        if p.pal.is_light {
-            p.stroke_rr(r, radius, p.pal.card_border, 1.0);
-            return;
-        }
-        let half = 0.5;
-        let rr = D2D1_ROUNDED_RECT {
-            rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
-                left: r.x + half,
-                top: r.y + half,
-                right: r.right() - half,
-                bottom: r.bottom() - half,
-            },
-            radiusX: (radius - half).max(0.0),
-            radiusY: (radius - half).max(0.0),
-        };
-        let stops = [
-            D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.13).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 0.35, color: Rgba::hex(0xFFFFFF, 0.07).to_d2d() },
-            D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xFFFFFF, 0.04).to_d2d() },
-        ];
-        unsafe {
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: D2D_POINT_2F { x: r.x, y: r.y },
-                    endPoint: D2D_POINT_2F { x: r.x, y: r.bottom() },
-                };
-                if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                    p.ctx.DrawRoundedRectangle(&rr, &grad, 1.0, None);
-                    return;
-                }
-            }
-        }
-        p.stroke_rr(r, radius, Rgba::hex(0xFFFFFF, 0.07), 1.0);
-    }
-
     /// Floating Inset Liquid Glass Sidebar (macOS Tahoe / iPadOS 26 style):
     /// rounded glass panel inset 10 px from left/top/bottom, traffic lights, search bar,
     /// Apple-ID-style Neux identity card, and scrollable category list.
@@ -2353,7 +2260,7 @@ impl Win {
             p.fill_rr(
                 Rect::new(sb.x - 1.0, sb.y + 3.0, sb.w + 2.0, sb.h + 2.0),
                 rad + 1.0,
-                Rgba::hex(0x000000, 0.24),
+                Rgba::hex(0x000000, if p.pal.is_light { 0.06 } else { 0.24 }),
             );
         }
 
@@ -2365,55 +2272,7 @@ impl Win {
         };
         p.fill_rr(sb, rad, fill);
 
-        // Top inner glass gloss gradient clipped to the floating sidebar shape.
-        if !self.hc_palette.active {
-            let rr = D2D1_ROUNDED_RECT {
-                rect: sb.to_d2d(),
-                radiusX: rad,
-                radiusY: rad,
-            };
-            unsafe {
-                if let Ok(clip_geom) = p.factory.CreateRoundedRectangleGeometry(&rr) {
-                    let geom: ID2D1Geometry = clip_geom.into();
-                    let params = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: sb.to_d2d(),
-                        geometricMask: ManuallyDrop::new(Some(geom)),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: Matrix3x2::identity(),
-                        opacity: 1.0,
-                        opacityBrush: ManuallyDrop::new(None),
-                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                    };
-                    p.ctx.PushLayer(&params, None);
-                    let _ = ManuallyDrop::into_inner(params.geometricMask);
-                    let _ = ManuallyDrop::into_inner(params.opacityBrush);
-
-                    let gloss_stops = [
-                        D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0xFFFFFF, 0.12).to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 0.45, color: Rgba::hex(0xFFFFFF, 0.025).to_d2d() },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0xFFFFFF, 0.0).to_d2d() },
-                    ];
-                    if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                        p.ctx,
-                        &gloss_stops,
-                        D2D1_GAMMA_2_2,
-                        D2D1_EXTEND_MODE_CLAMP,
-                    ) {
-                        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                            startPoint: D2D_POINT_2F { x: sb.x, y: sb.y },
-                            endPoint: D2D_POINT_2F { x: sb.x, y: sb.y + 180.0 },
-                        };
-                        if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                            p.ctx.FillRectangle(&Rect::new(sb.x, sb.y, sb.w, 180.0).to_d2d(), &grad);
-                        }
-                    }
-                    p.ctx.PopLayer();
-                }
-            }
-        }
-
-        // Crisp 135-deg diagonal specular rim around the floating sidebar.
-        self.stroke_diagonal_rim(p, sb, rad, 1.0);
+        p.stroke_rr(sb, rad, p.pal.card_border, 1.0);
 
         // macOS / iPadOS Traffic-Light Window Controls (top-left inside floating sidebar).
         let (cr, mr) = (close_rect(), min_rect());
@@ -2527,7 +2386,6 @@ impl Win {
         } else {
             let badge_bounds = (badge_r.x, badge_r.y, badge_r.right(), badge_r.bottom());
             p.squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0x1D2848, 1.0));
-            p.stroke_squircle(badge_bounds, [9.0; 4], 0.0, Rgba::hex(0xFFFFFF, 0.22), 0.75);
         }
         if self.hc_palette.active {
             p.stroke_rr(badge_r, 9.0, self.hc_palette.window_text, 1.0);
@@ -2751,10 +2609,6 @@ impl Win {
             pal.canvas_bg
         };
         p.fill_rr(Rect::new(0.0, 0.0, L::WIN_W, L::WIN_H), 0.0, canvas_bg);
-        if backdrop {
-            let top_rim = if pal.is_light { Rgba::hex(0x000000, 0.08) } else { Rgba::hex(0xFFFFFF, 0.16) };
-            p.line(0.0, 0.5, L::WIN_W, 0.5, top_rim, 1.0);
-        }
 
         // Left: Floating Inset Liquid Glass Sidebar.
         self.draw_floating_sidebar(&p);
@@ -2844,16 +2698,15 @@ impl Win {
             return;
         }
 
-        // Pass 1: iOS Inset Grouped List cards, uppercase group headers, and inset dividers.
+        // Pass 1: iOS Inset Grouped List cards and group headers (plus dividers in High Contrast).
         let cards = sections::layout_cards(&self.rows, &self.lay);
         for card in &cards {
             if let Some(hdr) = card.header {
-                let upper = hdr.to_ascii_uppercase();
                 p.text(
-                    &upper,
+                    hdr,
                     Rect::new(card.rect.x + sections::CARD_PAD_X, card.header_y, card.rect.w - sections::CARD_PAD_X, 16.0),
                     &p.f.group_header,
-                    p.pal.text_dim,
+                    p.pal.text_primary,
                 );
             }
             let card_fill = if self.backdrop_active && !self.hc_palette.active {
@@ -2862,7 +2715,7 @@ impl Win {
                 p.pal.card_bg
             };
             p.fill_rr(card.rect, sections::CARD_RADIUS, card_fill);
-            self.stroke_card_specular(p, card.rect, sections::CARD_RADIUS);
+            p.stroke_rr(card.rect, sections::CARD_RADIUS, p.pal.card_border, 1.0);
             // Inset horizontal dividers between rows inside the card (never below the last row).
             for row_idx in card.start_row..card.end_row.saturating_sub(1) {
                 let div_y = self.lay[row_idx].y + self.lay[row_idx].h;
@@ -2984,8 +2837,8 @@ impl Win {
                     }
                     let hs = matches!(hover, Some(Hit::KeySave(_)));
                     let hr = matches!(hover, Some(Hit::KeyRemove(_)));
-                    p.button(save, t.save, hs, !self.hc_palette.active, false);
-                    p.button(remove, t.remove, hr, false, !self.hc_palette.active);
+                    p.button(save, t.save, hs, focused && !self.key_buf.is_empty() && !self.hc_palette.active, false);
+                    p.button(remove, t.remove, hr, false, saved && !self.hc_palette.active);
                     continue;
                 }
                 _ => {}
@@ -3885,6 +3738,21 @@ pub(crate) fn render_sections_for_test(mut each: impl FnMut(&str)) {
             w.render();
         });
         each(section.title());
+        // The rest of the page, each screenful with the next live preview.
+        for page in 1..=3 {
+            WIN.with(|c| {
+                let mut win = c.borrow_mut();
+                let w = win.as_mut().expect("settings window is open");
+                let modes = hero_preview::switcher_labels(section).len();
+                let idx = SECTIONS.iter().position(|s| *s == section).unwrap_or(0);
+                w.hero_modes[idx] = page.min(modes - 1);
+                w.preview_mode = PreviewMode::from_index(page + 1).unwrap_or(PreviewMode::Idle);
+                w.scroll += sections::scroll_view_height(false) - 40.0;
+                w.scroll_target = w.scroll;
+                w.render();
+            });
+            each(&format!("{}_{page}", section.title()));
+        }
     }
 }
 

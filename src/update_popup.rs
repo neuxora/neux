@@ -2,27 +2,23 @@
 //!
 //! Renders a standalone Direct2D + DirectWrite + DirectComposition window with a vibrant hero
 //! header, version transition pill, formatted release notes card, live streaming download progress
-//! bar, and `Skip This Version` / `Later` / `Update Now` actions.
+//! bar, and `Skip this version` / `Later` / `Update now` actions.
 
 use std::cell::{Cell, RefCell};
-use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use windows::core::{w, Interface, PCWSTR};
-use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1, ID2D1Geometry,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1,
+    ID2D1SolidColorBrush,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_INTERPOLATION_MODE_LINEAR,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -338,7 +334,7 @@ impl PopupGfx {
                 small: fonts.create_text_format(&dw, 11.5, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 small_right: fonts.create_text_format(&dw, 11.5, 400, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 small_center: fonts.create_text_format(&dw, 11.0, 600, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                group_header: fonts.create_text_format(&dw, 10.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                group_header: fonts.create_text_format(&dw, 13.0, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 title: fonts.create_text_format(&dw, 17.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             };
 
@@ -585,9 +581,8 @@ impl PopupWin {
         };
         p.fill_rr(Rect::new(0.0, 0.0, POPUP_W, POPUP_H), 0.0, canvas_bg);
 
-        // 1. Top vibrant gradient hero header (86px).
-        let hero = Rect::new(0.0, 0.0, POPUP_W, HERO_H);
-        self.draw_hero_header(&p, hero);
+        // 1. Logo, title and version.
+        self.draw_header(&p);
 
         // 2. Release notes card in the middle.
         let card = notes_card_rect();
@@ -596,17 +591,17 @@ impl PopupWin {
         p.stroke_rr(card, 14.0, pal.card_border, 1.0);
         p.text(
             t.update_whats_new,
-            Rect::new(card.x + 14.0, card.y + 10.0, card.w - 28.0, 14.0),
+            Rect::new(card.x + 14.0, card.y + 10.0, card.w - 28.0, 18.0),
             &p.f.group_header,
-            pal.text_dim,
+            pal.text_primary,
         );
         for (i, line) in self.notes_lines.iter().enumerate() {
-            let y = card.y + 28.0 + i as f32 * 20.0;
+            let y = card.y + 32.0 + i as f32 * 20.0;
             p.text(
                 line,
                 Rect::new(card.x + 14.0, y, card.w - 28.0, 18.0),
                 &p.f.small,
-                pal.text_primary,
+                pal.text_secondary,
             );
         }
 
@@ -696,71 +691,7 @@ impl PopupWin {
         }
     }
 
-    fn draw_hero_header(&self, p: &Painter, area: Rect) {
-        let rr = D2D1_ROUNDED_RECT {
-            rect: area.to_d2d(),
-            radiusX: 0.0,
-            radiusY: 0.0,
-        };
-        let mut clipped = false;
-        unsafe {
-            if let Ok(clip_geom) = p.factory.CreateRoundedRectangleGeometry(&rr) {
-                let geom: ID2D1Geometry = clip_geom.into();
-                let params = D2D1_LAYER_PARAMETERS1 {
-                    contentBounds: area.to_d2d(),
-                    geometricMask: ManuallyDrop::new(Some(geom)),
-                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform: Matrix3x2::identity(),
-                    opacity: 1.0,
-                    opacityBrush: ManuallyDrop::new(None),
-                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                };
-                p.ctx.PushLayer(&params, None);
-                let _ = ManuallyDrop::into_inner(params.geometricMask);
-                let _ = ManuallyDrop::into_inner(params.opacityBrush);
-                clipped = true;
-            }
-            let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x0F172A, 1.0).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 0.45, color: Rgba::hex(0x312E81, 1.0).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0x1D4ED8, 1.0).to_d2d() },
-            ];
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                    endPoint: D2D_POINT_2F { x: area.w, y: area.h },
-                };
-                if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                    p.ctx.FillRectangle(&area.to_d2d(), &grad);
-                }
-            }
-            let orb_stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: Rgba::hex(0x38BDF8, 0.50).to_d2d() },
-                D2D1_GRADIENT_STOP { position: 1.0, color: Rgba::hex(0x38BDF8, 0.0).to_d2d() },
-            ];
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &orb_stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: D2D_POINT_2F { x: area.w * 0.82, y: area.h * 0.25 },
-                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                    radiusX: 160.0,
-                    radiusY: 80.0,
-                };
-                if let Ok(rad) = p.ctx.CreateRadialGradientBrush(&props, None, &coll) {
-                    p.ctx.FillRectangle(&area.to_d2d(), &rad);
-                }
-            }
-        }
-
+    fn draw_header(&self, p: &Painter) {
         // Close traffic-light dot top-left.
         let cr = close_btn_rect();
         let (cx, cy) = (cr.x + cr.w * 0.5, cr.y + cr.h * 0.5);
@@ -795,7 +726,7 @@ impl PopupWin {
             i18n::strings(lang).update_title,
             Rect::new(94.0, 20.0, POPUP_W - 110.0, 24.0),
             &p.f.title,
-            Rgba::hex(0xFFFFFF, 0.98),
+            p.pal.text_primary,
         );
         let beta = if self.info.prerelease { " (Beta)" } else { "" };
         let ver_label = format!(
@@ -803,16 +734,7 @@ impl PopupWin {
             env!("CARGO_PKG_VERSION"),
             self.info.version
         );
-        let pill_w = (ver_label.len() as f32 * 6.8 + 20.0).clamp(112.0, 210.0);
-        let pill = Rect::new(94.0, 48.0, pill_w, 21.0);
-        p.fill_rr(pill, 10.5, Rgba::hex(0x000000, 0.40));
-        p.stroke_rr(pill, 10.5, Rgba::hex(0xFFFFFF, 0.24), 0.75);
-        p.text(&ver_label, pill, &p.f.small_center, Rgba::hex(0xFFFFFF, 0.96));
-
-        p.line(0.0, area.h - 0.5, area.w, area.h - 0.5, Rgba::hex(0xFFFFFF, 0.14), 1.0);
-        if clipped {
-            unsafe { p.ctx.PopLayer() };
-        }
+        p.text(&ver_label, Rect::new(94.0, 47.0, POPUP_W - 110.0, 18.0), &p.f.label, p.pal.text_dim);
     }
 }
 
@@ -1161,6 +1083,6 @@ mod tests {
             vec![DEFAULT_NOTES.to_string()]
         );
         assert_eq!(i18n::strings(Language::Id).update_now, "Perbarui");
-        assert_eq!(i18n::strings(Language::Id).update_skip_version, "Lewati Versi Ini");
+        assert_eq!(i18n::strings(Language::Id).update_skip_version, "Lewati versi ini");
     }
 }

@@ -1309,7 +1309,7 @@ pub mod settings_d4 {
     /// Floating sidebar glass surface fill over DWM Acrylic.
     pub const SIDEBAR_GLASS_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.055);
     /// Inset Grouped List card fill (`#1C1C22` at 82% alpha over DWM Acrylic).
-    pub const CARD_FILL: Rgba = Rgba::hex(0x1C1C22, 0.82);
+    pub const CARD_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.065);
     /// macOS / iPadOS traffic light colors.
     pub const TRAFFIC_CLOSE: Rgba = Rgba::hex(0xFF5F57, 1.0);
     pub const TRAFFIC_MIN: Rgba = Rgba::hex(0xFEBC2E, 1.0);
