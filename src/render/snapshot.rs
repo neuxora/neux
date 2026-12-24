@@ -129,7 +129,7 @@ fn desktop(w: usize, h: usize, bright: bool) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// What the live backdrop brush makes of `desktop`: blur, saturation, tone curve, saturation.
+/// What the live backdrop brush makes of `desktop`: blur, saturation, veil.
 fn through_glass(desktop: &[[f32; 3]], w: usize, h: usize, style: GlassStyle, light: bool) -> Vec<[f32; 3]> {
     let (sigma, saturation) = style.backdrop_blur();
     let r = (sigma * 2.5) as isize;
@@ -151,17 +151,12 @@ fn through_glass(desktop: &[[f32; 3]], w: usize, h: usize, style: GlassStyle, li
             })
             .collect()
     };
-    let (amplitude, exponent, offset) = tokens::liquid_glass::tone_curve(light);
     blur(&blur(desktop, 1, 0), 0, 1)
         .into_iter()
         .map(|c| {
             let luma = 0.213 * c[0] + 0.715 * c[1] + 0.072 * c[2];
-            let toned = c.map(|v| {
-                let v = (luma + (v - luma) * saturation).clamp(0.0, 1.0);
-                (amplitude * v.powf(exponent) + offset).clamp(0.0, 1.0)
-            });
-            let luma = 0.213 * toned[0] + 0.715 * toned[1] + 0.072 * toned[2];
-            toned.map(|v| (luma + (v - luma) * tokens::liquid_glass::VIVID).clamp(0.0, 1.0))
+            let vivid = c.map(|v| (luma + (v - luma) * saturation).clamp(0.0, 1.0));
+            tokens::liquid_glass::through_veil(vivid, light)
         })
         .collect()
 }
@@ -188,6 +183,133 @@ fn settings_for(theme_id: &str) -> SettingsState {
     s
 }
 
+/// The real thing: the live backdrop brush over a window painted with a desktop, read back from
+/// the screen. Shows two small windows for a few seconds.
+#[test]
+#[ignore = "shows windows and writes PNGs for visual review"]
+fn visual_qa_glass_live() {
+    use windows::Win32::Graphics::Gdi::*;
+    isolate_app_data("glass-live");
+    // Screen reads need real pixels.
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    let (x, y, w, h) = (200, 500, 740i32, 170i32);
+    let window = |ex: WINDOW_EX_STYLE| unsafe {
+        CreateWindowExW(
+            ex | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("Neux glass QA"),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("window")
+    };
+    let settle = |ms: u64| unsafe {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let (back, front) = (window(WINDOW_EX_STYLE(0)), window(WS_EX_NOREDIRECTIONBITMAP));
+    let mut comp = NativeCompositor::new(front, w as u32, h as u32, 1.0).expect("compositor");
+    comp.reduced_motion.set(true);
+    let (wu, hu) = (w as usize, h as usize);
+    // A colourful photo whose brightness is in the middle, where light glass is easily too white.
+    let photo: Vec<[f32; 3]> = desktop(wu, hu, false)
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            let (x, y) = ((i % wu) as f32 / w as f32, (i / wu) as f32 / h as f32);
+            let wave = |a: f32, b: f32, c: f32| 0.62 + 0.32 * (a * x + b * y + c).sin();
+            [wave(9.0, 3.0, 0.0), wave(6.0, -4.0, 2.0), wave(-8.0, 3.0, 4.0)]
+        })
+        .collect();
+    // Eleven greys, 40 px each, to compare the system compositor with `through_veil`.
+    let greys: Vec<[f32; 3]> = (0..wu * hu)
+        .map(|i| [(((i % wu) as f32 - 150.0) / 40.0).floor().clamp(0.0, 10.0) / 10.0; 3])
+        .collect();
+    let desktops = [
+        ("page", desktop(wu, hu, true)),
+        ("photo", photo),
+        ("dusk", desktop(wu, hu, false)),
+        ("greys_light", greys.clone()),
+        ("greys_dark", greys),
+    ];
+    unsafe {
+        let _ = ShowWindow(back, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(front, SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(front, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    settle(300);
+    for (name, wallpaper) in &desktops {
+        let bgra: Vec<u8> = wallpaper
+            .iter()
+            .flat_map(|c| [c[2], c[1], c[0], 1.0].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8))
+            .collect();
+        unsafe {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let dc = GetDC(back);
+            let px = bgra.as_ptr().cast();
+            StretchDIBits(dc, 0, 0, w, h, 0, 0, w, h, Some(px), &info, DIB_RGB_COLORS, SRCCOPY);
+            ReleaseDC(back, dc);
+        }
+        let over_light =
+            neux_dock::themes::backdrop_is_light(&bgra, w as u32, h as u32, [0.2, 0.0, 0.6, 0.7], None);
+        let over_light = if name.starts_with("greys") { *name == "greys_light" } else { over_light };
+        comp.glass_over_light.set(Some(over_light));
+        let theme = comp.notch_theme(&settings_for("").appearance);
+        let pill = PillRect::centered(440.0, 120.0, 26.0, 0.0, true);
+        for (style, tint) in [(GlassStyle::Regular, 85), (GlassStyle::Clear, 0), (GlassStyle::Clear, 100)] {
+            assert!(comp.update_glass_backdrop(&pill, true, style, theme.is_light), "glass brush");
+            comp.begin_frame();
+            comp.draw_pill_shell(&pill, true, style, tint, &theme, None, true);
+            comp.end_frame().expect("frame");
+            settle(250);
+            let (sw, sh, px) = neux_dock::preview::capture_screen_region_bgra(x, y, w, h, 1).expect("screen");
+            let rgba: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+            if name.starts_with("greys") && tint == 0 {
+                for step in 0..=10 {
+                    let grey = step as f32 / 10.0;
+                    let [veiled, ..] = tokens::liquid_glass::through_veil([grey; 3], theme.is_light);
+                    let want = veiled + (1.0 - veiled) * theme.frost_alpha_clear;
+                    let seen = px[(80 * wu + 170 + step * 40) * 4] as f32 / 255.0;
+                    assert!((seen - want).abs() < 0.03, "{name} {grey}: {seen:.3}, not {want:.3}");
+                }
+            }
+            let file = format!("live_{name}_{}_{tint}.png", style.as_str());
+            neux_dock::write_rgba_png(out_dir().join(file), sw, sh, &rgba).expect("png");
+        }
+    }
+    drop(comp);
+    unsafe {
+        let _ = DestroyWindow(front);
+        let _ = DestroyWindow(back);
+    }
+}
 #[test]
 #[ignore = "writes PNGs for visual review"]
 fn visual_qa_notch() {

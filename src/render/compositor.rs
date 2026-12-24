@@ -305,7 +305,7 @@ mod win_impl {
         D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
-        CLSID_D2D1GammaTransfer, CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1Shadow, D2D1CreateFactory,
+        CLSID_D2D1ColorMatrix, CLSID_D2D1Composite, CLSID_D2D1GammaTransfer, CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1Shadow, D2D1CreateFactory,
         ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory,
         ID2D1Factory1, ID2D1Geometry,
         ID2D1GradientStopCollection, ID2D1Image, ID2D1Layer, ID2D1LinearGradientBrush,
@@ -504,14 +504,14 @@ mod win_impl {
         }
     }
 
-    /// WinRT `IGraphicsEffect` node around a built-in D2D1 effect with one input.
+    /// WinRT `IGraphicsEffect` node around a built-in D2D1 effect.
     #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
     struct GlassEffect {
         name: RefCell<HSTRING>,
         id: GUID,
         /// Effect properties in D2D1 index order.
         props: Vec<IPropertyValue>,
-        source: IGraphicsEffectSource,
+        sources: Vec<IGraphicsEffectSource>,
     }
 
     impl IGraphicsEffectSource_Impl for GlassEffect_Impl {}
@@ -545,19 +545,16 @@ mod win_impl {
             self.props.get(index as usize).cloned().ok_or_else(|| E_INVALIDARG.into())
         }
         fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
-            if index == 0 {
-                Ok(self.source.clone())
-            } else {
-                Err(E_INVALIDARG.into())
-            }
+            self.sources.get(index as usize).cloned().ok_or_else(|| E_INVALIDARG.into())
         }
         fn GetSourceCount(&self) -> windows::core::Result<u32> {
-            Ok(1)
+            Ok(self.sources.len() as u32)
         }
     }
 
-    /// Desktop behind the Notch -> blur -> saturation -> tone curve that keeps the ink readable
-    /// -> colours restored.
+    /// Desktop behind the Notch -> blur -> saturation -> a veil that keeps the ink readable: white
+    /// where the desktop is dark, or black where it is bright. Like the Dock's lens it goes by
+    /// lightness, not channel by channel, so colours stay colours.
     fn build_liquid_glass_brush(
         compositor: &Compositor,
         host_backdrop: &CompositionBrush,
@@ -567,30 +564,48 @@ mod win_impl {
         let num = |v: f32| PropertyValue::CreateSingle(v)?.cast::<IPropertyValue>();
         let int = |v: u32| PropertyValue::CreateUInt32(v)?.cast::<IPropertyValue>();
         let flag = |v: bool| PropertyValue::CreateBoolean(v)?.cast::<IPropertyValue>();
-        let node = |name: &str, id: GUID, props: Vec<IPropertyValue>, source: IGraphicsEffectSource| GlassEffect {
-            name: RefCell::new(HSTRING::from(name)),
-            id,
-            props,
-            source,
+        let node = |name: &str, id: GUID, props: Vec<IPropertyValue>, sources: Vec<IGraphicsEffectSource>| -> IGraphicsEffectSource {
+            GlassEffect { name: RefCell::new(HSTRING::from(name)), id, props, sources }.into()
         };
+        let array = |v: &[f32]| PropertyValue::CreateSingleArray(v)?.cast::<IPropertyValue>();
         let (sigma, saturation) = style.backdrop_blur();
-        let src: IGraphicsEffectSource =
-            CompositionEffectSourceParameter::Create(h!("Backdrop"))?.cast()?;
-        // Balanced optimization, hard border.
-        let blur = node("Blur", CLSID_D2D1GaussianBlur, vec![num(sigma)?, int(1)?, int(1)?], src);
-        let sat = node("Sat", CLSID_D2D1Saturation, vec![num(saturation)?], blur.into());
-        // Amplitude, exponent, offset and "disabled" for R, G, B, A, then "clamp output".
-        let (amplitude, exponent, offset) = liquid_glass::tone_curve(light);
+        // The compositor only takes trees, so the desktop and its veil each get their own copy.
+        let frosted = |blur: &str, sat: &str| -> windows::core::Result<IGraphicsEffectSource> {
+            let src: IGraphicsEffectSource =
+                CompositionEffectSourceParameter::Create(h!("Backdrop"))?.cast()?;
+            // Balanced optimization, hard border.
+            let blur = node(blur, CLSID_D2D1GaussianBlur, vec![num(sigma)?, int(1)?, int(1)?], vec![src]);
+            Ok(node(sat, CLSID_D2D1Saturation, vec![num(saturation)?], vec![blur]))
+        };
+        // Lightness of the desktop as alpha: rows are the R, G, B, A inputs and the offset; then
+        // "straight alpha" and "clamp output".
+        let veil = liquid_glass::veil(light);
+        let mut matrix = [0.0f32; 20];
+        for (row, weight) in liquid_glass::LUMA.into_iter().enumerate() {
+            matrix[row * 4 + 3] = weight * veil.slope;
+        }
+        matrix[19] = veil.start;
+        let luma = node(
+            "Luma",
+            CLSID_D2D1ColorMatrix,
+            vec![array(&matrix)?, int(2)?, flag(true)?],
+            vec![frosted("VeilBlur", "VeilSat")?],
+        );
+        // Amplitude, exponent, offset and "disabled" for R, G, B, A, then "clamp output". The
+        // colour is flat white or black; only the alpha follows the desktop.
+        let ink = if light { 1.0 } else { 0.0 };
         let mut curve = Vec::with_capacity(17);
-        for alpha in [false, false, false, true] {
-            curve.extend([num(amplitude)?, num(exponent)?, num(offset)?, flag(alpha)?]);
+        for (amplitude, exponent, offset) in
+            [(0.0, 1.0, ink), (0.0, 1.0, ink), (0.0, 1.0, ink), (veil.amplitude, veil.exponent, veil.offset)]
+        {
+            curve.extend([num(amplitude)?, num(exponent)?, num(offset)?, flag(false)?]);
         }
         curve.push(flag(true)?);
-        let tone = node("Tone", CLSID_D2D1GammaTransfer, curve, sat.into());
-        // The curve washes colours out; this brings them back without changing their lightness.
-        let vivid: IGraphicsEffect =
-            node("Vivid", CLSID_D2D1Saturation, vec![num(liquid_glass::VIVID)?], tone.into()).into();
-        let brush = compositor.CreateEffectFactory(&vivid)?.CreateBrush()?;
+        let veil = node("Veil", CLSID_D2D1GammaTransfer, curve, vec![luma]);
+        // Source over.
+        let glass: IGraphicsEffect =
+            node("Glass", CLSID_D2D1Composite, vec![int(0)?], vec![frosted("Blur", "Sat")?, veil]).cast()?;
+        let brush = compositor.CreateEffectFactory(&glass)?.CreateBrush()?;
         brush.SetSourceParameter(h!("Backdrop"), host_backdrop)?;
         brush.cast()
     }

@@ -598,19 +598,38 @@ pub mod liquid_glass {
     pub const SATURATION_REGULAR: f32 = 1.45;
     pub const SATURATION_CLEAR: f32 = 1.65;
 
-    /// Saturation after the tone curve, which flattens colours channel by channel.
-    pub const VIVID: f32 = 1.9;
+    /// Weights of red, green and blue in lightness.
+    pub const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
-    /// Per-channel tone curve `(amplitude, exponent, offset)` of the desktop seen through the
-    /// glass. Under white ink only bright areas are held back, under dark ink only dark ones are
-    /// lifted, so labels stay readable without a smoky tint. The curves follow the Dock's lens
-    /// glass behind text: its breath of white, then its luma limit (0.45) or floor (0.60).
-    pub const fn tone_curve(light: bool) -> (f32, f32, f32) {
+    /// Opacity of the veil over the desktop seen through the glass, `amplitude * u^exponent +
+    /// offset` with `u = start + slope * lightness`. `u` stays well above 0 because it travels as
+    /// the alpha of a colour, which is lost at 0.
+    pub struct Veil {
+        pub start: f32,
+        pub slope: f32,
+        pub amplitude: f32,
+        pub exponent: f32,
+        pub offset: f32,
+    }
+
+    /// A white veil where the desktop is dark, under dark ink; a black one where it is bright,
+    /// under white ink. Only what would hide a label is touched, like in the Dock's lens glass.
+    pub const fn veil(light: bool) -> Veil {
         if light {
-            (0.34, 1.8, 0.60)
+            Veil { start: 1.0, slope: -0.6, amplitude: 0.38, exponent: 3.8, offset: 0.14 }
         } else {
-            (0.383, 0.5, 0.05)
+            Veil { start: 0.4, slope: 0.6, amplitude: 1.233, exponent: 1.0, offset: -0.643 }
         }
+    }
+
+    /// The desktop colour `c` as the veil leaves it.
+    #[cfg(test)]
+    pub fn through_veil(c: [f32; 3], light: bool) -> [f32; 3] {
+        let luma: f32 = c.iter().zip(LUMA).map(|(c, w)| c * w).sum();
+        let v = veil(light);
+        let a = (v.amplitude * (v.start + v.slope * luma).powf(v.exponent) + v.offset).clamp(0.0, 1.0);
+        let ink = if light { 1.0 } else { 0.0 };
+        c.map(|c| c + (ink - c) * a)
     }
 
     /// Top inner glass gloss gradient height as a fraction of the pill height.
@@ -675,10 +694,11 @@ pub mod liquid_glass {
             GlassStyle::Clear => theme.glass_clear_bg,
         };
         let alpha = if theme.is_light {
-            // The tone curve already keeps the desktop light; the milk only sets how much.
+            // The veil already keeps the desktop light. More than a breath of milk on top turns
+            // the glass into a white sheet.
             let (min_a, max_a) = match style {
-                GlassStyle::Regular => (0.10, 0.45),
-                GlassStyle::Clear => (0.0, 0.25),
+                GlassStyle::Regular => (0.0, 0.16),
+                GlassStyle::Clear => (0.0, 0.06),
             };
             min_a + (max_a - min_a) * t
         } else {
@@ -1446,15 +1466,13 @@ mod tests {
         assert!(glass_clr.a < 0.10 && glass_clr.a > 0.0);
     }
 
-    /// Clear glass must keep its labels readable over the worst desktop: white under white ink,
-    /// black under dark ink.
+    /// Glass must keep its labels readable over any desktop, black to white.
     #[test]
     fn clear_glass_keeps_text_readable_on_any_desktop() {
         for id in ["obsidian", "frost", "midnight", "custom"] {
             let theme = NotchTheme::resolve(id, "#60a5fa");
-            let (amplitude, exponent, offset) = liquid_glass::tone_curve(theme.is_light);
-            for desktop in [0.0f32, 1.0] {
-                let seen = amplitude * desktop.powf(exponent) + offset;
+            for desktop in (0..=10).map(|i| i as f32 / 10.0) {
+                let [seen, ..] = liquid_glass::through_veil([desktop; 3], theme.is_light);
                 for style in [GlassStyle::Regular, GlassStyle::Clear] {
                     for tint in [0, 50, 100] {
                         let over = |under: Rgba, c: Rgba, a: f32| mix_rgba(under, c, a).with_alpha(1.0);
@@ -1469,6 +1487,20 @@ mod tests {
                         assert!(cr >= 4.5, "{id} {style:?} tint {tint} over {desktop}: {cr:.2}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Light glass must not turn into a white sheet over a coloured desktop, at any tint.
+    #[test]
+    fn light_glass_keeps_the_colours_behind_it() {
+        let theme = NotchTheme::resolve("frost", "#60a5fa");
+        for c in [[0.9f32, 0.5, 0.2], [0.3, 0.6, 0.9], [0.4, 0.75, 0.4]] {
+            let spread = |c: [f32; 3]| c.into_iter().fold(0.0, f32::max) - c.into_iter().fold(1.0, f32::min);
+            for style in [GlassStyle::Regular, GlassStyle::Clear] {
+                let fill = liquid_glass::resolved_shell_fill_for_theme(&theme, true, style, 100);
+                let kept = spread(liquid_glass::through_veil(c, true)) * (1.0 - fill.a) / spread(c);
+                assert!(kept > 0.6, "{c:?} {style:?} keeps {kept:.2}");
             }
         }
     }
