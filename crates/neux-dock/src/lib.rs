@@ -99,6 +99,22 @@ pub struct DockGlassConfig {
     pub accent_hex: String,
     pub custom_start_icon: Option<String>,
     pub custom_app_icons: BTreeMap<String, String>,
+    /// Lens glass takes its appearance from what lies behind it: dark ink over a bright desktop,
+    /// white ink over a dark one. Set per surface at runtime, never stored.
+    #[serde(skip)]
+    pub over_light: bool,
+}
+
+impl DockGlassConfig {
+    /// Whether text on this glass is dark.
+    pub fn is_light(&self) -> bool {
+        themes::palette_for(self.theme).is_light || (self.theme.is_lens() && self.over_light)
+    }
+
+    /// The same glass over a bright (`true`) or dark backdrop.
+    pub fn over(&self, over_light: bool) -> Self {
+        Self { over_light, ..self.clone() }
+    }
 }
 
 impl Default for DockGlassConfig {
@@ -114,6 +130,7 @@ impl Default for DockGlassConfig {
             accent_hex: "#5AC8FA".to_string(),
             custom_start_icon: None,
             custom_app_icons: BTreeMap::new(),
+            over_light: false,
         }
     }
 }

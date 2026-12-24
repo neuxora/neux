@@ -288,6 +288,7 @@ impl DockApp {
             icon_rasterizer,
             surfaces: HashMap::new(),
             popup_window: None,
+            closing_popup: None,
             detached_media: None,
             detached_media_open: false,
             detached_media_pos_px: None,
@@ -297,6 +298,7 @@ impl DockApp {
             widget_drag: None,
             current_workspace_index: 0,
             active_preview: None,
+            preview_drawn_on: None,
             preview_hover_target: None,
             preview_hysteresis: HoverHysteresis::new(220, 300),
             switcher_window: None,
@@ -357,6 +359,7 @@ impl DockApp {
         self.genie_window = None;
         self.popups.close_at(Instant::now());
         self.popup_window = None;
+        self.closing_popup = None;
         self.detached_media_open = false;
         self.detached_media = None;
         for ms in self.surfaces.values_mut() {
@@ -408,6 +411,7 @@ impl DockApp {
         self.needs_rebuild_windows = false;
         self.surfaces.clear();
         self.popup_window = None;
+        self.closing_popup = None;
         self.preview_hysteresis.reset();
         self.active_preview = None;
         self.preview_hover_target = None;
@@ -522,6 +526,7 @@ impl DockApp {
                     fullscreen_hidden: false,
                     was_fully_hidden: false,
                     needs_redraw: true,
+                    over_light: None,
                 },
             );
         }

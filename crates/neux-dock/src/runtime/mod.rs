@@ -16,6 +16,7 @@ mod input;
 mod lifecycle;
 mod overlays;
 mod popups;
+mod preview_panel;
 mod widgets;
 
 #[cfg(test)]
@@ -54,7 +55,7 @@ use crate::popups::{
     TextAlign as PopupTextAlign, TextWeight as PopupTextWeight,
 };
 use crate::preview::{
-    capture_window_preview_bgra, compute_flyout_layout, fit_thumbnail_rect,
+    capture_window_preview_bgra, compute_flyout_layout,
     is_cursor_in_preview_corridor, DesktopBackdrop, HoverHysteresis, PreviewFlyout, PreviewFlyoutLayout, PreviewHit,
     PreviewRect, PreviewWindowInfo,
 };
@@ -71,6 +72,7 @@ use crate::win32_window::{
     current_thread_id, get_cursor_pos_px, post_thread_wake, pump_events, wait_for_events,
     NativeEvent, NativeMouseButton, NativeWindow,
 };
+use preview_panel::ActiveInDockPreview;
 use crate::{DockCallbacks, DockConfig, DockEdge, DockLiveData};
 
 pub use lifecycle::DockRuntime;
@@ -154,6 +156,8 @@ struct MonitorSurface {
     fullscreen_hidden: bool,
     was_fully_hidden: bool,
     needs_redraw: bool,
+    /// Ink in use over the live backdrop behind the bar.
+    over_light: Option<bool>,
 }
 
 /// Live DirectComposition Liquid Glass window hosting the active Popup panel.
@@ -169,6 +173,8 @@ struct PopupWindowSurface {
     monitor: MonitorDescriptor,
     /// Desktop behind the popup; `None` on themes whose popups are matte.
     backdrop: Option<DesktopBackdrop>,
+    /// The backdrop is bright, so lens glass carries dark ink.
+    over_light: bool,
     x_px: i32,
     y_px: i32,
     width_px: u32,
@@ -178,6 +184,15 @@ struct PopupWindowSurface {
     open_anim: f32,
     open_vel: f32,
     cursor_local_logical: Option<[f32; 2]>,
+    /// What was last presented, replayed while the popup fades out.
+    last_frame: Option<PopupFrame>,
+}
+
+struct PopupFrame {
+    glass: neux_glass_wgpu::GlassParams,
+    extra: neux_glass_wgpu::GlassExtendedParams,
+    batches: Vec<UiDrawBatch>,
+    pivot: [f32; 2],
 }
 
 /// Live floating, draggable DirectComposition Liquid Glass window hosting the
@@ -204,17 +219,6 @@ struct DetachedMediaSurface {
     drag_start_win_px: (i32, i32),
 }
 
-/// Active in-dock `PrintWindow` hover preview rendered directly inside the unified tall Dock window.
-struct ActiveInDockPreview {
-    app_id: String,
-    monitor_hwnd: isize,
-    anchor_rect: PreviewRect,
-    layout: PreviewFlyoutLayout,
-    /// Captured `PrintWindow` thumbnails keyed by source HWND: `(tex_id, w, h, bgra, needs_upload)`.
-    thumbs: HashMap<isize, (u64, u32, u32, Vec<u8>, bool)>,
-    last_refresh: Instant,
-}
-
 /// Live DirectComposition Liquid Glass window hosting the opt-in Alt+Tab Window Switcher.
 struct SwitcherWindowSurface {
     _window: NativeWindow,
@@ -223,6 +227,7 @@ struct SwitcherWindowSurface {
     surface_cfg: wgpu::SurfaceConfiguration,
     glass: GlassRenderer,
     ui: UiRenderer,
+    over_light: bool,
     scale: f32,
     width_px: u32,
     height_px: u32,
@@ -253,6 +258,8 @@ struct DockApp {
     icon_rasterizer: Option<SfIconRasterizer>,
     surfaces: HashMap<isize, MonitorSurface>,
     popup_window: Option<PopupWindowSurface>,
+    /// A dismissed popup finishing its fade-out.
+    closing_popup: Option<(PopupWindowSurface, Instant)>,
     detached_media: Option<DetachedMediaSurface>,
     detached_media_open: bool,
     detached_media_pos_px: Option<(i32, i32)>,
@@ -262,6 +269,7 @@ struct DockApp {
     widget_drag: Option<(isize, String, [f32; 2], bool)>,
     current_workspace_index: usize,
     active_preview: Option<ActiveInDockPreview>,
+    preview_drawn_on: Option<isize>,
     preview_hover_target: Option<(String, isize, RectF)>,
     preview_hysteresis: HoverHysteresis,
     switcher_window: Option<SwitcherWindowSurface>,

@@ -220,7 +220,7 @@ fn visual_qa_notch() {
                 battery: &battery,
                 active_hud,
                 active_popup: None,
-                hud_level_anim: 0.62,
+                hud_level_anim: 62.0,
                 synced_lyric_line: Some(&media.title),
                 clock_text: "17:20",
                 date_text: "Rab 16 Des",

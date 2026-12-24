@@ -1,29 +1,22 @@
-//! Page 4: To-do & Calendar — clean 2-column split:
-//! Left column: big bold `done/total` counter + circular calendar view-toggle button +
-//! "Task Done Today" subtitle + 2 crisp pill buttons (`+ Add Task`, `Calendar` / `Tasks`).
-//! Right column: subtle 1px-bordered dark card (`r=14`, fill ~4% white, border ~10% white)
-//! listing tasks cleanly (or centered muted "No tasks."), or compact Calendar Week view when toggled.
+//! Page 4: To-Do & Calendar. Left: today's `done/total`, Add Task and the Calendar / Tasks toggle.
+//! Right: the task list, or the compact week calendar, on a soft group.
 
 use chrono::{Datelike, Duration};
 
-use crate::render::compositor::{squircle_path, Align, LayerFx, NativeCompositor, PillRect};
-use crate::render::icons::{self, Icon};
+use crate::render::compositor::{Align, NativeCompositor, PillRect};
+use crate::render::icons::Icon;
 use crate::render::motion::MotionPreset;
 use crate::render::pages::common::{
-    checkbox, draw_text_field, fill_circle, icon_button, is_hot, mix, put_text, put_text_tnum,
-    rolling_text, row_hover, scroll_window, separator, Ui,
+    card, checkbox, draw_text_field, empty_state, fill_circle, icon_button, pill_button, put_text, put_text_tnum,
+    rolling_text, row_hover, scroll_window, Ui,
 };
 use crate::render::pages::{CalView, PageAction};
-use crate::render::tokens::{colors, expanded_layout as el, header_layout as hl, page_layout as pl, todo_layout as tl, Rgba, TextStyle};
+use crate::render::tokens::{colors, header_layout as hl, page_layout as pl, todo_layout as tl, TextStyle};
 use crate::render::ui_expanded::{truncate_chars, ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::todo::{can_toggle, display_order, items_on, week_start, DayItem};
 
 const WEEKDAYS_MON: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 const WEEKDAYS_SUN: [&str; 7] = ["S", "M", "T", "W", "T", "F", "S"];
-const CARD_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.04);
-const CARD_BORDER: Rgba = Rgba::hex(0xFFFFFF, 0.10);
-const PILL_FILL: Rgba = Rgba::hex(0xFFFFFF, 0.05);
-const PILL_BORDER: Rgba = Rgba::hex(0xFFFFFF, 0.14);
 
 /// `09:05` from minutes after midnight.
 pub fn fmt_hm(minute: u32) -> String {
@@ -34,27 +27,6 @@ fn item_line(i: &DayItem) -> String {
     match i.minute {
         Some(m) => format!("{} {}", fmt_hm(m), i.title),
         None => i.title.clone(),
-    }
-}
-
-fn draw_bordered_card(
-    comp: &NativeCompositor,
-    r: (f32, f32, f32, f32),
-    radius: f32,
-    fill: Rgba,
-    border: Rgba,
-    alpha: f32,
-) {
-    comp.fill_squircle(r, radius, fill.fade(alpha));
-    let bc = border.fade(alpha);
-    if bc.a > 0.003 {
-        if let Ok(g) = comp.path_geometry(&squircle_path((r.0 + 0.5, r.1 + 0.5, r.2 - 0.5, r.3 - 0.5), [radius; 4], 0.0)) {
-            if let Ok(b) = comp.create_brush(bc.to_d2d()) {
-                unsafe {
-                    comp.d2d_ctx.DrawGeometry(&g, &b, 1.0, None);
-                }
-            }
-        }
     }
 }
 
@@ -70,151 +42,52 @@ pub unsafe fn draw(
     let ui = Ui::from_vm(vm);
     let left = pill.left + hl::SIDE_PAD;
     let right = pill.right() - hl::SIDE_PAD;
-    let total_w = (right - left).max(200.0);
-    let h = (content_bottom - content_top).max(96.0);
-
-    let split_x = left + total_w * 0.45;
-    let l_right = split_x - 8.0;
-    let card_l = split_x + 2.0;
-    let card_top = content_top + 4.0;
-    let card_bottom = content_bottom - 5.0;
+    let l_right = left + (right - left).max(200.0) * 0.44;
+    let group = HitRect::new(l_right + 16.0, content_top + 2.0, right, content_bottom - 4.0);
+    let y0 = (group.top + group.bottom) * 0.5 - 48.0;
 
     let (done, total) = vm.pages.todo.progress_today(vm.pages.now_secs);
     let cal_mode = vm.pages.cal.view == CalView::Week && !vm.pages.input_focused;
 
-    // ---- Left column: big bold done/total + circular calendar toggle, subtitle, 2 crisp pills
-    let y0 = content_top + ((h - 90.0) * 0.5).max(2.0);
-    let counter = format!("{done}/{total}");
-    let counter_w = comp.measure_text(&counter, TextStyle::Display, true);
     rolling_text(
         comp,
         &ui,
         "todo.counter.roll",
-        &counter,
+        &format!("{done}/{total}"),
         TextStyle::Display,
-        HitRect::new(left, y0 - 2.0, (left + counter_w + 8.0).min(l_right - 30.0), y0 + 34.0),
+        HitRect::new(left, y0, l_right, y0 + 34.0),
         colors::TEXT_PRIMARY,
         Align::Leading,
         alpha,
     );
-
-    // Circular calendar view-toggle button beside done/total.
-    let cal_sz = 26.0;
-    let cal_x = (left + counter_w + 12.0).min(l_right - cal_sz);
-    let cal_r = HitRect::new(cal_x, y0 + 3.0, cal_x + cal_sz, y0 + 3.0 + cal_sz);
-    let ch = ui.hover_t("todo.calbtn", cal_r);
-    let cp = ui.spring("todo.calbtn.p", is_hot(ui.press, cal_r) as u8 as f32, MotionPreset::Press);
-    let c_scale = 1.0 - (1.0 - el::PRESS_SCALE) * cp.clamp(0.0, 1.2);
-    let c_center = ((cal_r.left + cal_r.right) * 0.5, (cal_r.top + cal_r.bottom) * 0.5);
-    comp.with_layer(LayerFx::new(1.0, c_scale, (0.0, 0.0), 0.0, c_center), |c| {
-        let bg = if cal_mode {
-            colors::BLUE.with_alpha(0.24)
-        } else {
-            mix(PILL_FILL, colors::FILL_HOVER, ch)
-        };
-        let bd = if cal_mode { colors::BLUE.with_alpha(0.65) } else { PILL_BORDER };
-        draw_bordered_card(c, (cal_r.left, cal_r.top, cal_r.right, cal_r.bottom), cal_sz * 0.5, bg, bd, alpha);
-        icons::draw(
-            c,
-            Icon::Calendar,
-            c_center,
-            13.0,
-            if cal_mode { colors::BLUE } else { mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, ch) },
-            alpha,
-        );
-    });
-    let cal_toggle_action = if vm.pages.cal.view == CalView::Week {
-        PageAction::CalMonth
-    } else {
-        PageAction::CalWeek
-    };
-    hits.page_actions.push((cal_toggle_action, cal_r));
-
-    // Subtitle: "Task Done Today"
     put_text(
         comp,
-        "Task Done Today",
+        "Done today",
         TextStyle::Body,
-        HitRect::new(left, y0 + 36.0, l_right, y0 + 52.0),
+        HitRect::new(left, y0 + 35.0, l_right, y0 + 51.0),
         colors::TEXT_SECONDARY,
         Align::Leading,
         alpha,
     );
 
-    // 2 crisp pill buttons: [+ Add Task] [Calendar / Tasks]
-    let btn_y = y0 + 60.0;
-    let btn_h = 26.0;
-    let gap = 6.0;
-    let bw = ((l_right - left - gap) * 0.5).max(74.0);
-    let add_r = HitRect::new(left, btn_y, left + bw, btn_y + btn_h);
-    let view_r = HitRect::new(add_r.right + gap, btn_y, (add_r.right + gap + bw).min(l_right), btn_y + btn_h);
-
-    // Pill 1: + Add Task
-    let ah = ui.hover_t("todo.addbtn", add_r);
-    let ap = ui.spring("todo.addbtn.p", is_hot(ui.press, add_r) as u8 as f32, MotionPreset::Press);
-    let a_scale = 1.0 - (1.0 - el::PRESS_SCALE) * ap.clamp(0.0, 1.2);
-    let a_center = ((add_r.left + add_r.right) * 0.5, (add_r.top + add_r.bottom) * 0.5);
-    comp.with_layer(LayerFx::new(1.0, a_scale, (0.0, 0.0), 0.0, a_center), |c| {
-        let bg = if vm.pages.input_focused {
-            colors::BLUE.with_alpha(0.22)
-        } else {
-            mix(PILL_FILL, colors::FILL_HOVER, ah)
-        };
-        let bd = if vm.pages.input_focused { colors::BLUE.with_alpha(0.65) } else { PILL_BORDER };
-        draw_bordered_card(c, (add_r.left, add_r.top, add_r.right, add_r.bottom), btn_h * 0.5, bg, bd, alpha);
-        unsafe {
-            fill_circle(c, add_r.left + 12.0, a_center.1, 6.0, colors::TEXT_PRIMARY, alpha);
-        }
-        icons::draw(c, Icon::Add, (add_r.left + 12.0, a_center.1), 8.5, colors::ISLAND_BG, alpha);
-        put_text(
-            c,
-            "Add Task",
-            TextStyle::Caption,
-            HitRect::new(add_r.left + 21.0, add_r.top, add_r.right - 4.0, add_r.bottom),
-            colors::TEXT_PRIMARY,
-            Align::Leading,
-            alpha,
-        );
-    });
+    let bw = (l_right - left - 8.0) * 0.5;
+    let add_r = HitRect::new(left, y0 + 68.0, left + bw, y0 + 96.0);
+    let view_r = HitRect::new(l_right - bw, add_r.top, l_right, add_r.bottom);
+    pill_button(comp, &ui, "todo.addbtn", add_r, Some(Icon::Add), "Add Task", Some(colors::BLUE), alpha);
     hits.page_actions.push((PageAction::TodoField, add_r));
+    let (ic, lbl) = if cal_mode { (Icon::CheckboxChecked, "Tasks") } else { (Icon::Calendar, "Calendar") };
+    pill_button(comp, &ui, "todo.viewbtn", view_r, Some(ic), lbl, None, alpha);
+    hits.page_actions.push((
+        if vm.pages.cal.view == CalView::Week { PageAction::CalMonth } else { PageAction::CalWeek },
+        view_r,
+    ));
 
-    // Pill 2: Calendar / Tasks view toggle
-    let vh = ui.hover_t("todo.viewbtn", view_r);
-    let vp = ui.spring("todo.viewbtn.p", is_hot(ui.press, view_r) as u8 as f32, MotionPreset::Press);
-    let v_scale = 1.0 - (1.0 - el::PRESS_SCALE) * vp.clamp(0.0, 1.2);
-    let v_center = ((view_r.left + view_r.right) * 0.5, (view_r.top + view_r.bottom) * 0.5);
-    comp.with_layer(LayerFx::new(1.0, v_scale, (0.0, 0.0), 0.0, v_center), |c| {
-        let bg = if cal_mode {
-            colors::FILL_HOVER
-        } else {
-            mix(PILL_FILL, colors::FILL_HOVER, vh)
-        };
-        draw_bordered_card(c, (view_r.left, view_r.top, view_r.right, view_r.bottom), btn_h * 0.5, bg, PILL_BORDER, alpha);
-        let ic = if cal_mode { Icon::CheckboxChecked } else { Icon::Calendar };
-        let lbl = if cal_mode { "Tasks" } else { "Calendar" };
-        let ink = if cal_mode { colors::TEXT_PRIMARY } else { mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, vh) };
-        icons::draw(c, ic, (view_r.left + 12.0, v_center.1), 10.5, ink, alpha);
-        put_text(
-            c,
-            lbl,
-            TextStyle::Caption,
-            HitRect::new(view_r.left + 21.0, view_r.top, view_r.right - 4.0, view_r.bottom),
-            ink,
-            Align::Leading,
-            alpha,
-        );
-    });
-    hits.page_actions.push((cal_toggle_action, view_r));
-
-    // ---- Right column: subtle 1px-bordered dark card (r=14, 4% white fill, 10% white border)
-    draw_bordered_card(comp, (card_l, card_top, right, card_bottom), 14.0, CARD_FILL, CARD_BORDER, alpha);
-
-    let pad = 10.0;
-    let il = card_l + pad;
-    let ir = right - pad;
-    let it = card_top + 8.0;
-    let ib = card_bottom - 8.0;
-
+    if !cal_mode && vm.pages.todo.tasks().is_empty() && !vm.pages.input_focused {
+        empty_state(comp, group, Icon::CheckboxChecked, "No Tasks", "Add one to get started", colors::TEXT_SECONDARY, alpha);
+        return;
+    }
+    card(comp, group, 14.0, 0.0, alpha);
+    let (il, ir, it, ib) = (group.left + 10.0, group.right - 10.0, group.top + 7.0, group.bottom - 7.0);
     if cal_mode {
         draw_calendar_card(comp, vm, &ui, alpha, il, ir, it, ib, hits);
     } else {
@@ -242,24 +115,7 @@ unsafe fn draw_tasks_card(
     let field_h = if focused { pl::FIELD_H } else { 0.0 };
     let list_bottom = if focused { bottom - field_h - 6.0 } else { bottom };
 
-    if order.is_empty() && !focused {
-        let cx = (l + r) * 0.5;
-        let cy = (top + bottom) * 0.5;
-        comp.fill_squircle((cx - 17.0, cy - 26.0, cx + 17.0, cy + 8.0), 9.0, Rgba::hex(0xFFFFFF, 0.14 * alpha));
-        icons::draw(comp, Icon::CheckboxChecked, (cx, cy - 9.0), 17.0, colors::ISLAND_BG.with_alpha(0.75), alpha);
-        put_text(
-            comp,
-            "No tasks.",
-            TextStyle::Body,
-            HitRect::new(l, cy + 12.0, r, cy + 30.0),
-            colors::TEXT_TERTIARY,
-            Align::Center,
-            alpha,
-        );
-        return;
-    }
-
-    let row_h = 24.0;
+    let row_h = 26.0;
     let max_rows = (((list_bottom - top) / row_h).floor().max(1.0) as usize).min(4);
     let shown = order.len().min(max_rows);
     let (start, max) = scroll_window(vm.list_scroll, order.len(), shown);
@@ -301,9 +157,6 @@ unsafe fn draw_tasks_card(
                 Align::Trailing,
                 alpha,
             );
-        }
-        if row + 1 < shown {
-            separator(comp, l + 24.0, r - 2.0, y + row_h - 0.5, alpha);
         }
     }
 
@@ -393,15 +246,19 @@ unsafe fn draw_calendar_card(
         } else {
             colors::TEXT_SECONDARY
         };
-        put_text_tnum(
-            comp,
-            &date.day().to_string(),
-            TextStyle::Caption,
-            HitRect::new(x0, num_cy - 7.0, x0 + cell_w, num_cy + 7.0),
-            tc,
-            Align::Center,
-            alpha,
-        );
+        let day = || {
+            put_text_tnum(
+                comp,
+                &date.day().to_string(),
+                TextStyle::Caption,
+                HitRect::new(x0, num_cy - 7.0, x0 + cell_w, num_cy + 7.0),
+                tc,
+                Align::Center,
+                alpha,
+            )
+        };
+        // White on the blue disc in every theme.
+        if date == today { comp.with_light_ink_remap(false, day) } else { day() }
         if !items_on(date, tasks, ical).is_empty() && date != today {
             fill_circle(comp, cx, strip_y + 35.5, 1.5, colors::BLUE, alpha);
         }

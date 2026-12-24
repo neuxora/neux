@@ -260,7 +260,8 @@ fn lens_sample(uv: vec2<f32>, frost_mix: f32) -> vec3<f32> {
 
 // iOS-style lens glass. In this mode `refraction_band` is the height of the curved edge in
 // physical pixels (20 per logical pixel of rim line) and `inner_line_strength` is the
-// brightest luma the glass lets through, which keeps white text readable on any desktop.
+// brightest luma the glass lets through, or the darkest when negative, which keeps white and
+// dark text readable on any desktop.
 fn lens_glass(
     frag_px: vec2<f32>,
     res: vec2<f32>,
@@ -311,10 +312,16 @@ fn lens_glass(
     rgb = max(mix(vec3<f32>(dot(rgb, luma_w)), rgb, 1.0 + params.vibrancy * 0.9), vec3<f32>(0.0));
     rgb = ambient_sweep(rgb, uv_local);
     rgb = mix(rgb, params.tint_rgba.rgb, clamp(params.tint_rgba.a, 0.0, 0.92));
-    // Dim bright desktops but keep their hue.
-    let cap = max(extra.inner_line_strength, 0.05);
+    // Under white ink, hold back only what is brighter than the limit; under dark ink (negative
+    // limit), lift only what is darker. Everything else passes through untouched.
+    let limit = max(abs(extra.inner_line_strength), 0.05);
     let luma = max(dot(rgb, luma_w), 0.0001);
-    rgb *= pow(1.0 + pow(luma / cap, 3.0), -1.0 / 3.0);
+    if (extra.inner_line_strength >= 0.0) {
+        rgb *= pow(1.0 + pow(luma / limit, 6.0), -1.0 / 6.0);
+    } else {
+        let lifted = pow(pow(luma, 6.0) + pow(limit, 6.0), 1.0 / 6.0);
+        rgb = mix(rgb, vec3<f32>(1.0), clamp((lifted - luma) / max(1.0 - luma, 0.001), 0.0, 1.0));
+    }
 
     // Light from the upper left: a hairline that fades where the edge runs along the light, a
     // soft glow inside the lit edges, and a faint shade under them.

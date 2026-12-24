@@ -46,6 +46,7 @@ struct BlurPyramid {
     bg_gauss_h: wgpu::BindGroup,
     bg_gauss_v: wgpu::BindGroup,
     composite_bg: wgpu::BindGroup,
+    overlay_bg: wgpu::BindGroup,
     // Dedicated uniform buffers for each stage so all passes can be recorded in one encoder
     u_down1: wgpu::Buffer,
     u_down2: wgpu::Buffer,
@@ -67,6 +68,8 @@ pub struct GlassRenderer {
     sampler: wgpu::Sampler,
     params_buf: wgpu::Buffer,
     extra_buf: wgpu::Buffer,
+    overlay_params_buf: wgpu::Buffer,
+    overlay_extra_buf: wgpu::Buffer,
     pyramid: Option<BlurPyramid>,
     blur_dirty: bool,
     last_frost: f32,
@@ -246,19 +249,20 @@ impl GlassRenderer {
             cache: None,
         });
 
-        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("neux_glass_params_buf"),
-            size: std::mem::size_of::<GlassParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let extra_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("neux_glass_extra_buf"),
-            size: std::mem::size_of::<GlassExtendedParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = |label: &str, size: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let params_buf = uniform("neux_glass_params_buf", std::mem::size_of::<GlassParams>());
+        let extra_buf = uniform("neux_glass_extra_buf", std::mem::size_of::<GlassExtendedParams>());
+        let overlay_params_buf =
+            uniform("neux_glass_overlay_params_buf", std::mem::size_of::<GlassParams>());
+        let overlay_extra_buf =
+            uniform("neux_glass_overlay_extra_buf", std::mem::size_of::<GlassExtendedParams>());
 
         Self {
             format: target_format,
@@ -271,6 +275,8 @@ impl GlassRenderer {
             sampler,
             params_buf,
             extra_buf,
+            overlay_params_buf,
+            overlay_extra_buf,
             pyramid: None,
             blur_dirty: true,
             last_frost: -1.0,
@@ -558,6 +564,36 @@ impl GlassRenderer {
             return;
         };
 
+        self.composite(encoder, target, &pyr.composite_bg, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+    }
+
+    /// Draws a second glass panel over the one from [`Self::render_extended`] in the same frame,
+    /// through the same backdrop and blur.
+    pub fn render_overlay_panel(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        params: &GlassParams,
+        extra: &GlassExtendedParams,
+    ) {
+        let Some(pyr) = &self.pyramid else {
+            return;
+        };
+        gpu.queue()
+            .write_buffer(&self.overlay_params_buf, 0, bytemuck::bytes_of(params));
+        gpu.queue()
+            .write_buffer(&self.overlay_extra_buf, 0, bytemuck::bytes_of(extra));
+        self.composite(encoder, target, &pyr.overlay_bg, wgpu::LoadOp::Load);
+    }
+
+    fn composite(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        bind_group: &wgpu::BindGroup,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("neux_glass_composite_pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -565,7 +601,7 @@ impl GlassRenderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -575,7 +611,7 @@ impl GlassRenderer {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.composite_pipeline);
-        pass.set_bind_group(0, &pyr.composite_bg, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -679,17 +715,17 @@ impl GlassRenderer {
         let bg_gauss_h = make_blur_bg("bg_gauss_h", &u_gauss_h, &blur_a_view);
         let bg_gauss_v = make_blur_bg("bg_gauss_v", &u_gauss_v, &blur_b_view);
 
-        let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let make_composite_bg = |params: &wgpu::Buffer, extra: &wgpu::Buffer| device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("neux_glass_composite_bg"),
             layout: &self.composite_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.params_buf.as_entire_binding(),
+                    resource: params.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: self.extra_buf.as_entire_binding(),
+                    resource: extra.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -705,6 +741,8 @@ impl GlassRenderer {
                 },
             ],
         });
+        let composite_bg = make_composite_bg(&self.params_buf, &self.extra_buf);
+        let overlay_bg = make_composite_bg(&self.overlay_params_buf, &self.overlay_extra_buf);
 
         self.pyramid = Some(BlurPyramid {
             width,
@@ -726,6 +764,7 @@ impl GlassRenderer {
             bg_gauss_h,
             bg_gauss_v,
             composite_bg,
+            overlay_bg,
             u_down1,
             u_down2,
             u_up1,

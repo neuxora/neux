@@ -1177,7 +1177,7 @@ pub mod compact_layout {
     pub const GAP: f32 = 6.0;
     pub const RING_R: f32 = 6.0;
     pub const RING_W: f32 = 2.0;
-    pub const HUD_BAR_H: f32 = 4.0;
+    pub const HUD_BAR_H: f32 = 6.0;
     /// HUD/popup icon pop starts at this scale and springs to 1 with overshoot.
     pub const POP_FROM: f32 = 0.6;
     /// Cross-dissolve: incoming/outgoing compact content scales from/to this.

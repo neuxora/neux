@@ -234,7 +234,12 @@ pub fn page_step(cur: usize, dir: i32, count: usize) -> usize {
 pub fn page_offsets(t: f32, dir: i32) -> (f32, f32, f32, f32) {
     let t = t.clamp(0.0, 1.0);
     let d = dir.signum() as f32;
-    (-d * PAGE_SLIDE_PX * t, 1.0 - t, d * PAGE_SLIDE_PX * (1.0 - t), t)
+    // Old page is mostly gone before the new one is readable, so the two never overprint.
+    let ease = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    (-d * PAGE_SLIDE_PX * t, 1.0 - ease(t / 0.5), d * PAGE_SLIDE_PX * (1.0 - t), ease((t - 0.25) / 0.75))
 }
 
 // ---- F6 liquid transitions ----
@@ -366,5 +371,9 @@ mod tests {
         assert_eq!((odx, oa, idx, ia), (-PAGE_SLIDE_PX, 0.0, 0.0, 1.0));
         let (odx, _, idx, _) = page_offsets(0.5, -1);
         assert_eq!((odx, idx), (PAGE_SLIDE_PX * 0.5, -PAGE_SLIDE_PX * 0.5));
+        for i in 0..=20 {
+            let (_, oa, _, ia) = page_offsets(i as f32 / 20.0, 1);
+            assert!(oa.min(ia) < 0.35, "pages overprint at t={}", i as f32 / 20.0);
+        }
     }
 }

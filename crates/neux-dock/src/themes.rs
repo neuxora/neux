@@ -80,9 +80,8 @@ pub struct ThemeContrastTokens {
 }
 
 /// Return Apple HIG contrast & legibility tokens for any of the 14 built-in Dock themes.
-pub const fn contrast_tokens(preset: DockThemePreset) -> ThemeContrastTokens {
-    let palette = palette_for(preset);
-    if palette.is_light {
+pub fn contrast_tokens(config: &DockGlassConfig) -> ThemeContrastTokens {
+    if config.is_light() {
         ThemeContrastTokens {
             text_primary: [0.09, 0.10, 0.13, 0.96],
             text_secondary: [0.24, 0.27, 0.33, 0.82],
@@ -744,9 +743,9 @@ pub fn build_glass_params(
     ];
 
     // Lens glass draws the desktop itself: raw desktop showing through would double every bend.
+    // It has no color of its own, only a breath of white.
     let (tint_rgba, opacity) = if palette.preset.is_lens() {
-        let [r, g, b, a] = tint_rgba;
-        ([r, g, b, a * opacity], 1.0)
+        ([1.0, 1.0, 1.0, if config.over_light { 0.26 } else { 0.10 } * opacity], 1.0)
     } else {
         (tint_rgba, opacity)
     };
@@ -764,7 +763,7 @@ pub fn build_glass_params(
         opacity,
         time: 0.0,
         audio_level: 0.0,
-        shadow_strength: if palette.is_light { 0.30 } else { 0.48 },
+        shadow_strength: if config.is_light() { 0.30 } else { 0.48 },
         tint_rgba,
         accent_rgba,
         cursor_pos: [-1000.0, -1000.0],
@@ -789,7 +788,8 @@ pub fn build_panel_glass_params(
         p.tint_rgba[3] *= p.opacity;
         p.vibrancy *= p.opacity;
         p.opacity = 1.0;
-        p.frost = 1.0;
+        // The lens stays see-through; its luma limits already keep labels readable.
+        p.frost = if config.theme.is_lens() { 0.86 } else { 1.0 };
         p.clarity = 0.0;
     }
     p
@@ -797,14 +797,53 @@ pub fn build_panel_glass_params(
 
 /// Height of the lens theme's curved edge in logical pixels.
 const LENS_BAND: f32 = 20.0;
-/// Brightest backdrop luma the lens lets through behind icons, and behind popup text.
-const LENS_BAR_LUMA: f32 = 0.85;
-const LENS_PANEL_LUMA: f32 = 0.335;
+/// Under white ink: the brightest backdrop luma the lens lets through, behind icons and behind
+/// popup text. Only parts of the desktop brighter than this are touched.
+const LENS_BAR_LUMA: f32 = 0.62;
+const LENS_PANEL_LUMA: f32 = 0.45;
+/// Under dark ink: the darkest luma, likewise.
+const LENS_BAR_FLOOR: f32 = 0.42;
+const LENS_PANEL_FLOOR: f32 = 0.60;
+/// Mean backdrop luma where the ink flips, and how far past it a live surface must go.
+const INK_FLIP_LUMA: f32 = 0.44;
+const INK_FLIP_MARGIN: f32 = 0.05;
+
+/// Whether glass over the `[x, y, w, h]` part (each 0..1) of a BGRA backdrop should carry dark
+/// ink. `current` is the ink now in use, which is kept while the backdrop is near the flip point.
+pub fn backdrop_is_light(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    [x, y, w, h]: [f32; 4],
+    current: Option<bool>,
+) -> bool {
+    let (wf, hf) = (width as f32, height as f32);
+    if width == 0 || height == 0 || bgra.len() < (width * height * 4) as usize {
+        return current.unwrap_or(false);
+    }
+    // A sparse grid is enough for a mean and costs nothing per frame.
+    const GRID: usize = 24;
+    let mut sum = 0.0;
+    for i in 0..GRID * GRID {
+        let at = |k: usize, start: f32, len: f32, size: f32| {
+            ((start + len * (k as f32 + 0.5) / GRID as f32) * size).clamp(0.0, size - 1.0) as usize
+        };
+        let p = (at(i / GRID, y, h, hf) * width as usize + at(i % GRID, x, w, wf)) * 4;
+        sum += 0.0722 * bgra[p] as f32 + 0.7152 * bgra[p + 1] as f32 + 0.2126 * bgra[p + 2] as f32;
+    }
+    let mean = sum / (GRID * GRID) as f32 / 255.0;
+    let flip = match current {
+        Some(true) => INK_FLIP_LUMA - INK_FLIP_MARGIN,
+        Some(false) => INK_FLIP_LUMA + INK_FLIP_MARGIN,
+        None => INK_FLIP_LUMA,
+    };
+    mean > flip
+}
 
 /// Shader mode and per-theme optics of a Dock surface. `scale` is the monitor scale and
 /// `carries_text` marks panels whose labels must stay readable over a white window.
-pub fn glass_extra(preset: DockThemePreset, scale: f32, carries_text: bool) -> GlassExtendedParams {
-    let palette = palette_for(preset);
+pub fn glass_extra(config: &DockGlassConfig, scale: f32, carries_text: bool) -> GlassExtendedParams {
+    let palette = palette_for(config.theme);
     let mut extra = GlassExtendedParams {
         mode: if palette.is_matte {
             glass_mode::SOLID_MATTE
@@ -814,19 +853,26 @@ pub fn glass_extra(preset: DockThemePreset, scale: f32, carries_text: bool) -> G
         sheen_strength: palette.sheen,
         ..GlassExtendedParams::default()
     };
-    if preset.is_lens() {
+    if config.theme.is_lens() {
         extra.mode = glass_mode::LENS;
         extra.refraction_band = LENS_BAND * scale;
         extra.prism_strength = 0.30;
-        extra.inner_line_strength = if carries_text { LENS_PANEL_LUMA } else { LENS_BAR_LUMA };
+        extra.inner_line_strength = match (config.over_light, carries_text) {
+            (false, false) => LENS_BAR_LUMA,
+            (false, true) => LENS_PANEL_LUMA,
+            (true, false) => -LENS_BAR_FLOOR,
+            (true, true) => -LENS_PANEL_FLOOR,
+        };
     }
     extra
 }
 
 /// Base color of every popup surface for a theme.
-pub const fn popup_surface_rgb(preset: DockThemePreset) -> [f32; 4] {
-    let p = palette_for(preset);
-    if p.is_light {
+pub fn popup_surface_rgb(config: &DockGlassConfig) -> [f32; 4] {
+    let p = palette_for(config.theme);
+    if config.theme.is_lens() && config.over_light {
+        [0.95, 0.96, 0.97, 1.0]
+    } else if p.is_light {
         p.tint
     } else {
         p.body
@@ -869,9 +915,9 @@ pub fn popup_material(
 ) -> (GlassParams, GlassExtendedParams) {
     let mut p =
         build_panel_glass_params(config, resolution, rect_origin, rect_size, corner_radius);
-    let surface = popup_surface_rgb(config.theme);
+    let surface = popup_surface_rgb(config);
     let frosted = frosted && popup_uses_backdrop(config.theme);
-    let mut extra = glass_extra(config.theme, scale, true);
+    let mut extra = glass_extra(config, scale, true);
     if !(frosted && config.theme.is_lens()) {
         p.tint_rgba = [surface[0], surface[1], surface[2], POPUP_TINT];
     }
@@ -994,7 +1040,7 @@ mod tests {
                     opacity: 0.2,
                     ..DockGlassConfig::default()
                 };
-                let extra = glass_extra(theme, 1.0, false);
+                let extra = glass_extra(&cfg, 1.0, false);
                 let geo = ([256.0, 256.0], [28.0, 28.0], [200.0, 200.0], 22.0);
                 let mut center = |params: GlassParams| {
                     let px = gpu
@@ -1042,7 +1088,7 @@ mod tests {
         let cfg = DockGlassConfig { theme: DockThemePreset::LiquidGlass, ..DockGlassConfig::default() };
         let mut params =
             build_panel_glass_params(&cfg, [256.0, 256.0], [28.0, 28.0], [200.0, 200.0], 22.0);
-        let extra = glass_extra(cfg.theme, 1.0, false);
+        let extra = glass_extra(&cfg, 1.0, false);
         let mut blue_at = |refraction: f32| {
             params.refraction = refraction;
             let px = gpu
@@ -1059,6 +1105,24 @@ mod tests {
     }
 
     #[test]
+    fn ink_follows_the_backdrop_and_holds_near_the_flip_point() {
+        let flat = |v: u8| vec![v; 32 * 32 * 4];
+        let all = [0.0, 0.0, 1.0, 1.0];
+        assert!(!backdrop_is_light(&flat(30), 32, 32, all, Some(true)));
+        assert!(backdrop_is_light(&flat(220), 32, 32, all, Some(false)));
+        // 0.45 is between the two thresholds: whatever is in use stays.
+        for held in [true, false] {
+            assert_eq!(backdrop_is_light(&flat(115), 32, 32, all, Some(held)), held);
+        }
+        // Only the covered part counts.
+        let mut split = flat(0);
+        split[32 * 16 * 4..].fill(255);
+        assert!(!backdrop_is_light(&split, 32, 32, [0.0, 0.0, 1.0, 0.5], None));
+        assert!(backdrop_is_light(&split, 32, 32, [0.0, 0.5, 1.0, 0.5], None));
+        assert!(backdrop_is_light(&[], 0, 0, all, Some(true)));
+    }
+
+    #[test]
     fn popup_text_is_readable_on_every_theme_and_desktop() {
         use crate::popups::{relative_luminance, PopupTheme};
         use neux_glass_wgpu::{GlassRenderer, GpuContext, SnapshotOptions, UiRenderer};
@@ -1069,15 +1133,19 @@ mod tests {
         let mut glass = GlassRenderer::new(&gpu, format);
         let mut ui = UiRenderer::new(&gpu, format);
         let mut failures = Vec::new();
-        for level in [0u8, 128, 255] {
+        for level in [0u8, 100, 128, 255] {
             glass.upload_backdrop_bgra(&gpu, 64, 64, &[level; 64 * 64 * 4]);
             for theme in ALL_THEMES {
                 for frosted in [true, false] {
                     let cfg = DockGlassConfig {
                         theme,
                         opacity: 0.2,
+                        over_light: backdrop_is_light(&[level; 16], 2, 2, [0.0, 0.0, 1.0, 1.0], None),
                         ..DockGlassConfig::default()
                     };
+                    // The lens lets more of the desktop through, down to the 4.5:1 guideline.
+                    let primary_min = if theme.is_lens() { 4.5 } else { 7.0 };
+                    let secondary_min = if theme.is_lens() { 4.0 } else { 4.5 };
                     let (params, extra) = popup_material(
                         &cfg,
                         [256.0, 256.0],
@@ -1104,8 +1172,8 @@ mod tests {
                     let bg = [0, 1, 2].map(|c| px[i + c] as f32 / 255.0);
                     let t = PopupTheme::from_glass_config(&cfg);
                     for (name, fg, min) in [
-                        ("primary", t.text_primary, 7.0),
-                        ("secondary", t.text_secondary, 4.5),
+                        ("primary", t.text_primary, primary_min),
+                        ("secondary", t.text_secondary, secondary_min),
                         ("muted", t.text_muted, 3.0),
                     ] {
                         let mix = |c: usize| fg[c] * fg[3] + bg[c] * (1.0 - fg[3]);
@@ -1140,7 +1208,7 @@ mod tests {
         let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         for preset in ALL_THEMES {
             let p = palette_for(preset);
-            let t = contrast_tokens(preset);
+            let t = contrast_tokens(&DockGlassConfig { theme: preset, ..Default::default() });
             for rgba in [
                 t.text_primary,
                 t.text_secondary,

@@ -325,7 +325,7 @@ impl DockApp {
                                 let target_hwnd = card.hwnd;
                                 diag_log(&format!("CLICK item=preview_card:{}", ap.app_id));
                                 PreviewFlyout::focus_window(target_hwnd);
-                                self.active_preview = None;
+                                ActiveInDockPreview::dismiss(&mut self.active_preview);
                                 self.preview_hysteresis.reset();
                             }
                         }
@@ -334,7 +334,7 @@ impl DockApp {
                                 let target_hwnd = card.hwnd;
                                 diag_log(&format!("CLICK item=preview_close:{}", ap.app_id));
                                 PreviewFlyout::close_window(target_hwnd);
-                                self.active_preview = None;
+                                ActiveInDockPreview::dismiss(&mut self.active_preview);
                                 self.preview_hysteresis.reset();
                             }
                         }
@@ -366,7 +366,7 @@ impl DockApp {
         match button {
             NativeMouseButton::Left => {
                 diag_log(&format!("CLICK item={}", hit.id));
-                self.active_preview = None;
+                ActiveInDockPreview::dismiss(&mut self.active_preview);
                 self.preview_hysteresis.reset();
                 match &hit.kind {
                     DockItemKind::Launchpad => {

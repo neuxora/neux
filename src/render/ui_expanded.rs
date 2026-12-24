@@ -298,7 +298,7 @@ pub fn page_header_title(page_id: &str) -> &'static str {
         "shelf" => "Shelf",
         "notes" => "Notes",
         "pomodoro" => "Focus",
-        "todo" => "TodoList",
+        "todo" => "To-Do",
         "water" => "Hydration",
         "today" => "Today",
         "widgets" => "Widgets",
@@ -380,14 +380,14 @@ pub fn draw_expanded_notch(
                 let out_views: PageViews<'_> = (&o.today_view, &o.widgets_view, &o.prayer_view);
                 // Keep sliding content inside the shell.
                 unsafe { comp.d2d_ctx.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-                comp.with_layer(LayerFx::new(oa, 1.0, (odx, 0.0), 0.0, pivot), |c| {
+                comp.with_layer(LayerFx::new(oa, 1.0 - 0.03 * o.t, (odx, 0.0), 0.0, pivot), |c| {
                     let mut discard = ExpandedHitTargets::default();
                     draw_page_body(
                         c, pill, vm, album_art, page_id(vm, o.idx), out_views,
                         content_top, content_bottom, &mut discard,
                     );
                 });
-                comp.with_layer(LayerFx::new(ia, 1.0, (idx, 0.0), 0.0, pivot), |c| {
+                comp.with_layer(LayerFx::new(ia, 0.97 + 0.03 * o.t, (idx, 0.0), 0.0, pivot), |c| {
                     draw_page_body(
                         c, pill, vm, album_art, cur_id, cur_views, content_top, content_bottom, &mut hits,
                     );
@@ -405,9 +405,8 @@ pub fn draw_expanded_notch(
     hits
 }
 
-/// Persistent top status bar (D6): bold page title left (omitted on Music when art is shown;
-/// `"Todo"` white + `"List"` green on Todo), green battery ring + date + bold time center,
-/// 5-bar white mini waveform right when audio is playing.
+/// Top status bar, laid out like the macOS menu bar: page title left, then date, clock and
+/// battery right. Music adds a small waveform beside its title while audio plays.
 #[cfg(windows)]
 fn draw_top_status_bar(
     comp: &crate::render::compositor::NativeCompositor,
@@ -418,95 +417,76 @@ fn draw_top_status_bar(
 ) {
     use crate::render::compositor::{rect, Align};
     use crate::render::icons::{self, Icon};
-    use crate::render::pages::common::draw_arc_ring;
     use crate::render::tokens::{colors, header_layout as hl, NotchThemeId, TextStyle};
 
     let top = pill.top + hl::TOP_PAD;
+    let bottom = top + hl::HEIGHT;
     let cy = top + hl::HEIGHT * 0.5;
     let left = pill.left + hl::SIDE_PAD;
-    let right = pill.right() - hl::SIDE_PAD;
-    let music_has_art = cur_id == "music" && vm.media.has_session && !vm.media.title.is_empty();
 
-    // Left: page title (omitted on Music with active album art).
-    if !music_has_art {
-        if cur_id == "todo" {
-            let todo_w = comp.measure_text("Todo", TextStyle::Title, false);
-            comp.text("Todo", TextStyle::Title, rect(left, top, left + todo_w + 4.0, top + hl::HEIGHT), colors::TEXT_PRIMARY, Align::Leading);
-            comp.text("List", TextStyle::Title, rect(left + todo_w + 1.0, top, left + todo_w + 56.0, top + hl::HEIGHT), colors::GREEN, Align::Leading);
-        } else {
-            comp.text(
-                page_header_title(cur_id),
-                TextStyle::Title,
-                rect(left, top, left + 120.0, top + hl::HEIGHT),
-                colors::TEXT_PRIMARY,
-                Align::Leading,
-            );
+    let title = page_header_title(cur_id);
+    let title_w = comp.measure_text(title, TextStyle::Title, false);
+    let title_at = |s: &str, a: f32| {
+        let w = comp.measure_text(s, TextStyle::Title, false);
+        comp.text(s, TextStyle::Title, rect(left, top, left + w + 4.0, bottom), colors::TEXT_PRIMARY.fade(a), Align::Leading);
+    };
+    let title_a = match vm.outgoing.as_ref() {
+        Some(o) => {
+            let (_, oa, _, ia) = crate::render::motion::page_offsets(o.t, o.dir);
+            title_at(page_header_title(page_id(vm, o.idx)), oa);
+            ia
         }
-    }
-
-    // Center: green battery ring + tiny bolt + date + bold live time.
-    let date_w = comp.measure_text(vm.header_date, TextStyle::Body, false);
-    let time_w = comp.measure_text(vm.clock_text, TextStyle::Compact, true);
-    let ring_d = hl::BATTERY_R * 2.0;
-    let total_w = ring_d + 7.0 + date_w + 6.0 + time_w;
-    let mut x = pill.left + (pill.width - total_w) * 0.5;
-
-    let bat_frac = if vm.battery.has_battery {
-        (vm.battery.percent as f32 / 100.0).clamp(0.05, 1.0)
-    } else {
-        1.0
+        None => 1.0,
     };
-    let bat_col = if vm.battery.has_battery && !vm.battery.charging && vm.battery.percent <= 20 {
-        colors::RED
-    } else if vm.battery.has_battery && !vm.battery.charging && vm.battery.percent <= 40 {
-        colors::ORANGE
-    } else {
-        colors::GREEN
-    };
-    unsafe {
-        draw_arc_ring(comp, x + hl::BATTERY_R, cy, hl::BATTERY_R - 1.0, 1.8, bat_frac, bat_col, 1.0);
-    }
-    icons::draw(comp, Icon::Storm, (x + hl::BATTERY_R, cy), 8.0, bat_col, 1.0);
-    x += ring_d + 7.0;
-
-    comp.text(
-        vm.header_date,
-        TextStyle::Body,
-        rect(x, top, x + date_w + 4.0, top + hl::HEIGHT),
-        colors::TEXT_SECONDARY,
-        Align::Leading,
-    );
-    x += date_w + 6.0;
-    crate::render::pages::common::rolling_text(
-        comp,
-        &crate::render::pages::common::Ui::from_vm(vm),
-        "header.clock.roll",
-        vm.clock_text,
-        TextStyle::Compact,
-        HitRect::new(x, top, x + time_w + 4.0, top + hl::HEIGHT),
-        colors::TEXT_PRIMARY,
-        Align::Leading,
-        1.0,
-    );
-
-    // Right: 5-bar white mini waveform when audio is playing.
-    if vm.media.has_session && vm.media.playing {
+    title_at(title, title_a);
+    if cur_id == "music" && vm.media.has_session && vm.media.playing {
         let t = vm.time_secs;
         let levels: [f32; 5] = std::array::from_fn(|i| {
             let f = i as f32;
             let env = 1.0 - ((f - 2.0).abs() * 0.22);
             (env * (0.30 + 0.70 * (0.5 + 0.5 * (t * (5.2 + 1.6 * f) + f * 1.4).sin()))).clamp(0.15, 1.0)
         });
-        let wave_col = if theme.id == NotchThemeId::Custom {
-            theme.accent
-        } else {
-            theme.text_primary
-        };
-        icons::waveform(comp, (right - 10.0, cy), 12.0, levels, wave_col, 0.92);
+        let col = if theme.id == NotchThemeId::Custom { theme.accent } else { vm.accent };
+        icons::waveform(comp, (left + title_w + 18.0, cy), 11.0, levels, col, title_a);
     }
+
+    // Right side, trailing edge first.
+    let mut x = pill.right() - hl::SIDE_PAD;
+    if vm.battery.has_battery {
+        let pct = vm.battery.percent.min(100);
+        let col = if vm.battery.charging {
+            colors::GREEN
+        } else if pct <= 20 {
+            colors::RED
+        } else {
+            colors::TEXT_PRIMARY
+        };
+        icons::draw(comp, Icon::battery(pct as u8, vm.battery.charging), (x - 9.0, cy), 18.0, col, 1.0);
+        x -= 25.0;
+    }
+    let time_w = comp.measure_text(vm.clock_text, TextStyle::Compact, true);
+    crate::render::pages::common::rolling_text(
+        comp,
+        &crate::render::pages::common::Ui::from_vm(vm),
+        "header.clock.roll",
+        vm.clock_text,
+        TextStyle::Compact,
+        HitRect::new(x - time_w - 4.0, top, x, bottom),
+        colors::TEXT_PRIMARY,
+        Align::Trailing,
+        1.0,
+    );
+    x -= time_w + 8.0;
+    comp.text(
+        vm.header_date,
+        TextStyle::Body,
+        rect(left + title_w + 36.0, top, x, bottom),
+        colors::TEXT_SECONDARY,
+        Align::Trailing,
+    );
 }
 
-/// Subtle `<` and `>` edge chevrons vertically centered on the left/right inner edges.
+/// `<` and `>` page chevrons. They fade in only while the pointer is near that side edge.
 #[cfg(windows)]
 fn draw_edge_chevrons(
     comp: &crate::render::compositor::NativeCompositor,
@@ -515,23 +495,29 @@ fn draw_edge_chevrons(
     hits: &mut ExpandedHitTargets,
 ) {
     use crate::render::icons::{self, Dir};
+    use crate::render::pages::common::is_hot;
     use crate::render::tokens::{colors, header_layout as hl};
 
     if vm.visible_pages.len() < 2 {
         return;
     }
-    let cy = pill.top + pill.height * 0.5;
-    let left_r = HitRect::new(pill.left, pill.top + 32.0, pill.left + hl::CHEVRON_W, pill.bottom() - 24.0);
-    let right_r = HitRect::new(pill.right() - hl::CHEVRON_W, pill.top + 32.0, pill.right(), pill.bottom() - 24.0);
-    hits.prev_page = left_r;
-    hits.next_page = right_r;
+    let (t, b) = (pill.top + 32.0, pill.bottom() - 24.0);
+    hits.prev_page = HitRect::new(pill.left, t, pill.left + hl::CHEVRON_W, b);
+    hits.next_page = HitRect::new(pill.right() - hl::CHEVRON_W, t, pill.right(), b);
 
-    let l_hot = vm.hover_logical.is_some_and(|(x, y)| left_r.contains(x, y));
-    let r_hot = vm.hover_logical.is_some_and(|(x, y)| right_r.contains(x, y));
-    let l_col = if l_hot { colors::TEXT_PRIMARY } else { colors::TEXT_TERTIARY };
-    let r_col = if r_hot { colors::TEXT_PRIMARY } else { colors::TEXT_TERTIARY };
-    icons::chevron(comp, (pill.left + 11.0, cy), 7.5, Dir::Left, l_col, 1.0);
-    icons::chevron(comp, (pill.right() - 11.0, cy), 7.5, Dir::Right, r_col, 1.0);
+    const NEAR: f32 = 64.0;
+    let ui = crate::render::pages::common::Ui::from_vm(vm);
+    let cy = pill.top + pill.height * 0.5;
+    for (key, near, hit, cx, dir) in [
+        ("chev.l", HitRect::new(pill.left, t, pill.left + NEAR, b), hits.prev_page, pill.left + 10.0, Dir::Left),
+        ("chev.r", HitRect::new(pill.right() - NEAR, t, pill.right(), b), hits.next_page, pill.right() - 10.0, Dir::Right),
+    ] {
+        let a = ui.hover_t(key, near).clamp(0.0, 1.0);
+        if a > 0.01 {
+            let col = if is_hot(ui.hover, hit) { colors::TEXT_PRIMARY } else { colors::TEXT_TERTIARY };
+            icons::chevron(comp, (cx, cy), 7.5, dir, col, a);
+        }
+    }
 }
 
 /// Page indicator (design-spec §6 + D5 icon dock):
@@ -576,7 +562,7 @@ fn draw_page_indicator(
         let mut x = pill_cx - total * 0.5;
         for (i, w) in widths.iter().enumerate() {
             let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            let base_col = mix_rgba(theme.text_primary.fade(0.55), theme.accent, stretch);
+            let base_col = mix_rgba(theme.text_primary.fade(0.55), theme.text_primary, stretch);
             let col = base_col.fade(alpha);
             comp.fill_squircle((x, cy - il::DOT * 0.5, x + w, cy + il::DOT * 0.5), il::DOT * 0.5, col);
             hits.page_dots.push((
@@ -609,11 +595,11 @@ fn draw_page_indicator(
     let rest_total: f32 = rest_widths.iter().sum::<f32>() + il::GAP * (n as f32 - 1.0);
     let rest_alpha = (1.0 - dock_t * 1.4).clamp(0.0, 1.0);
     if rest_alpha > 0.01 {
-        let base = (0.45 + 0.55 * vm.indicator_hover.clamp(0.0, 1.0)) * rest_alpha;
+        let base = (0.75 + 0.25 * vm.indicator_hover.clamp(0.0, 1.0)) * rest_alpha;
         let mut x = pill_cx - rest_total * 0.5;
         for (i, w) in rest_widths.iter().enumerate() {
             let stretch = vm.dot_stretch.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            let base_col = mix_rgba(theme.text_primary.fade(0.38), theme.accent, stretch);
+            let base_col = mix_rgba(theme.text_primary.fade(0.38), theme.text_primary, stretch);
             let col = base_col.fade(base);
             comp.fill_squircle((x, cy - dot_d * 0.5, x + w, cy + dot_d * 0.5), dot_d * 0.5, col);
             if dock_t <= 0.35 {
@@ -939,7 +925,7 @@ pub(crate) fn music_vertical_layout(
     split: bool,
 ) -> (f32, f32, f32, f32, f32) {
     let avail_h = (content_bottom - content_top).max(80.0);
-    let base_art: f32 = if split { 48.0 } else { 52.0 };
+    let base_art: f32 = if split { 50.0 } else { 58.0 };
     let row2_h: f32 = 18.0;
     let row3_h: f32 = 26.0;
     let desired_gaps: f32 = if split { 12.0 } else { 16.0 };
@@ -1125,31 +1111,31 @@ unsafe fn draw_music_page(
 
     // ---- Row 2: single-line inline seek row (`03:53 [thick white bar] -00:09`)
     let has_dur = vm.media.duration_ms > 0;
-    let elapsed_w = if has_dur { 42.0 } else { 0.0 };
-    let rem_w = if has_dur { 48.0 } else { 0.0 };
+    let elapsed_w = if has_dur { 34.0 } else { 0.0 };
+    let rem_w = if has_dur { 38.0 } else { 0.0 };
     if has_dur {
         put_text_tnum(
             comp,
             &fmt_time(vm.position_ms),
-            TextStyle::Compact,
+            TextStyle::Caption,
             HitRect::new(left, seek_cy - 10.0, left + elapsed_w, seek_cy + 10.0),
-            colors::TEXT_PRIMARY,
+            colors::TEXT_SECONDARY,
             Align::Leading,
             alpha,
         );
         put_text_tnum(
             comp,
             &format!("-{}", fmt_time(vm.media.duration_ms.saturating_sub(vm.position_ms))),
-            TextStyle::Compact,
+            TextStyle::Caption,
             HitRect::new(col_r - rem_w, seek_cy - 10.0, col_r, seek_cy + 10.0),
-            colors::TEXT_PRIMARY,
+            colors::TEXT_SECONDARY,
             Align::Trailing,
             alpha,
         );
     }
     let bar_l = if has_dur { left + elapsed_w + 8.0 } else { left };
     let bar_r = if has_dur { col_r - rem_w - 8.0 } else { col_r };
-    let bar_h = 5.0;
+    let bar_h = 6.0;
     let bar_t = seek_cy - bar_h * 0.5;
     let frac = if has_dur {
         (vm.position_ms as f32 / vm.media.duration_ms as f32).clamp(0.0, 1.0)
@@ -1189,27 +1175,17 @@ unsafe fn draw_music_page(
     let reduced = comp.reduced_motion.get();
     comp.with_layer(LayerFx::new(1.0, lyr_s, (0.0, 0.0), 0.0, (lyr_cx, ctrl_cy)), |c| {
         if split {
-            let pill_bg = if theme.id == crate::render::tokens::NotchThemeId::Custom {
-                theme.accent
-            } else {
-                theme.text_primary
-            };
-            let pill_fg = if theme.id == crate::render::tokens::NotchThemeId::Custom {
-                theme.on_accent
-            } else {
-                theme.solid_bg
-            };
             c.fill_squircle(
-                (lyr_cx - 13.0, ctrl_cy - 11.0, lyr_cx + 13.0, ctrl_cy + 11.0),
-                7.0,
-                pill_bg.fade(alpha),
+                (lyr_cx - 14.0, ctrl_cy - 12.0, lyr_cx + 14.0, ctrl_cy + 12.0),
+                12.0,
+                colors::FILL_HOVER.fade(alpha),
             );
             icons::draw_animated(
                 c,
                 Icon::Lyrics,
                 (lyr_cx, ctrl_cy),
                 15.0,
-                pill_fg,
+                colors::TEXT_PRIMARY,
                 alpha,
                 if lyr_h > 0.02 { crate::render::icon_anim::SymbolEffect::Bounce } else { crate::render::icon_anim::SymbolEffect::None },
                 lyr_h * 0.14,
@@ -1233,7 +1209,7 @@ unsafe fn draw_music_page(
 
     // Center: solid-filled borderless prev / play-pause / next
     let mid = if split { (lyr_cx + 22.0 + col_r) * 0.5 } else { (left + col_r) * 0.5 };
-    let step = if split { 36.0 } else { 42.0 };
+    let step = if split { 42.0 } else { 52.0 };
     let prev_cx = mid - step;
     let play_cx = mid;
     let next_cx = mid + step;
@@ -1254,13 +1230,13 @@ unsafe fn draw_music_page(
         });
     };
     draw_glyph_btn("music.prev", prev_cx, hits.prev_track, &|c, a| {
-        icons::skip_glyph(c, (prev_cx, ctrl_cy), 18.0, false, colors::TEXT_PRIMARY, a);
+        icons::skip_glyph(c, (prev_cx, ctrl_cy), 21.0, false, colors::TEXT_PRIMARY, a);
     });
     draw_glyph_btn("music.play", play_cx, hits.toggle_play, &|c, a| {
-        icons::play_pause_morph(c, (play_cx, ctrl_cy), 20.0, vm.play_morph, colors::TEXT_PRIMARY, a);
+        icons::play_pause_morph(c, (play_cx, ctrl_cy), 25.0, vm.play_morph, colors::TEXT_PRIMARY, a);
     });
     draw_glyph_btn("music.next", next_cx, hits.next_track, &|c, a| {
-        icons::skip_glyph(c, (next_cx, ctrl_cy), 18.0, true, colors::TEXT_PRIMARY, a);
+        icons::skip_glyph(c, (next_cx, ctrl_cy), 21.0, true, colors::TEXT_PRIMARY, a);
     });
 
     // Far right: mute/audio toggle (hidden in 2-col lyrics split so transport stays uncramped)
@@ -1282,11 +1258,6 @@ unsafe fn draw_music_page(
 
     // ---- Right column (when 2-column lyrics split is open)
     if split {
-        comp.fill_squircle(
-            (split_x - 0.5, content_top + 4.0, split_x + 0.5, content_bottom - 4.0),
-            0.0,
-            colors::SEPARATOR.fade(alpha),
-        );
         let rl = split_x + 12.0;
         let rr = right;
         let lyric_bottom = content_bottom - 4.0;
@@ -1453,12 +1424,6 @@ unsafe fn draw_music_page(
         hits.audio_picker_bounds = ov;
         comp.fill_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, theme.overlay_bg.fade(alpha));
         comp.stroke_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, 1.0, theme.neutral_rim.fade(alpha));
-        // Subtle 1 px top specular hairline on inner card (no glass-on-glass).
-        comp.fill_squircle(
-            (ov.left + 12.0, ov.top + 0.5, ov.right - 12.0, ov.top + 1.5),
-            0.5,
-            theme.specular.with_alpha(0.14 * alpha),
-        );
 
         let hdr_y = ov.top + 6.0;
         let vol_eff = if vm.music_muted {
@@ -1573,7 +1538,7 @@ unsafe fn draw_shelf_page(
     use crate::render::compositor::Align;
     use crate::render::icons::{self, Icon};
     use crate::render::pages::common::{
-        empty_state, icon_button, mix, put_text, row_hover, scroll_window, segmented, separator, Ui,
+        empty_state, icon_button, mix, pill_button, put_text, row_hover, scroll_window, segmented, separator, Ui,
     };
     use crate::render::motion::MotionPreset;
     use crate::render::tokens::{colors, expanded_layout as el, TextStyle};
@@ -1595,32 +1560,17 @@ unsafe fn draw_shelf_page(
         hits.tab_clipboard = cells[1];
     }
     if show_toolbar {
-        hits.clear_btn = HitRect::new(right - el::SMALL_BTN, tab_y, right, tab_y + el::SMALL_BTN);
-        icon_button(comp, &ui, "shelf.clear", hits.clear_btn, Icon::Delete, el::LIST_ICON, alpha);
+        if !(if on_clip { vm.clip_items.is_empty() } else { vm.shelf_items.is_empty() }) {
+            hits.clear_btn = HitRect::new(right - el::SMALL_BTN, tab_y, right, tab_y + el::SMALL_BTN);
+            icon_button(comp, &ui, "shelf.clear", hits.clear_btn, Icon::Delete, el::LIST_ICON, alpha);
+        }
         let has_file = !on_clip && vm.shelf_items.iter().any(|it| it.kind == "file" && !it.path.is_empty());
         let mut count_right = right - el::SMALL_BTN - 8.0;
         if has_file {
             let qr_w = 66.0;
             let qr_r = HitRect::new(count_right - qr_w, tab_y + 1.0, count_right, tab_y + el::SEG_H - 1.0);
             hits.shelf_qr_btn = qr_r;
-            let qh = ui.hover_t("shelf.qr_chip", qr_r);
-            let qbg = mix(colors::BLUE.with_alpha(0.26), colors::BLUE.with_alpha(0.46), qh).fade(alpha);
-            comp.fill_squircle((qr_r.left, qr_r.top, qr_r.right, qr_r.bottom), 9.0, qbg);
-            comp.stroke_squircle(
-                (qr_r.left, qr_r.top, qr_r.right, qr_r.bottom),
-                9.0,
-                1.0,
-                colors::BLUE.with_alpha((0.45 + 0.30 * qh) * alpha),
-            );
-            put_text(
-                comp,
-                "QR Share",
-                TextStyle::Caption,
-                qr_r,
-                colors::TEXT_PRIMARY,
-                Align::Center,
-                alpha,
-            );
+            pill_button(comp, &ui, "shelf.qr_chip", qr_r, None, "QR Share", Some(colors::BLUE), alpha);
             count_right = qr_r.left - 8.0;
         }
         let count = if on_clip { vm.clip_items.len() } else { vm.shelf_items.len() };
@@ -1696,12 +1646,6 @@ unsafe fn draw_shelf_page(
                     el::TILE_RADIUS,
                     mix(colors::FILL, colors::FILL_HOVER, h).fade(alpha),
                 );
-                // Subtle 1 px top specular hairline on inner dark card.
-                comp.fill_squircle(
-                    (r.left + el::TILE_RADIUS, r.top + 0.5, r.right - el::TILE_RADIUS, r.top + 1.5),
-                    0.5,
-                    colors::GLASS_SPECULAR.with_alpha((0.10 + 0.08 * h) * alpha),
-                );
                 let ix = r.left + (el::TILE_W - el::TILE_ICON) * 0.5;
                 let iy = r.top + 14.0;
                 match item.icon_hash.as_ref().and_then(|k| vm.icons.get(k)) {
@@ -1757,10 +1701,7 @@ unsafe fn draw_shelf_page(
                     if item.kind == "file" && !item.path.is_empty() {
                         let sb = HitRect::new(r.left + 8.0, r.bottom - 22.0, r.right - 8.0, r.bottom - 5.0);
                         hits.shelf_share.push((i, sb));
-                        let sh = ui.hover_t(&format!("shelf.sh{slot}"), sb);
-                        let bg = mix(colors::BLUE.with_alpha(0.78), colors::BLUE, sh).fade(alpha);
-                        comp.fill_squircle((sb.left, sb.top, sb.right, sb.bottom), 8.5, bg);
-                        put_text(comp, "Share", TextStyle::Caption, sb, colors::TEXT_PRIMARY, Align::Center, alpha);
+                        pill_button(comp, &ui, &format!("shelf.sh{slot}"), sb, None, "Share", Some(colors::BLUE), alpha);
                     }
                 }
             }
@@ -1835,6 +1776,7 @@ unsafe fn draw_shelf_page(
     let d = ui.spring("shelf.drop.all", vm.drop_active as u8 as f32, MotionPreset::Content);
     if d > 0.01 && (on_clip || !vm.shelf_items.is_empty()) {
         let zone = HitRect::new(left, body_top - 4.0, right, content_bottom);
+        comp.with_light_ink_remap(false, || {
         for g in [6.0f32, 4.0, 2.0] {
             comp.fill_squircle(
                 (zone.left - g, zone.top - g, zone.right + g, zone.bottom + g),
@@ -1853,6 +1795,7 @@ unsafe fn draw_shelf_page(
             colors::BLUE.fade(0.20 * d * alpha),
         );
         empty_state(comp, zone, Icon::Add, "Drop to add to Shelf", "Release to keep it here", colors::BLUE, alpha * d);
+        });
     }
 }
 
@@ -1967,7 +1910,7 @@ fn draw_qr_share_overlay(
     hits: &mut ExpandedHitTargets,
 ) {
     use crate::render::compositor::Align;
-    use crate::render::pages::common::{mix, put_text, Ui};
+    use crate::render::pages::common::{put_text, Ui};
     use crate::render::tokens::{colors, Rgba, TextStyle};
     use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 
@@ -2057,19 +2000,7 @@ fn draw_qr_share_overlay(
 
     let stop_r = HitRect::new(rx, qy + card_sz - 28.0, rx + 84.0, qy + card_sz - 2.0);
     hits.overlay_close = stop_r;
-    let sh = ui.hover_t("qr.stop", stop_r);
-    comp.fill_squircle(
-        (stop_r.left, stop_r.top, stop_r.right, stop_r.bottom),
-        13.0,
-        mix(colors::RED.with_alpha(0.22), colors::RED.with_alpha(0.38), sh),
-    );
-    comp.stroke_squircle(
-        (stop_r.left, stop_r.top, stop_r.right, stop_r.bottom),
-        13.0,
-        1.0,
-        colors::RED.with_alpha(0.45),
-    );
-    put_text(comp, "Stop", TextStyle::Caption, stop_r, colors::RED, Align::Center, 1.0);
+    crate::render::pages::common::pill_button(comp, &ui, "qr.stop", stop_r, None, "Stop", Some(colors::RED), 1.0);
 }
 
 #[cfg(test)]

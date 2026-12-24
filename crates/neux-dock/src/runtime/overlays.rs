@@ -4,7 +4,7 @@ const SWITCHER_FADE_SECS: f32 = 0.12;
 
 /// Windows Settings -> Accessibility -> Animation effects.
 #[cfg(windows)]
-fn system_animations_enabled() -> bool {
+pub(super) fn system_animations_enabled() -> bool {
     use windows::Win32::Foundation::BOOL;
     use windows::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -22,7 +22,7 @@ fn system_animations_enabled() -> bool {
 }
 
 #[cfg(not(windows))]
-fn system_animations_enabled() -> bool {
+pub(super) fn system_animations_enabled() -> bool {
     true
 }
 
@@ -232,7 +232,6 @@ impl DockApp {
         elapsed_secs: f32,
         sheen: f32,
         accent: [f32; 4],
-        fg_text: [f32; 4],
     ) {
         let Some(sw) = self.switcher_window.as_mut() else {
             return;
@@ -249,7 +248,9 @@ impl DockApp {
 
         let layout = self.switcher.layout().clone();
         let window = layout.window_rect();
-        let contrast = themes::contrast_tokens(self.config.glass.theme);
+        let glass_cfg = self.config.glass.over(sw.over_light);
+        let contrast = themes::contrast_tokens(&glass_cfg);
+        let fg_text = contrast.text_primary;
         // Same corners, optics and sheen as the Dock bar.
         let corner = self
             .surfaces
@@ -257,7 +258,7 @@ impl DockApp {
             .next()
             .map_or(22.0, |s| s.last_layout.corner_radius);
         let mut glass_params = themes::build_panel_glass_params(
-            &self.config.glass,
+            &glass_cfg,
             res_px,
             [
                 (layout.panel_rect.x - window.x) * scale,
@@ -272,7 +273,7 @@ impl DockApp {
         let extra = GlassExtendedParams {
             ambient_strength: 0.14,
             sheen_strength: sheen,
-            ..themes::glass_extra(self.config.glass.theme, scale, true)
+            ..themes::glass_extra(&glass_cfg, scale, true)
         };
 
         let selected = self.switcher.selected_index();
@@ -398,9 +399,9 @@ impl DockApp {
                     [cx, cy],
                     [cw, cw],
                     if over_close {
-                        [0.95, 0.28, 0.28, 0.94]
+                        [0.98, 0.98, 1.0, 1.0]
                     } else {
-                        [1.0, 0.34, 0.34, 0.26]
+                        [0.92, 0.92, 0.94, 0.92]
                     },
                     cw * 0.5,
                 ));
@@ -410,7 +411,7 @@ impl DockApp {
                     self.icon_rasterizer.as_mut(),
                     SfIconKind::CloseX,
                     (cw * 0.6).round().clamp(10.0, 24.0) as u32,
-                    fg_text,
+                    [0.10, 0.10, 0.12, 1.0],
                     [cx, cy, cw, cw],
                     &mut content_batches,
                 );

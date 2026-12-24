@@ -1825,7 +1825,7 @@ pub fn draw_animated(
         icon,
         center,
         size,
-        color,
+        comp.remap_ink(color),
         alpha,
         effect,
         t,

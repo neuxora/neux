@@ -1373,8 +1373,9 @@ mod win_impl {
         /// Reuse the shared scratch solid-color brush with `color` set (zero GPU allocation).
         /// Callers must not hold two simultaneous brushes of different colors from this helper.
         pub fn create_brush(&self, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush, String> {
+            let ink = self.remap_ink(Rgba::new(color.r, color.g, color.b, color.a));
             unsafe {
-                self.text_brush.SetColor(&color);
+                self.text_brush.SetColor(&ink.to_d2d());
             }
             Ok(self.text_brush.clone())
         }
@@ -1901,7 +1902,7 @@ mod win_impl {
         }
 
         #[inline]
-        fn remap_ink(&self, c: Rgba) -> Rgba {
+        pub(crate) fn remap_ink(&self, c: Rgba) -> Rgba {
             if !self.light_ink_remap.get() {
                 return c;
             }

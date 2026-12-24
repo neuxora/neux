@@ -1,5 +1,5 @@
-//! Page 8 - Prayer Times: 2-column split with faint vertical hairline:
-//! Left column: "Next" / "Next, tomorrow" + sky-blue city, bold prayer name, time + sky-blue countdown, progress bar.
+//! Page 8 - Prayer Times, two columns:
+//! Left column: "Next" / "Next, tomorrow" + city, bold prayer name, time + countdown, progress bar.
 //! Right column: glowing cyan-to-purple sky-arc curve with soft under-glow & glowing sun/moon orb
 //! + all 5 prayers horizontally below the baseline.
 
@@ -170,7 +170,7 @@ pub(crate) unsafe fn draw_sky_arc(
     fill_circle(comp, ox, oy, 11.5, glow.with_alpha(0.12), alpha);
     fill_circle(comp, ox, oy, 7.5, glow.with_alpha(0.28), alpha);
     fill_circle(comp, ox, oy, 4.6, Rgba::hex(0xFEF3C7, 0.68), alpha);
-    fill_circle(comp, ox, oy, 2.8, Rgba::hex(0xFFFFFF, 1.0), alpha);
+    comp.with_light_ink_remap(false, || fill_circle(comp, ox, oy, 2.8, Rgba::hex(0xFFFFFF, 1.0), alpha));
 }
 
 #[cfg(windows)]
@@ -205,20 +205,12 @@ pub fn draw(
     }
 
     let sky_blue = Rgba::hex(0x5AC8FA, 1.0);
-    let hairline = Rgba::hex(0xFFFFFF, 0.10);
     let total_w = (right - left).max(200.0);
     let y0 = content_top + ((h - 94.0) * 0.5).max(1.0);
 
     let div_x = left + total_w * 0.41;
     let l_right = div_x - 12.0;
     let r_left = div_x + 12.0;
-
-    // Faint vertical hairline divider.
-    comp.fill_squircle(
-        (div_x, y0 + 2.0, div_x + 1.0, (y0 + 92.0).min(content_bottom - 4.0)),
-        0.0,
-        hairline.fade(alpha),
-    );
 
     // Derive city, next time, interval progress, and sky-arc positions from PrayerView.
     let city = view.header.split(" - ").next().unwrap_or(&view.header).trim();
@@ -246,19 +238,19 @@ pub fn draw(
 
     // ---- Left column: Next label + sky-blue city, big bold prayer name, time + countdown, bar
     let next_label = if is_tomorrow { "Next, tomorrow" } else { "Next" };
-    let next_w = comp.measure_text(next_label, TextStyle::Caption, false);
+    let next_w = comp.measure_text(next_label, TextStyle::Body, false);
     comp.text(
         next_label,
-        TextStyle::Caption,
-        rect(left, y0, (left + next_w + 4.0).min(l_right), y0 + 15.0),
+        TextStyle::Body,
+        rect(left, y0, (left + next_w + 4.0).min(l_right), y0 + 16.0),
         colors::TEXT_SECONDARY.fade(alpha),
         Align::Leading,
     );
     comp.text(
         city,
-        TextStyle::Caption,
-        rect((left + next_w + 5.0).min(l_right - 20.0), y0, l_right, y0 + 15.0),
-        sky_blue.fade(alpha),
+        TextStyle::Body,
+        rect((left + next_w + 6.0).min(l_right - 20.0), y0, l_right, y0 + 16.0),
+        colors::TEXT_PRIMARY.fade(alpha),
         Align::Leading,
     );
 
@@ -284,7 +276,7 @@ pub fn draw(
         &in_text,
         TextStyle::Compact,
         rect((left + time_w + 6.0).min(l_right - 24.0), time_y + 1.0, l_right, time_y + 17.0),
-        sky_blue.fade(alpha),
+        colors::TEXT_SECONDARY.fade(alpha),
         Align::Leading,
     );
 
@@ -314,7 +306,7 @@ pub fn draw(
         let cx1 = cx0 + col_w;
         let hot = view.highlight == Some(i);
         let name_col = if hot {
-            sky_blue
+            colors::TEXT_PRIMARY
         } else if i < view.past_until {
             colors::TEXT_TERTIARY
         } else {

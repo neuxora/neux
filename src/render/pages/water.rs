@@ -1,11 +1,11 @@
-//! Page 5: hydration tracker. Row 1: progress ring + large litres / goal / percentage, Row 2: 4 px
-//! track, Row 3: round Drink / Refill / Snooze controls (design-spec §6).
+//! Page 5: hydration tracker. A large progress ring on the left; litres, goal and the Drink /
+//! Refill / Snooze actions on the right.
 
 use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
-use crate::render::pages::common::{draw_arc_ring, rolling_text, round_button, Glyph, Ui};
+use crate::render::pages::common::{draw_arc_ring, pill_button, rolling_text, round_button, Glyph, Ui};
 use crate::render::pages::PageAction;
-use crate::render::tokens::{colors, d4_layout as dl, header_layout as hl, icon_size, TextStyle};
+use crate::render::tokens::{colors, header_layout as hl, TextStyle};
 use crate::render::ui_expanded::{ExpandedHitTargets, ExpandedViewModel, HitRect};
 use crate::services::water::{bottle_ml, goal_ml};
 
@@ -40,21 +40,35 @@ pub unsafe fn draw(
     let right = pill.right() - hl::SIDE_PAD;
     let frac = log.fraction(w);
     let goal = goal_ml(w);
-    let top = content_top + 2.0;
     let ui = Ui::from_vm(vm);
+    let mid = (content_top + content_bottom - 2.0) * 0.5;
 
-    // Row 1: ring with drop, litres / goal / activity window, big percentage.
-    let (cx, cy, ring_r) = (left + 22.0, top + 22.0, 21.0);
-    draw_arc_ring(comp, cx, cy, ring_r - 2.5, dl::RING_W, frac, colors::CYAN, alpha);
-    icons::draw(comp, Icon::WaterDrop, (cx, cy), icon_size::BUTTON - 2.0, colors::CYAN, alpha);
-    let tx = cx + ring_r + 12.0;
+    // Ring with the percentage inside.
+    let ring_r = 46.0;
+    let cx = left + ring_r + 4.0;
+    draw_arc_ring(comp, cx, mid, ring_r, 9.0, frac, colors::CYAN, alpha);
+    icons::draw(comp, Icon::WaterDrop, (cx, mid - 15.0), 15.0, colors::CYAN, alpha);
+    rolling_text(
+        comp,
+        &ui,
+        "water.pct.roll",
+        &format!("{}%", (frac * 100.0).round() as u32),
+        TextStyle::Large,
+        HitRect::new(cx - 36.0, mid - 4.0, cx + 36.0, mid + 20.0),
+        colors::TEXT_PRIMARY,
+        Align::Center,
+        alpha,
+    );
+
+    let tx = cx + ring_r + 28.0;
+    let y0 = mid - 53.0;
     rolling_text(
         comp,
         &ui,
         "water.litres.roll",
         &fmt_litres(log.intake_ml),
-        TextStyle::Large,
-        HitRect::new(tx, top - 1.0, right - 96.0, top + 21.0),
+        TextStyle::Display,
+        HitRect::new(tx, y0, right, y0 + 34.0),
         colors::TEXT_PRIMARY,
         Align::Leading,
         alpha,
@@ -62,62 +76,30 @@ pub unsafe fn draw(
     comp.text(
         &sub_line(w.enabled, log.intake_ml, goal),
         TextStyle::Body,
-        rect(tx, top + 20.0, right - 96.0, top + 34.0),
+        rect(tx, y0 + 35.0, right, y0 + 51.0),
         colors::TEXT_SECONDARY.fade(alpha),
         Align::Leading,
     );
+    let refills = if log.refills == 1 { "1 refill".to_string() } else { format!("{} refills", log.refills) };
     comp.text_tnum(
-        &format!("Active {:02}:00-{:02}:00, {} refills", w.start_hour % 24, w.end_hour % 24, log.refills),
+        &format!("{:02}:00 to {:02}:00, {refills}", w.start_hour % 24, w.end_hour % 24),
         TextStyle::Caption,
-        rect(tx, top + 34.0, right - 92.0, top + 47.0),
+        rect(tx, y0 + 51.0, right, y0 + 66.0),
         colors::TEXT_TERTIARY.fade(alpha),
         Align::Leading,
     );
-    rolling_text(
-        comp,
-        &ui,
-        "water.pct.roll",
-        &format!("{}%", (frac * 100.0).round() as u32),
-        TextStyle::Display,
-        HitRect::new(right - 96.0, top + 2.0, right, top + 40.0),
-        colors::CYAN,
-        Align::Trailing,
-        alpha,
-    );
 
-    // Row 2: 4 px track + caption times.
-    let ty = top + 51.0;
-    comp.fill_squircle((left, ty, right, ty + dl::TRACK_H), dl::TRACK_H * 0.5, colors::TRACK_BG.fade(alpha));
-    if frac > 0.005 {
-        let fw = ((right - left) * frac).max(dl::TRACK_H);
-        comp.fill_squircle((left, ty, left + fw, ty + dl::TRACK_H), dl::TRACK_H * 0.5, colors::CYAN.fade(alpha));
-    }
-    comp.text_tnum("0 L", TextStyle::Caption, rect(left, ty + 5.0, left + 80.0, ty + 18.0), colors::TEXT_TERTIARY.fade(alpha), Align::Leading);
-    comp.text_tnum(&fmt_litres(goal), TextStyle::Caption, rect(right - 80.0, ty + 5.0, right, ty + 18.0), colors::TEXT_TERTIARY.fade(alpha), Align::Trailing);
-
-    // Row 3: hint on the left, round controls on the right.
-    let ctrl_d = 30.0;
-    let cy = content_bottom - ctrl_d * 0.5 - 3.0;
-    icons::draw(comp, Icon::WaterDrop, (left + 7.0, cy), icon_size::INLINE, colors::TEXT_SECONDARY, alpha);
-    comp.text_tnum(
-        &format!("{} ml per drink", bottle_ml(w)),
-        TextStyle::Body,
-        rect(left + 22.0, cy - 10.0, left + 200.0, cy + 10.0),
-        colors::TEXT_SECONDARY.fade(alpha),
-        Align::Leading,
-    );
-    let step = ctrl_d + 8.0;
-    let c3 = right - ctrl_d * 0.5;
-    let spec = [
-        (c3 - 2.0 * step, Icon::WaterDrop, PageAction::WaterDrink, Some(colors::CYAN)),
-        (c3 - step, Icon::Add, PageAction::WaterRefill, None),
-        (c3, Icon::Bell, PageAction::WaterSnooze, None),
-    ];
-    for (i, (x, icon, action, accent)) in spec.into_iter().enumerate() {
-        let r = HitRect::new(x - ctrl_d * 0.5, cy - ctrl_d * 0.5, x + ctrl_d * 0.5, cy + ctrl_d * 0.5);
-        round_button(comp, &ui, &format!("water.btn{i}"), r, Glyph::Icon(icon), accent, alpha);
-        hits.page_actions.push((action, r));
-    }
+    let (bt, bb) = (y0 + 76.0, y0 + 106.0);
+    let drink_r = HitRect::new(tx, bt, tx + 116.0, bb);
+    let refill_r = HitRect::new(drink_r.right + 8.0, bt, drink_r.right + 80.0, bb);
+    let snooze_r = HitRect::new(refill_r.right + 8.0, bt, refill_r.right + 38.0, bb);
+    let drink = format!("Drink {} ml", bottle_ml(w));
+    pill_button(comp, &ui, "water.btn0", drink_r, None, &drink, Some(colors::CYAN), alpha);
+    pill_button(comp, &ui, "water.btn1", refill_r, None, "Refill", None, alpha);
+    round_button(comp, &ui, "water.btn2", snooze_r, Glyph::Icon(Icon::Bell), None, alpha);
+    hits.page_actions.push((PageAction::WaterDrink, drink_r));
+    hits.page_actions.push((PageAction::WaterRefill, refill_r));
+    hits.page_actions.push((PageAction::WaterSnooze, snooze_r));
 }
 
 #[cfg(test)]

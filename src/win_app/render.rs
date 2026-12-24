@@ -961,10 +961,10 @@ impl AppState {
                     mirror_active: self.webcam_mirror.is_some(),
                 },
             };
-            // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
-            // blur 8->0, y -6->0 (`expanded_opacity` already lags the shell spring).
+            // Expanded content grows out of the notch: opacity 0->1, scale 0.88->1 about the top
+            // edge, blur 10->0 (`expanded_opacity` already lags the shell spring).
             let e = expanded_opacity;
-            let fx = LayerFx::new(e, 0.94 + 0.06 * e, (0.0, -6.0 * (1.0 - e)), 8.0 * (1.0 - e), pill_center(&pill));
+            let fx = LayerFx::new(e, 0.88 + 0.12 * e, (0.0, 0.0), 10.0 * (1.0 - e), (pill_center(&pill).0, pill.top));
             self.expanded_hits = self.compositor.with_layer(fx, |c| {
                 draw_expanded_notch(c, &pill, &vm, album_bmp.as_ref())
             });

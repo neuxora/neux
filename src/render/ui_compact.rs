@@ -1164,7 +1164,7 @@ mod win {
 
         let x = left + cl::LEADING + cl::GAP;
         if hud.kind == "volume" || hud.kind == "brightness" {
-            let label = if muted { "Muted".to_string() } else { hud.label.clone().unwrap_or_default() };
+            let label = if muted { "Muted".to_string() } else { hud.label.clone().unwrap_or_else(|| format!("{:.0}%", hud.value * 100.0)) };
             let lw = comp.measure_text(&label, TextStyle::Compact, true).ceil().max(30.0) + 2.0;
             put(comp, &label, TextStyle::Compact, (right - lw, right), cy, theme.text_primary, alpha, Align::Trailing, true);
             let (bl, br) = (x, (right - lw - cl::GAP).max(x + 20.0));

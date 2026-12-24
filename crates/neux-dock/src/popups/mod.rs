@@ -421,7 +421,14 @@ fn wash(is_light: bool, alpha: f32) -> [f32; 4] {
 /// Pastel hues are tuned for dark glass; on light surfaces they need depth to stay readable.
 fn hue_on(is_light: bool, c: [f32; 4]) -> [f32; 4] {
     if is_light {
-        [c[0] * 0.42, c[1] * 0.42, c[2] * 0.42, c[3]]
+        // Drop the pastel's white, then darken: plain darkening turns orange and red to mud.
+        let white = c[0].min(c[1]).min(c[2]) * 0.9;
+        let peak = (c[0].max(c[1]).max(c[2]) - white).max(0.01);
+        let v = [0, 1, 2].map(|i| (c[i] - white) / peak);
+        let k = (0.16 / relative_luminance([v[0], v[1], v[2], 1.0]).max(0.001))
+            .powf(1.0 / 2.4)
+            .min(1.0);
+        [v[0] * k, v[1] * k, v[2] * k, c[3]]
     } else {
         c
     }
@@ -430,8 +437,9 @@ fn hue_on(is_light: bool, c: [f32; 4]) -> [f32; 4] {
 impl PopupTheme {
     /// Derive the popup tokens from the active [`DockGlassConfig`].
     pub fn from_glass_config(cfg: &DockGlassConfig) -> Self {
-        let is_light = crate::themes::palette_for(cfg.theme).is_light;
-        let surface = crate::themes::popup_surface_rgb(cfg.theme);
+        let is_light = cfg.is_light();
+        let lens = cfg.theme.is_lens();
+        let surface = crate::themes::popup_surface_rgb(cfg);
         let hue = |c| hue_on(is_light, c);
         let accent = hue(parse_hex_rgba(&cfg.accent_hex).unwrap_or([0.04, 0.52, 1.0, 1.0]));
         let danger = hue([1.0, 0.36, 0.33, 1.0]);
@@ -440,6 +448,13 @@ impl PopupTheme {
                 [0.07, 0.08, 0.11, 1.0],
                 [0.16, 0.18, 0.23, 0.94],
                 [0.24, 0.27, 0.33, 0.90],
+            )
+        } else if lens {
+            // Clear glass lets more light through, so quieter text cannot be as dim.
+            (
+                [1.0, 1.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, 0.90],
+                [1.0, 1.0, 1.0, 0.76],
             )
         } else {
             (
@@ -450,11 +465,20 @@ impl PopupTheme {
         };
         Self {
             is_light,
-            glass_rims: cfg.theme.is_lens(),
+            glass_rims: lens,
             surface_bg: with_alpha(surface, 0.94),
             overlay_bg: with_alpha(surface, 0.97),
-            card_bg: wash(is_light, if cfg.theme.is_lens() { 0.09 } else { 0.065 }),
-            card_hover_bg: wash(is_light, 0.12),
+            // Bright lens glass raises its cards with light, never with grey.
+            card_bg: match (lens, is_light) {
+                (true, true) => [1.0, 1.0, 1.0, 0.34],
+                (true, false) => wash(false, 0.10),
+                _ => wash(is_light, 0.065),
+            },
+            card_hover_bg: if lens && is_light {
+                [1.0, 1.0, 1.0, 0.56]
+            } else {
+                wash(is_light, if lens { 0.17 } else { 0.12 })
+            },
             card_border: wash(is_light, 0.0),
             input_bg: if is_light {
                 [1.0, 1.0, 1.0, 0.42]

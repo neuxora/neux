@@ -62,6 +62,8 @@ pub struct PreviewCardLayout {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PreviewFlyoutLayout {
     pub flyout_rect: PreviewRect,
+    /// App icon, app name and window count.
+    pub header_rect: PreviewRect,
     pub cards: Vec<PreviewCardLayout>,
 }
 
@@ -205,57 +207,59 @@ pub fn compute_flyout_layout(
     }
 
     const OUTER_PAD: f32 = 10.0;
-    const CARD_GAP: f32 = 10.0;
+    const HEADER_H: f32 = 28.0;
+    const CARD_GAP: f32 = 4.0;
+    const CARD_PAD: f32 = 6.0;
     const TITLE_H: f32 = 26.0;
-    const CARD_PAD: f32 = 8.0;
-    const CLOSE_SIZE: f32 = 18.0;
+    const THUMB_H: f32 = 128.0;
+    const MIN_THUMB_W: f32 = 120.0;
+    const MAX_THUMB_W: f32 = 228.0;
+    const CLOSE_SIZE: f32 = 20.0;
     const EDGE_MARGIN: f32 = 12.0;
     const DOCK_GAP: f32 = 10.0;
 
-    let base_card_w = 232.0_f32;
-    let base_card_h = 166.0_f32;
     let horizontal_strip = matches!(edge, DockEdge::Bottom | DockEdge::Top);
     let count = windows.len() as f32;
+    let gaps = (count - 1.0) * CARD_GAP;
 
-    let (card_w, card_h) = if horizontal_strip {
-        let max_flyout_w = (monitor.w - EDGE_MARGIN * 2.0).max(160.0);
-        let raw_w = OUTER_PAD * 2.0 + count * base_card_w + (count - 1.0).max(0.0) * CARD_GAP;
-        let scale = if raw_w > max_flyout_w {
-            ((max_flyout_w - OUTER_PAD * 2.0 - (count - 1.0).max(0.0) * CARD_GAP)
-                / (count * base_card_w))
-                .clamp(0.45, 1.0)
+    // Thumbnails share one height and take the shape of their window, so nothing is letterboxed.
+    let natural_w = windows.iter().map(|w| {
+        let aspect = if w.aspect_ratio.is_finite() && w.aspect_ratio > 0.0 {
+            w.aspect_ratio
         } else {
-            1.0
+            16.0 / 9.0
         };
+        (THUMB_H * aspect).clamp(MIN_THUMB_W, MAX_THUMB_W)
+    });
+    let widest = natural_w.clone().fold(MIN_THUMB_W, f32::max);
+    // Shrink everything together once the row (or column) no longer fits.
+    let k = if horizontal_strip {
+        let room = monitor.w - EDGE_MARGIN * 2.0 - OUTER_PAD * 2.0 - gaps - count * CARD_PAD * 2.0;
+        room / natural_w.clone().sum::<f32>()
+    } else {
+        let room = monitor.h
+            - EDGE_MARGIN * 2.0
+            - OUTER_PAD * 2.0
+            - HEADER_H
+            - gaps
+            - count * (CARD_PAD + TITLE_H);
+        room / (count * THUMB_H)
+    }
+    .clamp(0.25, 1.0);
+
+    let thumb_h = THUMB_H * k;
+    let card_h = CARD_PAD + thumb_h + TITLE_H;
+    let card_w = |w: f32| w * k + CARD_PAD * 2.0;
+    let (flyout_w, flyout_h) = if horizontal_strip {
         (
-            (base_card_w * scale).max(110.0),
-            (base_card_h * scale.max(0.72)).max(112.0),
+            OUTER_PAD * 2.0 + natural_w.clone().map(card_w).sum::<f32>() + gaps,
+            OUTER_PAD * 2.0 + HEADER_H + card_h,
         )
     } else {
-        let max_flyout_h = (monitor.h - EDGE_MARGIN * 2.0).max(160.0);
-        let raw_h = OUTER_PAD * 2.0 + count * base_card_h + (count - 1.0).max(0.0) * CARD_GAP;
-        let scale = if raw_h > max_flyout_h {
-            ((max_flyout_h - OUTER_PAD * 2.0 - (count - 1.0).max(0.0) * CARD_GAP)
-                / (count * base_card_h))
-                .clamp(0.45, 1.0)
-        } else {
-            1.0
-        };
         (
-            (base_card_w * scale.max(0.75)).max(160.0),
-            (base_card_h * scale).max(96.0),
+            OUTER_PAD * 2.0 + card_w(widest),
+            OUTER_PAD * 2.0 + HEADER_H + count * card_h + gaps,
         )
-    };
-
-    let flyout_w = if horizontal_strip {
-        OUTER_PAD * 2.0 + count * card_w + (count - 1.0).max(0.0) * CARD_GAP
-    } else {
-        OUTER_PAD * 2.0 + card_w
-    };
-    let flyout_h = if horizontal_strip {
-        OUTER_PAD * 2.0 + card_h
-    } else {
-        OUTER_PAD * 2.0 + count * card_h + (count - 1.0).max(0.0) * CARD_GAP
     };
 
     let anchor_cx = anchor.x + anchor.w * 0.5;
@@ -286,51 +290,40 @@ pub fn compute_flyout_layout(
     };
 
     let flyout_rect = PreviewRect::new(fx, fy, flyout_w, flyout_h);
+    let header_rect = PreviewRect::new(
+        fx + OUTER_PAD + CARD_PAD,
+        fy + OUTER_PAD - 2.0,
+        flyout_w - (OUTER_PAD + CARD_PAD) * 2.0,
+        HEADER_H - 2.0,
+    );
     let mut cards = Vec::with_capacity(windows.len());
-
-    for (idx, win) in windows.iter().enumerate() {
-        let (cx, cy) = if horizontal_strip {
-            (fx + OUTER_PAD + idx as f32 * (card_w + CARD_GAP), fy + OUTER_PAD)
-        } else {
-            (fx + OUTER_PAD, fy + OUTER_PAD + idx as f32 * (card_h + CARD_GAP))
-        };
-        let card_rect = PreviewRect::new(cx, cy, card_w, card_h);
-        let close_rect = PreviewRect::new(
-            card_rect.right() - CARD_PAD - CLOSE_SIZE,
-            card_rect.y + (TITLE_H - CLOSE_SIZE) * 0.5,
-            CLOSE_SIZE,
-            CLOSE_SIZE,
-        );
-        let title_rect = PreviewRect::new(
-            card_rect.x + CARD_PAD,
-            card_rect.y,
-            (close_rect.x - (card_rect.x + CARD_PAD) - 4.0).max(20.0),
-            TITLE_H,
-        );
-        let thumb_box = PreviewRect::new(
-            card_rect.x + CARD_PAD,
-            card_rect.y + TITLE_H + 2.0,
-            (card_rect.w - CARD_PAD * 2.0).max(16.0),
-            (card_rect.h - TITLE_H - CARD_PAD - 2.0).max(16.0),
-        );
-        let aspect = if win.aspect_ratio.is_finite() && win.aspect_ratio > 0.0 {
-            win.aspect_ratio.clamp(0.4, 3.0)
-        } else {
-            16.0 / 9.0
-        };
-        let thumb_rect = fit_thumbnail_rect(thumb_box, aspect, 1.0);
+    let (mut cx, mut cy) = (fx + OUTER_PAD, fy + OUTER_PAD + HEADER_H);
+    for (win, w) in windows.iter().zip(natural_w) {
+        let w = card_w(if horizontal_strip { w } else { widest });
+        let thumb_rect =
+            PreviewRect::new(cx + CARD_PAD, cy + CARD_PAD, w - CARD_PAD * 2.0, thumb_h);
         cards.push(PreviewCardLayout {
             hwnd: win.hwnd,
             title: win.title.clone(),
-            card_rect,
-            title_rect,
+            card_rect: PreviewRect::new(cx, cy, w, card_h),
+            title_rect: PreviewRect::new(thumb_rect.x, thumb_rect.bottom(), thumb_rect.w, TITLE_H),
             thumb_rect,
-            close_rect,
+            close_rect: PreviewRect::new(
+                thumb_rect.x + 6.0,
+                thumb_rect.y + 6.0,
+                CLOSE_SIZE,
+                CLOSE_SIZE,
+            ),
             minimized: win.minimized,
         });
+        if horizontal_strip {
+            cx += w + CARD_GAP;
+        } else {
+            cy += card_h + CARD_GAP;
+        }
     }
 
-    PreviewFlyoutLayout { flyout_rect, cards }
+    PreviewFlyoutLayout { flyout_rect, header_rect, cards }
 }
 
 /// Hit-test a logical point inside the preview flyout. Close buttons take precedence over cards.

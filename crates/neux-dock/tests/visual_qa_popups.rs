@@ -79,11 +79,13 @@ impl QaRenderer {
         let sf_icons = SfIconRasterizer::new().expect("SfIconRasterizer::new() failed");
         let ios_icons = IosIconCache::new();
         let app_icons = IconCache::new(128);
-        // NEUX_VISUAL_QA_THEME=snow_solid renders another Dock theme.
+        // NEUX_VISUAL_QA_THEME=snow_solid renders another Dock theme, NEUX_VISUAL_QA_BRIGHT=1
+        // puts a bright desktop behind it.
         let mut glass_cfg = DockGlassConfig::default();
         if let Ok(id) = std::env::var("NEUX_VISUAL_QA_THEME") {
             glass_cfg.theme = themes::preset_from_id(&id).expect("unknown Dock theme id");
         }
+        glass_cfg.over_light = bright_desktop();
         let popup_theme = PopupTheme::from_glass_config(&glass_cfg);
         Self {
             gpu,
@@ -115,7 +117,12 @@ impl QaRenderer {
         let win_h = (panel_h + pad * 2.0).round() as u32;
         let res_px = [win_w as f32, win_h as f32];
 
-        let wallpaper = wallpaper_rgba(win_w, win_h);
+        let mut wallpaper = wallpaper_rgba(win_w, win_h);
+        if bright_desktop() {
+            for c in wallpaper.chunks_mut(4).flat_map(|p| p[..3].iter_mut()) {
+                *c = 150 + (*c as u32 * 105 / 255) as u8;
+            }
+        }
         // Shrunk like the real desktop backdrop.
         let s = themes::backdrop_shrink(self.glass_cfg.theme) as u32;
         let (sw, sh) = (win_w / s, win_h / s);
@@ -301,6 +308,10 @@ impl QaRenderer {
         write_rgba_png(path, win_w, win_h, &composited)
             .unwrap_or_else(|e| panic!("write_rgba_png({}) failed: {e}", path.display()));
     }
+}
+
+fn bright_desktop() -> bool {
+    std::env::var_os("NEUX_VISUAL_QA_BRIGHT").is_some()
 }
 
 /// Colorful aurora gradient standing in for the desktop behind a popup.

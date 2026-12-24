@@ -179,9 +179,8 @@ pub fn draw(
     use crate::render::compositor::{rect, Align, LayerFx};
     use crate::render::icons;
     use crate::render::motion::MotionPreset;
-    use crate::render::pages::common::is_hot;
+    use crate::render::pages::common::{card, is_hot, on_fill};
     use crate::render::tokens::{expanded_layout as el, header_layout as hl, TextStyle};
-    use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
 
     let area = HitRect::new(
         pill.left + hl::SIDE_PAD,
@@ -215,64 +214,18 @@ pub fn draw(
         let scale = 1.0 - (1.0 - el::PRESS_SCALE) * p;
         let center = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
 
-        comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
-            // Base glass fill: tinted glow when active, frosted translucent glass when idle.
-            let fill = if active {
-                def.accent.with_alpha((0.24 + 0.06 * h) * alpha)
-            } else {
-                Rgba::new(1.0, 1.0, 1.0, (0.08 + 0.06 * h) * alpha)
-            };
-            c.fill_squircle((r.left, r.top, r.right, r.bottom), TILE_RADIUS, fill);
-
-            // Crisp 1 px accent rim when active, or subtle specular top hairline when idle.
+        // Control Center rule: neutral glyph on a soft tile, solid colour only while active.
+        let ink = if active { on_fill(def.accent) } else { colors::TEXT_PRIMARY };
+        let draw = || comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
             if active {
-                c.stroke_squircle(
-                    (r.left, r.top, r.right, r.bottom),
-                    TILE_RADIUS,
-                    1.0,
-                    def.accent.with_alpha((0.72 + 0.18 * h) * alpha),
-                );
+                c.fill_squircle((r.left, r.top, r.right, r.bottom), TILE_RADIUS, def.accent.fade(alpha));
             } else {
-                let rim_a = (0.09 + 0.09 * h) * alpha;
-                c.stroke_squircle(
-                    (r.left, r.top, r.right, r.bottom),
-                    TILE_RADIUS,
-                    0.75,
-                    colors::GLASS_SPECULAR.with_alpha(rim_a),
-                );
-            }
-
-            // Subtle 1 px top specular catch along the flat crown of the squircle.
-            let hair_inset = (TILE_RADIUS * 0.65).min((r.right - r.left) * 0.25);
-            let hair_a = if active { 0.28 } else { 0.16 + 0.08 * h } * alpha;
-            if let Ok(brush) = c.create_brush(colors::GLASS_SPECULAR.with_alpha(hair_a).to_d2d()) {
-                unsafe {
-                    c.d2d_ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: r.left + hair_inset,
-                            y: r.top + 0.75,
-                        },
-                        D2D_POINT_2F {
-                            x: r.right - hair_inset,
-                            y: r.top + 0.75,
-                        },
-                        &brush,
-                        1.0,
-                        None,
-                    );
-                }
+                card(c, r, TILE_RADIUS, h, alpha);
             }
 
             // Animated SF vector icon.
             let tile_h = r.bottom - r.top;
             let icon_y = r.top + tile_h * 0.37;
-            let icon_col = if active {
-                colors::TEXT_PRIMARY
-            } else if h > 0.02 {
-                def.accent
-            } else {
-                def.accent.fade(0.92)
-            };
             let (eff, eff_t) = if p > 0.02 {
                 (def.effect, (p * 0.22).clamp(0.0, 1.0))
             } else if h > 0.02 {
@@ -286,28 +239,24 @@ pub fn draw(
                 c,
                 def.icon,
                 (center.0, icon_y),
-                17.5,
-                icon_col,
+                20.0,
+                ink,
                 alpha,
                 eff,
                 eff_t,
                 reduced,
             );
 
-            // Tile caption below the icon.
-            let label_col = if active || h > 0.35 {
-                colors::TEXT_PRIMARY
-            } else {
-                colors::TEXT_SECONDARY
-            };
             c.text(
                 def.label,
                 TextStyle::Caption,
                 rect(r.left + 4.0, r.top + tile_h * 0.58, r.right - 4.0, r.bottom - 3.0),
-                label_col.fade(alpha),
+                ink.fade(if active { alpha } else { 0.86 * alpha }),
                 Align::Center,
             );
         });
+        // Ink on a colour fill keeps its own contrast in the light theme.
+        if active { comp.with_light_ink_remap(false, draw) } else { draw() }
 
         hits.tiles.push((def.id.to_string(), r));
     }
