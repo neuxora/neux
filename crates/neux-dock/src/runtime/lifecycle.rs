@@ -522,6 +522,7 @@ impl DockApp {
                     hide_progress: if self.config.auto_hide { 1.0 } else { 0.0 },
                     auto_hide_revealed: !self.config.auto_hide,
                     auto_hide_leave_since: None,
+                    edge_dwell: None,
                     last_layout: empty_layout,
                     fullscreen_hidden: false,
                     was_fully_hidden: false,

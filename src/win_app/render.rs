@@ -271,7 +271,8 @@ impl AppState {
     }
 
     /// Time between frames: 8 ms while something moves, 33 ms when only the compact equalizer or
-    /// mascot is alive (audio levels arrive at 30 Hz), 16 ms for everything else.
+    /// mascot is alive (audio levels arrive at 30 Hz; a lyric line stands still between slides),
+    /// 16 ms for everything else.
     pub(super) fn frame_interval(&self) -> std::time::Duration {
         let ms = if self.needs_high_fps() {
             8
@@ -285,7 +286,6 @@ impl AppState {
             || self.clip_pill.is_some()
             || self.shot_pill.is_some()
             || self.ocr_toast.is_some()
-            || self.music_lyrics_active()
         {
             16
         } else {

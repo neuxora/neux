@@ -316,7 +316,8 @@ mod platform {
         PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW,
         SendNotifyMessageW, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
         SMTO_ABORTIFHUNG, SWP_NOACTIVATE, WM_COPYDATA, WM_ENDSESSION, WM_QUERYENDSESSION,
-        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     use super::{
@@ -572,7 +573,13 @@ mod platform {
 
         let Ok(hwnd) = (unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                // Never shown by us, but other processes do show `Shell_TrayWnd` windows, and this
+                // one covers the screen edge: LAYERED + TRANSPARENT lets clicks through even then.
+                WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
                 w!("Shell_TrayWnd"),
                 w!("Neux Tray Host"),
                 WS_POPUP,

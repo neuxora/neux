@@ -51,6 +51,19 @@ pub fn get_cursor_pos_px() -> Option<(i32, i32)> {
     None
 }
 
+/// Left mouse button: `(down now, down now or pressed since the last call)`.
+#[cfg(windows)]
+pub fn left_button_state() -> (bool, bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    let s = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16;
+    (s & 0x8000 != 0, s != 0)
+}
+
+#[cfg(not(windows))]
+pub fn left_button_state() -> (bool, bool) {
+    (false, false)
+}
+
 /// Posts a wake message to the dock UI thread.
 #[cfg(windows)]
 pub fn post_thread_wake(thread_id: u32) {
