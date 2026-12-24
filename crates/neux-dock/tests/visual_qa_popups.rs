@@ -813,7 +813,12 @@ fn render_all_9_popups_visual_qa() {
     let mut long = media_model.clone();
     long.sections[1].items[2].title =
         "But I still remember every single word you whispered to me when we were young".into();
+    long.title = "Can't Stop the Feeling! (Original Song)".into();
+    long.subtitle = Some("Justin Timberlake, Anna Kendrick — TROLLS (Original Motion Picture Soundtrack)".into());
     let long_layout = build_detached_media_layout(&long, &theme, None);
+    long.sections.truncate(1);
+    let no_lyrics = build_detached_media_layout(&long, &theme, None);
+    qa.render_draw_list_to_png(&out_dir.join("06c_media_no_lyrics.png"), &no_lyrics.draw_list, None, None, Some(media_ambient));
     qa.render_draw_list_to_png(&out_dir.join("06b_media_long.png"), &long_layout.draw_list, None, None, Some(media_ambient));
 
     // 7. Prayer Times (380px wide)
