@@ -1,5 +1,6 @@
 //! Clean-room macOS Tahoe Liquid Glass Dock runtime for Neux.
 
+pub mod alt_tab;
 pub mod apps;
 pub mod audio;
 pub mod dnd;

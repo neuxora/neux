@@ -158,6 +158,7 @@ fn run_dock_thread(
     );
 
     app.reload_config_if_dirty();
+    let _disarm = crate::alt_tab::DisarmOnDrop;
 
     while running.load(Ordering::SeqCst) {
         for ev in pump_events() {
@@ -165,6 +166,7 @@ fn run_dock_thread(
         }
         app.reload_config_if_dirty();
         app.drain_live_data();
+        app.poll_alt_tab();
         if app.config.enabled && !app.surfaces.is_empty() {
             app.sync_secondary_windows();
             app.tick_and_render_all();
@@ -312,6 +314,10 @@ impl DockApp {
             weather_condition: WeatherCondition::PartlyCloudy,
             popups: PopupHost::new(),
             switcher: WindowSwitcher::new(),
+            switcher_monitor: None,
+            switcher_shown_at: Instant::now(),
+            switcher_pid_cache: PidExeCache::default(),
+            window_mru: Vec::new(),
             genie: GenieAnimator::new(genie_enabled),
             bounces: BounceTracker::default(),
             start_menu_indexed: false,

@@ -1105,7 +1105,7 @@ impl DockApp {
             || self.last_slide_active
             || self.widget_drag.is_some()
             || self.active_preview.is_some()
-            || self.switcher_window.is_some()
+            || self.switcher.is_active()
             || self
                 .surfaces
                 .values()

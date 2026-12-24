@@ -354,21 +354,29 @@ impl DockApp {
         // 3. Opt-in Alt+Tab Switcher overlay window
         if self.config.alt_tab_switcher && self.switcher.is_visible() {
             if self.switcher_window.is_none() {
-                if let Some(mon) = self.surfaces.values().next().map(|s| s.monitor.clone()) {
+                if let Some(mon) = self.switcher_monitor.clone() {
                     let scale = mon.scale_factor.max(1.0);
-                    let panel = self.switcher.layout().panel_rect;
+                    let panel = self.switcher.layout().window_rect();
                     if panel.w > 1.0 && panel.h > 1.0 {
                         let wx = mon.bounds.left + (panel.x * scale).round() as i32;
                         let wy = mon.bounds.top + (panel.y * scale).round() as i32;
                         let ww = (panel.w * scale).round().max(120.0) as u32;
                         let wh = (panel.h * scale).round().max(100.0) as u32;
+                        // Taken before the overlay exists, so it never blurs itself.
+                        let backdrop = if themes::palette_for(self.config.glass.theme).is_matte {
+                            None
+                        } else {
+                            crate::preview::capture_screen_region_bgra(
+                                wx, wy, ww as i32, wh as i32, 4,
+                            )
+                        };
                         if let Ok(window) = NativeWindow::create(
                             "Neux Dock Switcher",
                             wx,
                             wy,
                             ww,
                             wh,
-                            false,
+                            true,
                             false,
                         ) {
                             let hwnd = window.hwnd();
@@ -377,9 +385,11 @@ impl DockApp {
                             {
                                 apply_capture_affinity(hwnd, self.config.hide_from_capture);
                                 if let Ok(surface_cfg) = surface_host.configure(&gpu, ww, wh) {
-                                    let glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                    let mut glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                    if let Some((bw, bh, px)) = &backdrop {
+                                        glass.upload_backdrop_bgra(&gpu, *bw, *bh, px);
+                                    }
                                     let ui = UiRenderer::new(&gpu, surface_cfg.format);
-                                    window.focus();
                                     self.switcher.sync_dwm_thumbnails(hwnd, scale);
                                     self.switcher_window = Some(SwitcherWindowSurface {
                                         _window: window,

@@ -9,6 +9,7 @@
 //! SF-Symbol vector icons.
 
 mod actions;
+mod alt_tab_input;
 mod dock_items;
 mod frame;
 mod input;
@@ -35,7 +36,7 @@ use neux_glass_wgpu::{
     GlassRenderer, GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
 
-use crate::apps::{AppClickAction, AppTracker};
+use crate::apps::{AppClickAction, AppTracker, PidExeCache};
 use crate::audio;
 use crate::dnd::{DockDropEvent, DockDropRegistration, DockDropSink, DropZone};
 use crate::genie::GenieAnimator;
@@ -259,6 +260,11 @@ struct DockApp {
     weather_condition: WeatherCondition,
     popups: PopupHost,
     switcher: WindowSwitcher,
+    switcher_monitor: Option<MonitorDescriptor>,
+    switcher_shown_at: Instant,
+    switcher_pid_cache: PidExeCache,
+    /// Foreground history, most recent first (`EnumWindows` order puts always-on-top first).
+    window_mru: Vec<isize>,
     genie: GenieAnimator,
     bounces: BounceTracker,
     start_menu_indexed: bool,

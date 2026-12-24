@@ -1,7 +1,7 @@
 //! macOS-style Liquid Glass Alt+Tab Switcher for Neux Dock.
 //!
 //! Features:
-//! - MRU window ordering (`EnumWindows` Z-order on Windows).
+//! - MRU window ordering from foreground history, `EnumWindows` Z-order as fallback.
 //! - 70 ms quick-tap instant switch without flashing the overlay.
 //! - Responsive multi-row grid scaling thumbnails smoothly within monitor bounds.
 //! - Live DWM thumbnails for visible windows + minimized placeholder flag.
@@ -18,6 +18,9 @@ pub const SELECTION_RING_PX: f32 = 2.0;
 
 /// Maximum number of columns in the responsive switcher grid.
 pub const MAX_GRID_COLS: usize = 6;
+
+/// Logical margin around the panel inside its window, so the glass drop shadow is not clipped.
+pub const WINDOW_PAD: f32 = 18.0;
 
 /// Logical pixel rectangle used for switcher grid layout and hit-testing.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -53,9 +56,11 @@ pub struct SwitcherItem {
     pub pid: u32,
     pub title: String,
     pub app_name: String,
+    /// Key into the Dock icon cache.
+    pub app_id: String,
+    pub exe_path: String,
     /// When `true`, render a minimized placeholder icon card instead of a DWM thumbnail.
     pub minimized: bool,
-    pub aspect_ratio: f32,
     pub mru_rank: usize,
 }
 
@@ -79,6 +84,19 @@ pub struct SwitcherGridLayout {
     pub cols: usize,
     pub rows: usize,
     pub tiles: Vec<SwitcherTileLayout>,
+}
+
+impl SwitcherGridLayout {
+    /// Logical bounds of the overlay window: the panel plus room for its shadow.
+    pub fn window_rect(&self) -> SwitcherRect {
+        let p = self.panel_rect;
+        SwitcherRect::new(
+            p.x - WINDOW_PAD,
+            p.y - WINDOW_PAD,
+            p.w + WINDOW_PAD * 2.0,
+            p.h + WINDOW_PAD * 2.0,
+        )
+    }
 }
 
 /// Hit-test result inside the Alt+Tab switcher overlay.
@@ -179,12 +197,6 @@ pub fn compute_grid_layout(items: &[SwitcherItem], monitor: SwitcherRect) -> Swi
         let pad = (TILE_PAD * scale.max(0.6)).max(4.0);
         let close_sz = (CLOSE_SIZE * scale.max(0.75)).max(14.0);
 
-        let close_rect = SwitcherRect::new(
-            tile_rect.right() - pad - close_sz,
-            tile_rect.y + pad,
-            close_sz,
-            close_sz,
-        );
         let thumb_rect = SwitcherRect::new(
             tile_rect.x + pad,
             tile_rect.y + pad,
@@ -194,8 +206,15 @@ pub fn compute_grid_layout(items: &[SwitcherItem], monitor: SwitcherRect) -> Swi
         let label_rect = SwitcherRect::new(
             tile_rect.x + pad,
             tile_rect.bottom() - label_h - pad * 0.5,
-            (tile_rect.w - pad * 2.0).max(16.0),
+            (tile_rect.w - pad * 2.0 - close_sz - 4.0).max(16.0),
             label_h,
+        );
+        // Sits in the label row because DWM composes live thumbnails over our own drawing.
+        let close_rect = SwitcherRect::new(
+            tile_rect.right() - pad - close_sz,
+            label_rect.y + (label_h - close_sz) * 0.5,
+            close_sz,
+            close_sz,
         );
 
         tiles.push(SwitcherTileLayout {
@@ -216,6 +235,15 @@ pub fn compute_grid_layout(items: &[SwitcherItem], monitor: SwitcherRect) -> Swi
         rows,
         tiles,
     }
+}
+
+/// Stable-sort `items` so windows found in `mru` (most recent first) lead, in that order.
+pub fn order_by_mru<T>(items: &mut [T], mru: &[isize], hwnd: impl Fn(&T) -> isize) {
+    items.sort_by_key(|it| {
+        mru.iter()
+            .position(|&h| h == hwnd(it))
+            .unwrap_or(usize::MAX)
+    });
 }
 
 /// Hit-test a logical point inside the switcher panel.
@@ -340,6 +368,11 @@ impl WindowSwitcher {
         self.state = SwitcherState::PendingQuickTap { opened_at: now };
     }
 
+    /// Select `index` directly (clamped to the current items).
+    pub fn select(&mut self, index: usize) {
+        self.selected = index.min(self.items.len().saturating_sub(1));
+    }
+
     /// Cycle selection forward (Tab) or backward (Shift+Tab).
     pub fn step_tab(&mut self, reverse: bool) {
         let len = self.items.len();
@@ -446,8 +479,7 @@ impl WindowSwitcher {
             if host_hwnd == 0 || !self.is_visible() {
                 return;
             }
-            let ox = self.layout.panel_rect.x;
-            let oy = self.layout.panel_rect.y;
+            let SwitcherRect { x: ox, y: oy, .. } = self.layout.window_rect();
             for tile in &self.layout.tiles {
                 if tile.minimized || tile.hwnd == 0 || tile.hwnd == host_hwnd {
                     continue;
@@ -471,6 +503,16 @@ impl WindowSwitcher {
         }
     }
 
+    /// Fade the live thumbnails together with the panel.
+    pub fn set_thumbnail_opacity(&self, opacity: f32) {
+        #[cfg(windows)]
+        for thumb in &self.dwm_handles {
+            thumb.set_opacity((opacity.clamp(0.0, 1.0) * 255.0) as u8);
+        }
+        #[cfg(not(windows))]
+        let _ = opacity;
+    }
+
     fn clear_dwm_handles(&mut self) {
         #[cfg(windows)]
         {
@@ -482,16 +524,16 @@ impl WindowSwitcher {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
+    use crate::preview::{fit_thumbnail_rect, PreviewRect};
+    use windows::Win32::Foundation::{BOOL, HWND, RECT};
     use windows::Win32::Graphics::Dwm::{
-        DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
-        DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
-        DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
+        DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+        DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
+        DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SetForegroundWindow,
-        ShowWindow, GWL_EXSTYLE, SW_RESTORE, WM_CLOSE, WS_EX_TOOLWINDOW,
+        GetForegroundWindow, IsHungAppWindow, IsIconic, IsWindow, SetForegroundWindow, ShowWindow,
+        ShowWindowAsync, SwitchToThisWindow, SW_RESTORE,
     };
 
     pub struct SwitcherDwmThumb {
@@ -509,7 +551,17 @@ mod platform {
             let src = HWND(src_hwnd as *mut core::ffi::c_void);
             let id = unsafe { DwmRegisterThumbnail(dest, src) }
                 .map_err(|e| format!("DwmRegisterThumbnail: {e}"))?;
+            // Own the handle before anything else so every exit path unregisters it.
+            let thumb = Self { id };
             let s = scale.max(1.0);
+            let local = match unsafe { DwmQueryThumbnailSourceSize(id) } {
+                Ok(sz) => fit_thumbnail_rect(
+                    PreviewRect::new(local.x, local.y, local.w, local.h),
+                    sz.cx as f32,
+                    sz.cy as f32,
+                ),
+                Err(_) => PreviewRect::new(local.x, local.y, local.w, local.h),
+            };
             let props = DWM_THUMBNAIL_PROPERTIES {
                 dwFlags: DWM_TNP_RECTDESTINATION
                     | DWM_TNP_OPACITY
@@ -518,16 +570,25 @@ mod platform {
                 rcDestination: RECT {
                     left: (local.x * s).round() as i32,
                     top: (local.y * s).round() as i32,
-                    right: (local.right() * s).round() as i32,
-                    bottom: (local.bottom() * s).round() as i32,
+                    right: ((local.x + local.w) * s).round() as i32,
+                    bottom: ((local.y + local.h) * s).round() as i32,
                 },
                 rcSource: RECT::default(),
-                opacity: 255,
+                opacity: 0,
                 fVisible: BOOL(1),
                 fSourceClientAreaOnly: BOOL(0),
             };
             let _ = unsafe { DwmUpdateThumbnailProperties(id, &props) };
-            Ok(Self { id })
+            Ok(thumb)
+        }
+
+        pub fn set_opacity(&self, opacity: u8) {
+            let props = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_OPACITY,
+                opacity,
+                ..Default::default()
+            };
+            let _ = unsafe { DwmUpdateThumbnailProperties(self.id, &props) };
         }
     }
 
@@ -542,101 +603,45 @@ mod platform {
         }
     }
 
-    /// Enumerate eligible Alt+Tab windows in MRU (Z-order) sequence.
-    pub fn enumerate_mru_windows() -> Vec<SwitcherItem> {
-        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let out = &mut *(lparam.0 as *mut Vec<SwitcherItem>);
-            if !IsWindowVisible(hwnd).as_bool() {
-                return BOOL(1);
-            }
-            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
-                return BOOL(1);
-            }
-            let len = GetWindowTextLengthW(hwnd);
-            if len <= 0 {
-                return BOOL(1);
-            }
-            let mut buf = vec![0u16; (len + 1) as usize];
-            let copied = GetWindowTextW(hwnd, &mut buf);
-            if copied <= 0 {
-                return BOOL(1);
-            }
-            let title = String::from_utf16_lossy(&buf[..copied as usize]);
-            if title.trim().is_empty() {
-                return BOOL(1);
-            }
-            let mut pid = 0u32;
-            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            let minimized = IsIconic(hwnd).as_bool();
-            let mut rect = RECT::default();
-            let aspect = if GetWindowRect(hwnd, &mut rect).is_ok() {
-                let w = (rect.right - rect.left).max(1) as f32;
-                let h = (rect.bottom - rect.top).max(1) as f32;
-                (w / h).clamp(0.4, 3.0)
-            } else {
-                16.0 / 9.0
-            };
-            let mru_rank = out.len();
-            out.push(SwitcherItem {
-                hwnd: hwnd.0 as isize,
-                pid,
-                app_name: title.clone(),
-                title,
-                minimized,
-                aspect_ratio: aspect,
-                mru_rank,
-            });
-            BOOL(1)
-        }
-
-        let mut items: Vec<SwitcherItem> = Vec::new();
-        unsafe {
-            let _ = EnumWindows(Some(enum_proc), LPARAM(&mut items as *mut _ as isize));
-        }
-        items
+    pub fn foreground_window() -> isize {
+        unsafe { GetForegroundWindow().0 as isize }
     }
 
-    /// Focus and restore (if minimized) the chosen window.
+    /// Restore (if minimized) and focus the chosen window.
     pub fn activate_window(hwnd: isize) {
-        if hwnd == 0 {
-            return;
-        }
         let h = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
-            if IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_RESTORE);
+            if hwnd == 0 || !IsWindow(h).as_bool() {
+                return;
             }
+            if IsIconic(h).as_bool() {
+                // A hung target would block a synchronous restore, and with it the Dock thread.
+                let _ = if IsHungAppWindow(h).as_bool() {
+                    ShowWindowAsync(h, SW_RESTORE)
+                } else {
+                    ShowWindow(h, SW_RESTORE)
+                };
+            }
+            // Windows only lets the process that produced the latest input change the foreground.
+            crate::alt_tab::send_neutral_key();
             let _ = SetForegroundWindow(h);
-        }
-    }
-
-    /// Request graceful window close (`WM_CLOSE`).
-    pub fn close_window(hwnd: isize) {
-        if hwnd == 0 {
-            return;
-        }
-        let h = HWND(hwnd as *mut core::ffi::c_void);
-        unsafe {
-            let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+            if GetForegroundWindow() != h {
+                SwitchToThisWindow(h, true);
+            }
         }
     }
 }
 
 #[cfg(not(windows))]
 mod platform {
-    use super::*;
-
-    pub fn enumerate_mru_windows() -> Vec<SwitcherItem> {
-        Vec::new()
+    pub fn foreground_window() -> isize {
+        0
     }
 
     pub fn activate_window(_hwnd: isize) {}
-
-    pub fn close_window(_hwnd: isize) {}
 }
 
-pub use platform::{activate_window, close_window, enumerate_mru_windows};
+pub use platform::{activate_window, foreground_window};
 
 #[cfg(test)]
 mod tests {
@@ -649,8 +654,9 @@ mod tests {
                 pid: 1000 + i as u32,
                 title: format!("App Window {}", i + 1),
                 app_name: format!("App{}", i + 1),
+                app_id: format!("app{}", i + 1),
+                exe_path: String::new(),
                 minimized: i == 2,
-                aspect_ratio: 16.0 / 9.0,
                 mru_rank: i,
             })
             .collect()
@@ -693,6 +699,14 @@ mod tests {
         let act = sw.release_alt(t0 + Duration::from_millis(200));
         assert_eq!(act, SwitcherAction::CommitSwitch(30));
         assert!(!sw.is_visible());
+    }
+
+    #[test]
+    fn mru_order_beats_z_order_and_keeps_unknown_windows_last() {
+        // Z-order lists an always-on-top player (30) first although 10 was used last.
+        let mut z_order = vec![30_isize, 10, 40, 20];
+        order_by_mru(&mut z_order, &[10, 20, 30], |&h| h);
+        assert_eq!(z_order, [10, 20, 30, 40]);
     }
 
     #[test]

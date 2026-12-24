@@ -742,6 +742,29 @@ pub fn build_glass_params(
     }
 }
 
+/// The Dock's material for a large text-bearing panel such as the Alt+Tab grid.
+///
+/// The Dock lets part of the raw desktop show through its glass. Behind a panel full of window
+/// titles that would be unreadable, so the panel is opaque over a fully frosted backdrop and the
+/// Dock's opacity is folded into the tint instead, which lands on the same tone.
+pub fn build_panel_glass_params(
+    config: &DockGlassConfig,
+    resolution: [f32; 2],
+    rect_origin: [f32; 2],
+    rect_size: [f32; 2],
+    corner_radius: f32,
+) -> GlassParams {
+    let mut p = build_glass_params(config, resolution, rect_origin, rect_size, corner_radius);
+    if !palette_for(config.theme).is_matte {
+        p.tint_rgba[3] *= p.opacity;
+        p.vibrancy *= p.opacity;
+        p.opacity = 1.0;
+        p.frost = 1.0;
+        p.clarity = 0.0;
+    }
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -826,6 +849,67 @@ mod tests {
         assert_eq!(params.refraction, 0.0);
         assert_eq!(params.clarity, 0.0);
         assert!(params.opacity > 0.85);
+    }
+
+    #[test]
+    fn panel_glass_matches_dock_tone_on_every_theme() {
+        use neux_glass_wgpu::{
+            glass_mode, GlassExtendedParams, GlassRenderer, GpuContext, SnapshotOptions, UiRenderer,
+        };
+        let Ok(gpu) = GpuContext::new() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut glass = GlassRenderer::new(&gpu, format);
+        let mut ui = UiRenderer::new(&gpu, format);
+        // Desktop color [r, g, b] behind both surfaces.
+        for desktop in [[24u8, 30, 44], [70, 96, 120]] {
+            let [r, g, b] = desktop;
+            glass.upload_backdrop_bgra(&gpu, 64, 64, &[b, g, r, 255].repeat(64 * 64));
+            for theme in ALL_THEMES {
+                let palette = palette_for(theme);
+                let cfg = DockGlassConfig {
+                    theme,
+                    opacity: 0.2,
+                    ..DockGlassConfig::default()
+                };
+                let extra = GlassExtendedParams {
+                    mode: if palette.is_matte {
+                        glass_mode::SOLID_MATTE
+                    } else {
+                        glass_mode::LIQUID
+                    },
+                    sheen_strength: palette.sheen,
+                    ..GlassExtendedParams::default()
+                };
+                let geo = ([256.0, 256.0], [28.0, 28.0], [200.0, 200.0], 22.0);
+                let mut center = |params: GlassParams| {
+                    let px = gpu
+                        .render_frame_to_rgba(
+                            256,
+                            256,
+                            &mut glass,
+                            &params,
+                            &extra,
+                            &mut ui,
+                            &[],
+                            SnapshotOptions::over_color([r, g, b, 255]),
+                        )
+                        .expect("offscreen render");
+                    let i = (128 * 256 + 128) * 4;
+                    [px[i] as i32, px[i + 1] as i32, px[i + 2] as i32]
+                };
+                let dock = center(build_glass_params(&cfg, geo.0, geo.1, geo.2, geo.3));
+                let panel = center(build_panel_glass_params(&cfg, geo.0, geo.1, geo.2, geo.3));
+                for ch in 0..3 {
+                    assert!(
+                        (dock[ch] - panel[ch]).abs() <= 10,
+                        "{}: dock {dock:?} vs panel {panel:?} over {desktop:?}",
+                        palette.name
+                    );
+                }
+            }
+        }
     }
 
     #[test]

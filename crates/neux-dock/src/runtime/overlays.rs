@@ -1,5 +1,31 @@
 use super::*;
 
+const SWITCHER_FADE_SECS: f32 = 0.12;
+
+/// Windows Settings -> Accessibility -> Animation effects.
+#[cfg(windows)]
+fn system_animations_enabled() -> bool {
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut on = BOOL(1);
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut on as *mut BOOL as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_err() || on.as_bool()
+}
+
+#[cfg(not(windows))]
+fn system_animations_enabled() -> bool {
+    true
+}
+
 impl DockApp {
     pub(super) fn render_detached_media_window(
         &mut self,
@@ -243,29 +269,60 @@ impl DockApp {
             return;
         };
         let scale = sw.scale;
+        let anim = if system_animations_enabled() {
+            let t = (self.switcher_shown_at.elapsed().as_secs_f32() / SWITCHER_FADE_SECS).min(1.0);
+            1.0 - (1.0 - t).powi(3)
+        } else {
+            1.0
+        };
+        self.switcher.set_thumbnail_opacity(anim);
         let res_px = [sw.width_px as f32, sw.height_px as f32];
 
-        let mut glass_params = themes::build_glass_params(
+        let layout = self.switcher.layout().clone();
+        let window = layout.window_rect();
+        let palette = themes::palette_for(self.config.glass.theme);
+        let contrast = themes::contrast_tokens(self.config.glass.theme);
+        // Same corners, optics and sheen as the Dock bar.
+        let corner = self
+            .surfaces
+            .values()
+            .next()
+            .map_or(22.0, |s| s.last_layout.corner_radius);
+        let mut glass_params = themes::build_panel_glass_params(
             &self.config.glass,
             res_px,
-            [0.0, 0.0],
-            res_px,
-            22.0 * scale,
+            [
+                (layout.panel_rect.x - window.x) * scale,
+                (layout.panel_rect.y - window.y) * scale,
+            ],
+            [layout.panel_rect.w * scale, layout.panel_rect.h * scale],
+            corner * scale,
         );
         glass_params.time = elapsed_secs;
-        glass_params.opacity = glass_params.opacity.max(0.86);
+        glass_params.opacity *= anim;
+        glass_params.shadow_strength *= anim;
         let extra = GlassExtendedParams {
-            mode: glass_mode::SOLID_MATTE,
-            sheen_strength: sheen.max(0.55),
+            mode: if palette.is_matte {
+                glass_mode::SOLID_MATTE
+            } else {
+                glass_mode::LIQUID
+            },
+            ambient_strength: 0.14,
+            sheen_strength: sheen,
             ..GlassExtendedParams::default()
         };
 
-        let layout = self.switcher.layout().clone();
         let selected = self.switcher.selected_index();
-        let ox = layout.panel_rect.x;
-        let oy = layout.panel_rect.y;
+        let hovered = self.switcher.hovered_index();
+        let accent_bgra = [
+            (accent[2] * 255.0).round() as u8,
+            (accent[1] * 255.0).round() as u8,
+            (accent[0] * 255.0).round() as u8,
+            255u8,
+        ];
+        let (ox, oy) = (window.x, window.y);
         let mut quads = Vec::new();
-        let mut text_batches = Vec::new();
+        let mut content_batches = Vec::new();
 
         for tile in &layout.tiles {
             let tx = (tile.tile_rect.x - ox) * scale;
@@ -273,62 +330,140 @@ impl DockApp {
             let tw = tile.tile_rect.w * scale;
             let th = tile.tile_rect.h * scale;
             let is_sel = tile.index == selected;
-            let border_w = if is_sel {
-                tile.selection_ring_px * scale
-            } else {
-                1.0 * scale
-            };
-            let border_col = if is_sel {
-                accent
-            } else {
-                [1.0, 1.0, 1.0, 0.16]
-            };
-            quads.push(
-                UiQuad::solid(
+            // Like Dock icons, idle windows sit directly on the glass without a box.
+            if is_sel {
+                quads.push(
+                    UiQuad::solid([tx, ty], [tw, th], contrast.tile_hover, 12.0 * scale)
+                        .with_border(tile.selection_ring_px * scale, accent),
+                );
+            } else if hovered == Some(tile.index) {
+                quads.push(UiQuad::solid(
                     [tx, ty],
                     [tw, th],
-                    if is_sel {
-                        [1.0, 1.0, 1.0, 0.14]
-                    } else {
-                        [1.0, 1.0, 1.0, 0.07]
-                    },
+                    contrast.tile_fill,
                     12.0 * scale,
+                ));
+            }
+
+            let Some(item) = self.switcher.items().get(tile.index) else {
+                continue;
+            };
+            let icon_tex = hash_str_u64(&item.app_id);
+            if !sw.ui.has_texture(icon_tex) {
+                let icon = self.icon_cache.get(&item.app_id).unwrap_or_else(|| {
+                    let icon = icons::extract_app_icon_64(&item.exe_path, Some(item.hwnd))
+                        .unwrap_or_else(|| icons::generate_fallback_icon(64, accent_bgra));
+                    self.icon_cache.insert(item.app_id.clone(), icon.clone());
+                    icon
+                });
+                sw.ui
+                    .upload_texture_bgra(gpu, icon_tex, icon.width, icon.height, &icon.pixels);
+            }
+            let icon_quad = |x: f32, y: f32, size: f32| {
+                UiDrawBatch::textured(
+                    icon_tex,
+                    vec![UiQuad::textured(
+                        [x, y],
+                        [size, size],
+                        [0.0, 0.0],
+                        [1.0, 1.0],
+                        0.0,
+                    )],
                 )
-                .with_border(border_w, border_col),
+            };
+
+            if tile.minimized {
+                let rx = (tile.thumb_rect.x - ox) * scale;
+                let ry = (tile.thumb_rect.y - oy) * scale;
+                let rw = tile.thumb_rect.w * scale;
+                let rh = tile.thumb_rect.h * scale;
+                quads.push(UiQuad::solid(
+                    [rx, ry],
+                    [rw, rh],
+                    [0.06, 0.08, 0.12, 0.38],
+                    8.0 * scale,
+                ));
+                let size = (rw.min(rh) * 0.5).min(64.0 * scale);
+                content_batches.push(icon_quad(
+                    rx + (rw - size) * 0.5,
+                    ry + (rh - size) * 0.5,
+                    size,
+                ));
+            }
+
+            // Label row: app icon, then window title (app name when the title is blank).
+            let lx = (tile.label_rect.x - ox) * scale;
+            let ly = (tile.label_rect.y - oy) * scale;
+            let lh = (tile.label_rect.h * scale).max(14.0);
+            let icon_sz = lh * 0.78;
+            content_batches.push(icon_quad(lx, ly + (lh - icon_sz) * 0.5, icon_sz));
+            let text_x = lx + icon_sz + 6.0 * scale;
+            let text_w = (tile.label_rect.w * scale - icon_sz - 6.0 * scale).max(16.0);
+            let style = TextStyle::new(12.0 * scale)
+                .weight(if is_sel {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                })
+                .align(TextAlign::Left)
+                .color(fg_text)
+                .max_size(text_w, lh)
+                .ellipsis(true);
+            let label = if item.title.trim().is_empty() {
+                &item.app_name
+            } else {
+                &item.title
+            };
+            push_rasterized_text(
+                gpu,
+                &mut sw.ui,
+                self.text_rasterizer.as_mut(),
+                label,
+                &style,
+                [text_x, ly, text_w, lh],
+                TextAlign::Left,
+                &mut content_batches,
             );
 
-            if let Some(item) = self.switcher.items().get(tile.index) {
-                let lx = (tile.label_rect.x - ox) * scale;
-                let ly = (tile.label_rect.y - oy) * scale;
-                let lw = (tile.label_rect.w * scale).max(24.0);
-                let lh = (tile.label_rect.h * scale).max(14.0);
-                let style = TextStyle::new(12.0 * scale)
-                    .weight(if is_sel {
-                        FontWeight::SemiBold
+            if hovered == Some(tile.index) {
+                let c = tile.close_rect;
+                let [cx, cy, cw] = [(c.x - ox) * scale, (c.y - oy) * scale, c.w * scale];
+                let over_close = sw
+                    .cursor_local_logical
+                    .is_some_and(|[px, py]| c.contains(px + ox, py + oy));
+                quads.push(UiQuad::solid(
+                    [cx, cy],
+                    [cw, cw],
+                    if over_close {
+                        [0.95, 0.28, 0.28, 0.94]
                     } else {
-                        FontWeight::Medium
-                    })
-                    .align(TextAlign::Center)
-                    .color(fg_text)
-                    .max_size(lw, lh);
-                push_rasterized_text(
+                        [1.0, 0.34, 0.34, 0.26]
+                    },
+                    cw * 0.5,
+                ));
+                push_sf_icon_centered(
                     gpu,
                     &mut sw.ui,
-                    self.text_rasterizer.as_mut(),
-                    &item.title,
-                    &style,
-                    [lx, ly, lw, lh],
-                    TextAlign::Center,
-                    &mut text_batches,
+                    self.icon_rasterizer.as_mut(),
+                    SfIconKind::CloseX,
+                    (cw * 0.6).round().clamp(10.0, 24.0) as u32,
+                    fg_text,
+                    [cx, cy, cw, cw],
+                    &mut content_batches,
                 );
             }
         }
 
-        let mut batches = Vec::with_capacity(text_batches.len() + 1);
+        let mut batches = Vec::with_capacity(content_batches.len() + 1);
         if !quads.is_empty() {
             batches.push(UiDrawBatch::solid(quads));
         }
-        batches.extend(text_batches);
+        batches.extend(content_batches);
+        // Fade on the GPU: animated text colors would thrash the rasterizer cache.
+        for quad in batches.iter_mut().flat_map(|b| b.quads.iter_mut()) {
+            quad.color[3] *= anim;
+            quad.border_color[3] *= anim;
+        }
 
         let frame = match sw.surface_host.surface().get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f)

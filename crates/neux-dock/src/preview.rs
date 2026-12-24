@@ -545,6 +545,81 @@ fn downscale_crop_bgra_premul(
     Some((dst_w, dst_h, out))
 }
 
+/// One-shot copy of a desktop region (physical virtual-desktop pixels) shrunk to `1 / shrink`,
+/// as opaque-ignored BGRA8. Shrinking doubles as a cheap wide blur for frosted backdrops.
+///
+/// GDI rather than Desktop Duplication: a process may duplicate an output only once, and the
+/// Dock already does.
+#[cfg(windows)]
+pub fn capture_screen_region_bgra(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    shrink: i32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
+        SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, HALFTONE, HGDIOBJ, SRCCOPY,
+    };
+
+    if w <= 0 || h <= 0 || shrink <= 0 {
+        return None;
+    }
+    let (dw, dh) = ((w / shrink).max(1), (h / shrink).max(1));
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: dw,
+            biHeight: -dh, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let screen = GetDC(HWND::default());
+        if screen.is_invalid() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(screen);
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut out = None;
+        if let Ok(bmp) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem, HGDIOBJ(bmp.0));
+            SetStretchBltMode(mem, HALFTONE);
+            if !bits.is_null()
+                && StretchBlt(mem, 0, 0, dw, dh, screen, x, y, w, h, SRCCOPY).as_bool()
+            {
+                let _ = GdiFlush();
+                let len = dw as usize * dh as usize * 4;
+                let px = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+                out = Some((dw as u32, dh as u32, px));
+            }
+            SelectObject(mem, old);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(HWND::default(), screen);
+        out
+    }
+}
+
+#[cfg(not(windows))]
+pub fn capture_screen_region_bgra(
+    _x: i32,
+    _y: i32,
+    _w: i32,
+    _h: i32,
+    _shrink: i32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    None
+}
+
 /// Captures a live window thumbnail using Win32 `PrintWindow(..., PW_RENDERFULLCONTENT)`
 /// cropped to `DWMWA_EXTENDED_FRAME_BOUNDS` and downscaled to premultiplied BGRA8 within
 /// `(max_w, max_h)`. Returns `None` for minimized, hung, invisible, or blank windows.

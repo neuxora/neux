@@ -263,9 +263,9 @@ impl DockApp {
             if sw.hwnd == hwnd {
                 if button == NativeMouseButton::Left {
                     if let Some([cx, cy]) = sw.cursor_local_logical {
-                        let panel = self.switcher.layout().panel_rect;
-                        let sx = panel.x + cx;
-                        let sy = panel.y + cy;
+                        let win = self.switcher.layout().window_rect();
+                        let sx = win.x + cx;
+                        let sy = win.y + cy;
                         if let Some(hit) = crate::switcher::hit_test(
                             self.switcher.layout(),
                             sx,
@@ -687,27 +687,6 @@ impl DockApp {
                 return;
             }
         }
-        if let Some(sw) = &self.switcher_window {
-            if sw.hwnd == hwnd {
-                match key {
-                    PopupKey::Escape => {
-                        let action = self.switcher.cancel();
-                        self.execute_switcher_action(action);
-                    }
-                    PopupKey::Enter => {
-                        let action = self.switcher.release_alt(Instant::now());
-                        self.execute_switcher_action(action);
-                    }
-                    PopupKey::Tab | PopupKey::Right => {
-                        self.switcher.step_tab(false);
-                    }
-                    PopupKey::Left => {
-                        self.switcher.step_tab(true);
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
 
     pub(super) fn handle_native_event(&mut self, event: NativeEvent) {
@@ -761,7 +740,19 @@ impl DockApp {
                 if let Some(sw) = self.switcher_window.as_mut() {
                     if sw.hwnd == hwnd {
                         let scale = sw.scale.max(1.0);
-                        sw.cursor_local_logical = Some([x_px / scale, y_px / scale]);
+                        let [cx, cy] = [x_px / scale, y_px / scale];
+                        sw.cursor_local_logical = Some([cx, cy]);
+                        let win = self.switcher.layout().window_rect();
+                        let hit = crate::switcher::hit_test(
+                            self.switcher.layout(),
+                            win.x + cx,
+                            win.y + cy,
+                            None,
+                        );
+                        self.switcher.set_hovered(match hit {
+                            Some(SwitcherHit::Tile(i) | SwitcherHit::Close(i)) => Some(i),
+                            None => None,
+                        });
                         return;
                     }
                 }
@@ -840,6 +831,7 @@ impl DockApp {
                 if let Some(sw) = self.switcher_window.as_mut() {
                     if sw.hwnd == hwnd {
                         sw.cursor_local_logical = None;
+                        self.switcher.set_hovered(None);
                         return;
                     }
                 }
