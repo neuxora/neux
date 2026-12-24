@@ -18,22 +18,28 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::platform::events::EventBus;
 use crate::platform::media::MediaState;
 use crate::platform::notifications::NotificationItem;
-use crate::platform::system_hud::{BatteryStatus, HudEventPayload};
+use crate::platform::system_hud::{self, BatteryStatus, HudEventPayload, PopupEventPayload};
 use crate::render::compositor::{NativeCompositor, PillRect};
 use crate::render::icons::Icon;
 use crate::render::motion::Motion;
+use crate::platform::audio_devices::AudioOutputDevice;
+use crate::platform::webcam::MirrorStatus;
+use crate::render::pages::common::Ui;
 use crate::render::pages::notes::NotesView;
 use crate::render::pages::prayer::PrayerView;
 use crate::render::pages::runtime::PagesRuntime;
 use crate::render::pages::shortcuts::ShortcutStates;
 use crate::render::pages::today::TodayView;
 use crate::render::pages::widgets::{WidgetContent, WidgetsView};
+use crate::render::pages::{peek, Peek, PeekSource};
+use crate::render::quick::ask::{self, AskUi, Status};
 use crate::render::text_input::TextBuffer;
 use crate::render::tokens::{self, GlassStyle, NotchTheme, PillGeometry};
 use crate::render::ui_compact::{draw_compact_pill, CompactFx, CompactViewModel, FxInput};
-use crate::render::ui_expanded::{draw_expanded_notch, ExpandedViewModel, LyricWindowLine};
+use crate::render::ui_expanded::{draw_expanded_notch, ExpandedViewModel, LyricWindowLine, MirrorOverlayView};
 use crate::services::agenda::AgendaLine;
 use crate::services::notes::NotesStore;
+use crate::services::qr_share::{encode_qr, ShareSession};
 use crate::services::store::{SettingsState, SettingsStore};
 use crate::services::sys_pulse::SystemPulse;
 use crate::services::updater::ReleaseInfo;
@@ -85,16 +91,73 @@ fn out_dir() -> PathBuf {
 
 /// Write the last frame over a flat backdrop and check that something was drawn.
 fn save(name: &str, backdrop: [u8; 3]) {
+    save_over(name, |_| backdrop);
+}
+
+/// Like [`save`], with the backdrop color of every pixel.
+fn save_over(name: &str, backdrop: impl Fn(usize) -> [u8; 3]) {
     let (w, h, bgra) = LAST.with(|l| l.borrow_mut().take()).expect("a rendered frame");
     let rgba: Vec<u8> = bgra
         .chunks_exact(4)
-        .flat_map(|p| {
+        .enumerate()
+        .flat_map(|(i, p)| {
+            let backdrop = backdrop(i);
             let over = |c: u8, b: u8| c.saturating_add((b as u32 * (255 - p[3] as u32) / 255) as u8);
             [over(p[2], backdrop[0]), over(p[1], backdrop[1]), over(p[0], backdrop[2]), 255]
         })
         .collect();
     assert!(rgba.chunks_exact(4).any(|p| p != &rgba[..4]), "{name} is blank");
     neux_dock::write_rgba_png(out_dir().join(format!("{name}.png")), w, h, &rgba).expect("png");
+}
+
+/// A busy desktop: a colorful wallpaper with a white window full of text on its right side.
+fn desktop(w: usize, h: usize) -> Vec<[f32; 3]> {
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            if x > 0.6 && y > 0.12 {
+                let line = (y * 40.0) as u32 % 3 == 0 && (x * 90.0) as u32 % 7 != 0;
+                return if line { [0.12; 3] } else { [0.98; 3] };
+            }
+            let wave = |a: f32, b: f32, c: f32| 0.5 + 0.5 * (a * x + b * y + c).sin();
+            [wave(9.0, 4.0, 0.0), wave(5.0, -6.0, 2.0) * 0.8, wave(-7.0, 5.0, 4.0)]
+        })
+        .collect()
+}
+
+/// What the live backdrop brush makes of `desktop`: blur, saturation, tone curve.
+fn through_glass(desktop: &[[f32; 3]], w: usize, h: usize, style: GlassStyle, light: bool) -> Vec<[f32; 3]> {
+    let (sigma, saturation) = style.backdrop_blur();
+    let r = (sigma * 2.5) as isize;
+    let kernel: Vec<f32> = (-r..=r).map(|d| (-(d * d) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let total: f32 = kernel.iter().sum();
+    let blur = |src: &[[f32; 3]], dx: isize, dy: isize| -> Vec<[f32; 3]> {
+        (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as isize, (i / w) as isize);
+                let mut sum = [0.0; 3];
+                for (k, d) in kernel.iter().zip(-r..=r) {
+                    let sx = (x + d * dx).clamp(0, w as isize - 1) as usize;
+                    let sy = (y + d * dy).clamp(0, h as isize - 1) as usize;
+                    for (s, c) in sum.iter_mut().zip(src[sy * w + sx]) {
+                        *s += c * k / total;
+                    }
+                }
+                sum
+            })
+            .collect()
+    };
+    let (amplitude, exponent, offset) = tokens::liquid_glass::tone_curve(light);
+    blur(&blur(desktop, 1, 0), 0, 1)
+        .into_iter()
+        .map(|c| {
+            let luma = 0.213 * c[0] + 0.715 * c[1] + 0.072 * c[2];
+            c.map(|v| {
+                let v = (luma + (v - luma) * saturation).clamp(0.0, 1.0);
+                (amplitude * v.powf(exponent) + offset).clamp(0.0, 1.0)
+            })
+        })
+        .collect()
 }
 
 /// Point every settings and data path at an empty folder.
@@ -142,7 +205,7 @@ fn visual_qa_notch() {
         )
     }
     .expect("hidden window");
-    let comp = NativeCompositor::new(hwnd, w, h, SCALE).expect("compositor");
+    let mut comp = NativeCompositor::new(hwnd, w, h, SCALE).expect("compositor");
     comp.reduced_motion.set(true);
 
     let media = MediaState {
@@ -166,9 +229,51 @@ fn visual_qa_notch() {
             .map(String::from)
             .to_vec();
 
-    for (theme_name, theme_id, backdrop) in THEMES {
+    let qr = ShareSession {
+        url: "http://192.168.1.20:8080/s/a1b2c3".into(),
+        qr: encode_qr("http://192.168.1.20:8080/s/a1b2c3").expect("qr"),
+        filename: "Laporan penjualan Desember.pdf".into(),
+        file_size: 1_200_000,
+        expires_at: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        stop_tx: None,
+    };
+    let outputs = [("Speakers (Realtek Audio)", true), ("AirPods Pro", false), ("DELL U2723QE", false)]
+        .map(|(n, d)| AudioOutputDevice { id: n.into(), name: n.into(), is_default: d });
+
+    // The live blur runs in the system compositor; make sure it accepts the effect graph.
+    let pill = PillRect::centered(300.0, 40.0, 18.0, 0.0, true);
+    for style in [GlassStyle::Regular, GlassStyle::Clear] {
+        assert!(comp.update_glass_backdrop(&pill, true, style, false), "{style:?} glass brush");
+    }
+    let comp = comp;
+    let wallpaper = desktop(w as usize, h as usize);
+
+    let glass_themes = [("glass", "", [0; 3]), ("glass_light", "frost", [0; 3])];
+    // `NEUX_VISUAL_QA_THEME` renders one theme, so the four can run side by side.
+    let only = std::env::var("NEUX_VISUAL_QA_THEME").ok();
+    let wanted = |t: &(&str, &str, [u8; 3])| only.as_deref().is_none_or(|o| o == t.0);
+    for (theme_name, theme_id, backdrop) in THEMES.into_iter().chain(glass_themes).filter(wanted) {
         let settings = settings_for(theme_id);
         let theme = NotchTheme::resolve(&settings.appearance.theme_id, &settings.appearance.accent_color);
+        let glass = theme_name.starts_with("glass");
+        let style = GlassStyle::parse(&settings.appearance.glass_style);
+        let behind = if glass {
+            through_glass(&wallpaper, w as usize, h as usize, style, theme.is_light)
+        } else {
+            Vec::new()
+        };
+        // Coverage of the shell, where the desktop is seen through the glass.
+        let mask = RefCell::new(Vec::new());
+        let save = |name: &str| {
+            if !glass {
+                return save(name, backdrop);
+            }
+            let mask = mask.borrow();
+            save_over(name, |i| {
+                let m = mask[i];
+                std::array::from_fn(|c| ((wallpaper[i][c] * (1.0 - m) + behind[i][c] * m) * 255.0) as u8)
+            });
+        };
         let mut rt = PagesRuntime::new(&settings);
         if rt.todo.progress_today(now).1 == 0 {
             for t in ["Kirim laporan mingguan 15:00", "Telepon tukang ledeng", "Perpanjang domain"] {
@@ -178,8 +283,15 @@ fn visual_qa_notch() {
         let shell = |geom: PillGeometry| {
             let g = geom.for_style(true);
             let pill = PillRect::centered(g.width, g.height, g.corner_radius, 0.0, true);
+            if glass {
+                comp.begin_frame();
+                comp.draw_pill_shell(&pill, false, style, 0, &theme, None, true);
+                comp.end_frame().expect("mask");
+                let (_, _, px) = LAST.with(|l| l.borrow_mut().take()).expect("mask frame");
+                *mask.borrow_mut() = px.chunks_exact(4).map(|p| p[3] as f32 / 255.0).collect();
+            }
             comp.begin_frame();
-            comp.draw_pill_shell(&pill, false, GlassStyle::parse(""), 0, &theme, None, true);
+            comp.draw_pill_shell(&pill, glass, style, settings.appearance.glass_tint, &theme, None, true);
             pill
         };
 
@@ -191,10 +303,25 @@ fn visual_qa_notch() {
             label: None,
             at_bound: None,
         };
-        for (name, geom, playing, active_hud) in [
-            ("compact_idle", tokens::PILL_COMPACT_IDLE, false, None),
-            ("compact_music", tokens::PILL_COMPACT_MEDIA, true, None),
-            ("compact_volume", tokens::PILL_HUD, false, Some(&hud)),
+        let popup = |kind: &str, title: &str, subtitle: &str, level, state: &str| PopupEventPayload {
+            kind: kind.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            level,
+            state: state.into(),
+        };
+        let prayer = system_hud::prayer_card_payload("Maghrib", "18:05", true);
+        let charging = system_hud::preview_charging_card(82);
+        let buds = popup("bluetooth", "AirPods Pro", "Connected", Some(64), "connected");
+        let wifi = popup("wifi", "Wi-Fi", "Rumah 5G", None, "connected");
+        for (name, geom, playing, active_hud, active_popup) in [
+            ("compact_idle", tokens::PILL_COMPACT_IDLE, false, None, None),
+            ("compact_music", tokens::PILL_COMPACT_MEDIA, true, None, None),
+            ("compact_volume", tokens::PILL_HUD, false, Some(&hud), None),
+            ("popup_prayer", tokens::PILL_POPUP_CARD, false, None, Some(&prayer)),
+            ("popup_charging", tokens::PILL_POPUP_CARD, false, None, Some(&charging)),
+            ("popup_bluetooth", tokens::PILL_POPUP_CARD, false, None, Some(&buds)),
+            ("popup_wifi", tokens::PILL_POPUP, false, None, Some(&wifi)),
         ] {
             let media = MediaState { playing, has_session: playing, ..media.clone() };
             let mut motion = Motion::new();
@@ -203,7 +330,7 @@ fn visual_qa_notch() {
                 &mut motion,
                 &FxInput {
                     hud: active_hud.is_some(),
-                    popup: false,
+                    popup: active_popup.is_some(),
                     music: playing,
                     minimal: false,
                     playing,
@@ -219,7 +346,7 @@ fn visual_qa_notch() {
                 media: &media,
                 battery: &battery,
                 active_hud,
-                active_popup: None,
+                active_popup,
                 hud_level_anim: 62.0,
                 synced_lyric_line: Some(&media.title),
                 clock_text: "17:20",
@@ -240,11 +367,53 @@ fn visual_qa_notch() {
             };
             draw_compact_pill(&comp, &pill, &vm, None);
             comp.end_frame().expect("frame");
-            save(&format!("notch_{theme_name}_{name}"), backdrop);
+            save(&format!("notch_{theme_name}_{name}"));
         }
 
-        for (idx, id) in pages.iter().enumerate() {
-            let lyrics = id == "music";
+        {
+            let peek = Peek {
+                source: PeekSource::Task(1, crate::services::todo::ReminderKind::Start),
+                title: "Kirim laporan mingguan".into(),
+                subtitle: "15:00".into(),
+                shown_at: None,
+                url: None,
+            };
+            let pill = shell(tokens::PILL_PEEK);
+            let mut motion = Motion::new();
+            motion.configure(true, false);
+            comp.with_light_ink_remap(theme.is_light, || peek::draw(&comp, &mut motion, &pill, &peek, None, 1.0));
+            comp.end_frame().expect("frame");
+            save(&format!("notch_{theme_name}_peek"));
+        }
+        for (name, translate, text, status) in [
+            ("ask", false, "", Status::Idle),
+            ("ask_reply", false, "", Status::Reply("Kopi tubruk diseduh langsung di cangkir. Tuang air panas, aduk, lalu tunggu empat menit sampai ampasnya turun.".into())),
+            ("ask_translate", true, "Selamat pagi, apa kabar?", Status::Reply("Good morning, how are you?".into())),
+        ] {
+            let mut a = AskUi::new(None, "id", "en");
+            a.translate = translate;
+            text.chars().for_each(|c| {
+                a.input.insert(c);
+            });
+            a.status = status;
+            let pill = shell(PillGeometry { height: tokens::ASK_PANEL_H, ..tokens::PILL_EXPANDED });
+            let fx = RefCell::new(Motion::new());
+            fx.borrow_mut().configure(true, false);
+            let ui = Ui { fx: &fx, hover: None, press: None };
+            comp.with_light_ink_remap(theme.is_light, || unsafe {
+                ask::draw(&comp, &pill, &a, true, &ui, 1.0, 1.0, theme.accent)
+            });
+            comp.end_frame().expect("frame");
+            save(&format!("notch_{theme_name}_{name}"));
+        }
+
+        // Every page, then the overlays that cover a page.
+        let overlays = [(0, "over_audio"), (0, "over_mirror"), (0, "over_qr"), (7, "over_dock")];
+        let shots = pages.iter().map(String::as_str).enumerate().chain(overlays);
+        for (idx, shot) in shots {
+            let id = &pages[idx];
+            let lyrics = id == "music" && !shot.starts_with("over");
+            let dock = if shot == "over_dock" { 1.0 } else { 0.0 };
             let pill = shell(PillGeometry {
                 width: if lyrics { tokens::PILL_EXPANDED_LYRICS_W } else { tokens::PILL_EXPANDED.width },
                 height: tokens::page_height(id),
@@ -272,8 +441,8 @@ fn visual_qa_notch() {
                 outgoing: None,
                 dot_stretch: &dots,
                 indicator_hover: 0.0,
-                dock_t: 0.0,
-                dock_icons: &vec![0.0; pages.len()],
+                dock_t: dock,
+                dock_icons: &vec![dock; pages.len()],
                 play_morph: 1.0,
                 shelf_items: &[],
                 clip_items: &[],
@@ -359,15 +528,19 @@ fn visual_qa_notch() {
                     input: &input,
                     input_focused: false,
                 }),
-                audio_picker_open: false,
-                audio_devices: &[],
-                mirror_overlay: None,
-                qr_overlay: None,
+                audio_picker_open: shot == "over_audio",
+                audio_devices: &outputs,
+                mirror_overlay: (shot == "over_mirror").then_some(MirrorOverlayView {
+                    status: &MirrorStatus::Starting,
+                    frame_bmp: None,
+                    frame_size: None,
+                }),
+                qr_overlay: (shot == "over_qr").then_some(&qr),
                 shortcut_states: ShortcutStates::default(),
             };
             draw_expanded_notch(&comp, &pill, &vm, None);
             comp.end_frame().expect("frame");
-            save(&format!("notch_{theme_name}_{id}"), backdrop);
+            save(&format!("notch_{theme_name}_{shot}"));
         }
     }
     let _ = std::fs::remove_dir_all(dir);

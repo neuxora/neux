@@ -46,10 +46,11 @@ pub fn draw(
     let right = pill.right() - cl::INSET;
     let (icon, accent) = look(peek.source);
 
-    // Leading tile: tinted circle + animated accent glyph (Wiggle for Bell/Timer alerts, Bounce for Water).
+    // Leading tile: tinted circle whose glyph moves once as the peek arrives.
     let tile = 28.0;
     let elapsed = peek.shown_at.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
     let effect = match peek.source {
+        _ if elapsed > 1.0 => SymbolEffect::None,
         PeekSource::Task(..) | PeekSource::Focus | PeekSource::FocusSummary => SymbolEffect::Wiggle,
         PeekSource::Water | PeekSource::Meeting => SymbolEffect::Bounce,
     };

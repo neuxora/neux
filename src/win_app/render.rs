@@ -475,9 +475,13 @@ impl AppState {
             && self.win_transparency
             && !self.battery.battery_saver;
         let glass_style = crate::render::tokens::GlassStyle::parse(&self.settings.appearance.glass_style);
+        let notch_theme = crate::render::tokens::NotchTheme::resolve(
+            &self.settings.appearance.theme_id,
+            &self.settings.appearance.accent_color,
+        );
         let glass_active = self
             .compositor
-            .update_glass_backdrop(&pill, want_glass, glass_style);
+            .update_glass_backdrop(&pill, want_glass, glass_style, notch_theme.is_light);
 
         // Resolve cached album art GPU bitmap if SMTC provided an art hash.
         let art_bytes = self
@@ -489,10 +493,6 @@ impl AppState {
         let album_bmp = self
             .compositor
             .resolve_album_art(self.media.art_hash.as_deref(), art_bytes.as_deref());
-        let notch_theme = crate::render::tokens::NotchTheme::resolve(
-            &self.settings.appearance.theme_id,
-            &self.settings.appearance.accent_color,
-        );
         // Album accent: one sampler, cached per art hash (fallback to user theme accent).
         let art_accent = crate::render::ui_compact::album_accent(
             &self.compositor,
@@ -965,9 +965,14 @@ impl AppState {
             // edge, blur 10->0 (`expanded_opacity` already lags the shell spring).
             let e = expanded_opacity;
             let fx = LayerFx::new(e, 0.88 + 0.12 * e, (0.0, 0.0), 10.0 * (1.0 - e), (pill_center(&pill).0, pill.top));
-            self.expanded_hits = self.compositor.with_layer(fx, |c| {
-                draw_expanded_notch(c, &pill, &vm, album_bmp.as_ref())
-            });
+            // Ask Neux takes the page's place on the same glass.
+            self.expanded_hits = if self.ask.is_some() {
+                ExpandedHitTargets::default()
+            } else {
+                self.compositor.with_layer(fx, |c| {
+                    draw_expanded_notch(c, &pill, &vm, album_bmp.as_ref())
+                })
+            };
             if let Some(a) = self.ask.as_mut() {
                 let focused = self.overlay_state.is_input_focused();
                 let ui = crate::render::pages::common::Ui {

@@ -740,7 +740,7 @@ pub struct ShareSession {
     pub filename: String,
     pub file_size: u64,
     pub expires_at: Instant,
-    stop_tx: Option<oneshot::Sender<()>>,
+    pub(crate) stop_tx: Option<oneshot::Sender<()>>,
 }
 
 impl ShareSession {

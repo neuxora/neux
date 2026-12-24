@@ -468,7 +468,7 @@ impl AppState {
             return;
         }
 
-        // Inline Audio Output switcher overlay (when open on Music).
+        // Audio output picker (when open on Music): any other click goes back to the page.
         if self.audio_picker_open {
             if self.expanded_hits.audio_mute_chip.contains(lx, ly) {
                 self.toggle_system_mute();
@@ -488,13 +488,9 @@ impl AppState {
                 self.render_frame();
                 return;
             }
-            if !self.expanded_hits.audio_picker_bounds.contains(lx, ly)
-                && !self.expanded_hits.toggle_mute.contains(lx, ly)
-            {
-                self.audio_picker_open = false;
-                self.render_frame();
-                return;
-            }
+            self.audio_picker_open = false;
+            self.render_frame();
+            return;
         }
 
         // Indicator dots / icon dock and edge chevrons take precedence over page controls.

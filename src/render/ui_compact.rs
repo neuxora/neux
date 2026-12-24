@@ -1217,111 +1217,36 @@ mod win {
             "caffeine" => Icon::Sun,
             _ => Icon::Bell,
         };
-        let (popup_effect, popup_t) = match icon {
-            Icon::Wifi | Icon::Bluetooth => (SymbolEffect::VariableWave, vm.anim_time_secs),
-            Icon::Bell => (SymbolEffect::Wiggle, vm.anim_time_secs.rem_euclid(1.6)),
-            Icon::Sun if p.state == "caffeine_on" => (SymbolEffect::Bounce, vm.anim_time_secs.rem_euclid(1.6)),
-            _ => (SymbolEffect::None, 0.0),
-        };
-        let reduced = comp.reduced_motion.get();
         if crate::platform::system_hud::is_prayer_card(p) {
-            // Celestial Liquid Glass Prayer Time Card: time-of-day sky glow, expanding aura
-            // ripple rings, animated crescent moon/sun, subtle twinkling stars, and HH:MM pill.
+            // Prayer time card: the sky color of that hour, sun or moon, and the time.
             let (pkey, time_hhmm) = p
                 .state
                 .split_once('|')
                 .unwrap_or((p.state.as_str(), ""));
-            let (sky_a, sky_b, prayer_ic, starry) = match pkey {
-                "subuh" => (Rgba::hex(0x3B4CCA, 1.0), Rgba::hex(0x64D2FF, 1.0), Icon::Moon, true),
-                "dzuhur" => (Rgba::hex(0x0A84FF, 1.0), Rgba::hex(0xFFD60A, 1.0), Icon::Sun, false),
-                "ashar" => (Rgba::hex(0xFF9F0A, 1.0), Rgba::hex(0xFFD60A, 1.0), Icon::Sun, false),
-                "maghrib" => (Rgba::hex(0xFF5E3A, 1.0), Rgba::hex(0xBF5AF2, 1.0), Icon::Moon, true),
-                _ => (Rgba::hex(0x5E5CE6, 1.0), Rgba::hex(0xA5B4FC, 1.0), Icon::Moon, true),
+            let (sky, prayer_ic) = match pkey {
+                "subuh" => (Rgba::hex(0x3B4CCA, 1.0), Icon::Moon),
+                "dzuhur" => (Rgba::hex(0x0A84FF, 1.0), Icon::Sun),
+                "ashar" => (Rgba::hex(0xFF9F0A, 1.0), Icon::Sun),
+                "maghrib" => (Rgba::hex(0xFF5E3A, 1.0), Icon::Moon),
+                _ => (Rgba::hex(0x5E5CE6, 1.0), Icon::Moon),
             };
-            // Soft celestial ambient sky wash inside the card.
-            comp.draw_pill_ambient_glow(pill, sky_a, 0.28 * alpha);
+            // Soft sky wash inside the card.
+            comp.draw_pill_ambient_glow(pill, sky, 0.28 * alpha);
 
             let gc = (left + 18.0, cy);
-            // Two staggered expanding aura ripple rings behind the celestial icon.
-            if !reduced {
-                for phase_off in [0.0f32, 0.5] {
-                    let frac = (vm.anim_time_secs * 0.55 + phase_off).rem_euclid(1.0);
-                    let rr = 14.0 + frac * 14.0;
-                    let ra = (1.0 - frac).powi(2) * 0.36 * alpha;
-                    if ra > 0.01 {
-                        comp.stroke_squircle(
-                            (gc.0 - rr, cy - rr, gc.0 + rr, cy + rr),
-                            rr,
-                            1.25,
-                            sky_b.with_alpha(ra),
-                        );
-                    }
-                }
-            }
-            let breathe = if reduced {
-                0.24
-            } else {
-                0.20 + 0.08 * (vm.anim_time_secs * 2.4).sin().abs()
-            };
-            let ic_eff = if prayer_ic == Icon::Sun {
-                SymbolEffect::Rotate
-            } else {
-                SymbolEffect::Bounce
-            };
-            let ic_t = if prayer_ic == Icon::Sun {
-                vm.anim_time_secs * 0.22
-            } else {
-                vm.anim_time_secs.rem_euclid(2.2)
-            };
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
                 cc.fill_squircle(
-                    (gc.0 - 17.0, cy - 17.0, gc.0 + 17.0, cy + 17.0),
-                    17.0,
-                    sky_a.with_alpha(breathe).fade(alpha),
+                    (gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0),
+                    18.0,
+                    sky.with_alpha(0.55 * alpha),
                 );
-                cc.stroke_squircle(
-                    (gc.0 - 17.0, cy - 17.0, gc.0 + 17.0, cy + 17.0),
-                    17.0,
-                    1.0,
-                    sky_b.with_alpha(0.38 * alpha),
-                );
-                icons::draw_animated(cc, prayer_ic, gc, 20.0, sky_b, alpha, ic_eff, ic_t, reduced);
+                icons::draw(cc, prayer_ic, gc, 22.0, theme.text_primary, alpha);
             });
-
-            // Subtle twinkling starlight dots in the upper sky for Subuh / Maghrib / Isya.
-            if starry {
-                const STARS: [(f32, f32, f32); 4] = [
-                    (0.56, 0.22, 0.0),
-                    (0.68, 0.17, 1.3),
-                    (0.80, 0.25, 2.6),
-                    (0.90, 0.19, 3.8),
-                ];
-                for &(fx_pos, fy_pos, phase) in &STARS {
-                    let shimmer = if reduced {
-                        0.45
-                    } else {
-                        0.20 + 0.65 * (0.5 + 0.5 * (vm.anim_time_secs * 2.6 + phase).sin())
-                    };
-                    let sx = pill.left + pill.width * fx_pos;
-                    let sy = pill.top + pill.height * fy_pos;
-                    comp.fill_squircle(
-                        (sx - 1.2, sy - 1.2, sx + 1.2, sy + 1.2),
-                        1.2,
-                        sky_b.with_alpha(shimmer * alpha),
-                    );
-                }
-            }
-
             let mut r_edge = right;
             if !time_hhmm.is_empty() {
-                let tw = comp.measure_text(time_hhmm, TextStyle::Compact, true).ceil() + 14.0;
-                let pl = right - tw;
-                let pt = cy - 11.0;
-                let pb = cy + 11.0;
-                comp.fill_squircle((pl, pt, right, pb), 11.0, sky_a.with_alpha(0.28 * alpha));
-                comp.stroke_squircle((pl, pt, right, pb), 11.0, 1.0, sky_b.with_alpha(0.34 * alpha));
-                put(comp, time_hhmm, TextStyle::Compact, (pl, right), cy, theme.text_primary, alpha, Align::Center, true);
-                r_edge = pl - cl::GAP;
+                let tw = comp.measure_text(time_hhmm, TextStyle::Compact, true).ceil() + 2.0;
+                put(comp, time_hhmm, TextStyle::Compact, (right - tw, right), cy, theme.text_primary, alpha, Align::Trailing, true);
+                r_edge = right - tw - cl::GAP;
             }
             let x = gc.0 + 18.0 + cl::GAP + 2.0;
             put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, theme.text_primary, alpha, Align::Leading, false);
@@ -1329,16 +1254,11 @@ mod win {
             return;
         }
         if crate::platform::system_hud::is_charging_card(p) {
-            // iOS MagSafe-style Charging Card: glowing green badge + animated lightning bolt,
-            // Charging / Fully Charged title + subtitle, and green progress ring + bold NN%.
-            let gc = (left + 16.0, cy);
-            let glow_pulse = if reduced { 0.22 } else { 0.18 + 0.08 * (vm.anim_time_secs * 3.2).sin().abs() };
-            let bolt_eff = if p.state == "charging" { SymbolEffect::Bounce } else { SymbolEffect::None };
+            // Charging card: battery glyph, Charging / Fully Charged title + subtitle, level ring + NN%.
+            let gc = (left + 18.0, cy);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
-                cc.fill_squircle((gc.0 - 20.0, cy - 20.0, gc.0 + 20.0, cy + 20.0), 20.0, colors::GREEN.with_alpha(glow_pulse * 0.55).fade(alpha));
-                cc.fill_squircle((gc.0 - 16.0, cy - 16.0, gc.0 + 16.0, cy + 16.0), 16.0, colors::GREEN.with_alpha(glow_pulse).fade(alpha));
-                cc.stroke_squircle((gc.0 - 16.0, cy - 16.0, gc.0 + 16.0, cy + 16.0), 16.0, 1.0, colors::GREEN.with_alpha(0.45).fade(alpha));
-                icons::draw_animated(cc, Icon::Storm, gc, 22.0, colors::GREEN, alpha, bolt_eff, vm.anim_time_secs.rem_euclid(1.4), reduced);
+                cc.fill_squircle((gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0), 18.0, colors::GREEN.with_alpha(0.18 * alpha));
+                icons::draw(cc, Icon::battery(p.level.unwrap_or(100), true), gc, 22.0, colors::GREEN, alpha);
             });
             let mut r_edge = right;
             if let Some(b) = p.level {
@@ -1358,13 +1278,13 @@ mod win {
             return;
         }
         if p.kind == "color" {
-            // Color Picker swatch pill: 22x22 rounded color swatch + 1 px contrast border + HEX + copied RGB.
+            // Color Picker swatch pill: color swatch, HEX and the copied RGB.
             let swatch = parse_hex_rgba(&p.state).unwrap_or(theme.accent);
             let sc = (left + 11.0, cy);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, sc), |cc| {
                 let box_rc = (sc.0 - 11.0, cy - 11.0, sc.0 + 11.0, cy + 11.0);
                 cc.fill_squircle(box_rc, 6.0, swatch.fade(alpha));
-                cc.stroke_squircle(box_rc, 6.0, 1.0, theme.text_primary.with_alpha(0.88).fade(alpha));
+                cc.stroke_squircle(box_rc, 6.0, 1.0, theme.text_primary.with_alpha(0.30 * alpha));
             });
             let x = sc.0 + 11.0 + cl::GAP + 2.0;
             let split = pill.left + pill.width * 0.48;
@@ -1375,10 +1295,10 @@ mod win {
         if crate::platform::system_hud::is_bluetooth_card(p) {
             // G1 device card: large glyph (spring pop, overshoot unless reduced motion), name +
             // "Connected", optional battery ring with NN%.
-            let gc = (left + 16.0, cy);
+            let gc = (left + 18.0, cy);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
                 cc.fill_squircle((gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0), 18.0, accent.with_alpha(0.16).fade(alpha));
-                icons::draw_animated(cc, icon, gc, 24.0, accent, alpha, popup_effect, popup_t, reduced)
+                icons::draw(cc, icon, gc, 22.0, accent, alpha)
             });
             let mut r_edge = right;
             if let Some(b) = p.level {
@@ -1412,10 +1332,10 @@ mod win {
             } else {
                 let badge = (icon_center.0 - 10.0, cy - 10.0, icon_center.0 + 10.0, cy + 10.0);
                 comp.fill_squircle(badge, 6.0, accent.with_alpha(0.22).fade(alpha));
-                pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, popup_effect, popup_t);
+                pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, SymbolEffect::None, 0.0);
             }
         } else {
-            pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, popup_effect, popup_t);
+            pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, SymbolEffect::None, 0.0);
         }
         let x = left + cl::LEADING + cl::GAP;
         if p.subtitle.is_empty() {
@@ -1478,14 +1398,6 @@ mod win {
         comp.with_layer(LayerFx::new(alpha, s, (0.0, 0.0), 0.0, c), |cc| {
             let rad = (r.bottom - r.top) * 0.5;
             cc.fill_squircle((r.left, r.top, r.right, r.bottom), rad, fill);
-            if primary.is_none() && h > 0.02 {
-                cc.stroke_squircle(
-                    (r.left, r.top, r.right, r.bottom),
-                    rad,
-                    1.0,
-                    colors::GLASS_SPECULAR.with_alpha(0.16 * h),
-                );
-            }
             match face {
                 Face::Text(t) => cc.text(
                     t,

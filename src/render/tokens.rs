@@ -438,7 +438,7 @@ pub mod colors {
     // ---- Text: white at 100 / 62 / 38 % ----
     pub const TEXT_PRIMARY: Rgba = Rgba::hex(0xFFFFFF, 1.0);
     pub const TEXT_SECONDARY: Rgba = Rgba::hex(0xFFFFFF, 0.70);
-    pub const TEXT_TERTIARY: Rgba = Rgba::hex(0xFFFFFF, 0.38);
+    pub const TEXT_TERTIARY: Rgba = Rgba::hex(0xFFFFFF, 0.52);
     /// Legacy alias of [`TEXT_TERTIARY`].
     pub const TEXT_MUTED: Rgba = TEXT_TERTIARY;
 
@@ -500,9 +500,9 @@ pub mod colors {
 /// iOS 26 Liquid Glass material style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassStyle {
-    /// Smoked dark glass with high contrast legibility over any wallpaper.
+    /// Softly blurred glass with an adjustable dark tint.
     Regular,
-    /// Higher-translucency crystal glass with stronger specular rim catch.
+    /// Barely blurred, almost untinted glass with a stronger rim.
     Clear,
 }
 
@@ -530,6 +530,14 @@ impl GlassStyle {
             Self::Clear => (liquid_glass::CLEAR_ALPHA_MIN, liquid_glass::CLEAR_ALPHA_MAX),
         };
         min_a + (max_a - min_a) * t
+    }
+
+    /// `(blur sigma, saturation)` of the desktop behind the glass.
+    pub const fn backdrop_blur(self) -> (f32, f32) {
+        match self {
+            Self::Regular => (liquid_glass::BLUR_SIGMA_REGULAR, liquid_glass::SATURATION_REGULAR),
+            Self::Clear => (liquid_glass::BLUR_SIGMA_CLEAR, liquid_glass::SATURATION_CLEAR),
+        }
     }
 
     /// Top inner gloss gradient peak alpha.
@@ -570,34 +578,45 @@ pub mod liquid_glass {
     use super::{colors, GlassStyle, Rgba};
 
     /// Base tint alpha range for `GlassStyle::Regular` across `glass_tint = 0..=100`.
-    pub const REGULAR_ALPHA_MIN: f32 = 0.28;
-    pub const REGULAR_ALPHA_MAX: f32 = 0.58;
+    pub const REGULAR_ALPHA_MIN: f32 = 0.04;
+    pub const REGULAR_ALPHA_MAX: f32 = 0.24;
     /// Base tint alpha range for `GlassStyle::Clear` across `glass_tint = 0..=100`.
-    pub const CLEAR_ALPHA_MIN: f32 = 0.08;
-    pub const CLEAR_ALPHA_MAX: f32 = 0.28;
+    pub const CLEAR_ALPHA_MIN: f32 = 0.0;
+    pub const CLEAR_ALPHA_MAX: f32 = 0.12;
 
     /// Cool dark glass base tint (never dead flat black so the frosted backdrop breathes).
     pub const GLASS_BASE_REGULAR: Rgba = Rgba::hex(0x10131A, 1.0);
     pub const GLASS_BASE_CLEAR: Rgba = Rgba::hex(0x161B26, 1.0);
 
     /// Luminous frosted-glass milk overlay (gives physical glass thickness over dark desktops).
-    pub const FROST_LUMINANCE_REGULAR: f32 = 0.055;
-    pub const FROST_LUMINANCE_CLEAR: f32 = 0.115;
+    pub const FROST_LUMINANCE_REGULAR: f32 = 0.03;
+    pub const FROST_LUMINANCE_CLEAR: f32 = 0.03;
 
     /// Real WinRT CompositionEffectBrush backdrop blur sigma & saturation boost.
-    pub const BLUR_SIGMA_REGULAR: f32 = 22.0;
-    pub const BLUR_SIGMA_CLEAR: f32 = 11.0;
+    pub const BLUR_SIGMA_REGULAR: f32 = 10.0;
+    pub const BLUR_SIGMA_CLEAR: f32 = 4.0;
     pub const SATURATION_REGULAR: f32 = 1.45;
     pub const SATURATION_CLEAR: f32 = 1.65;
 
+    /// Per-channel tone curve `(amplitude, exponent, offset)` of the desktop seen through the
+    /// glass. Under white ink only bright areas are held back, under dark ink only dark ones are
+    /// lifted, so labels stay readable without a smoky tint.
+    pub const fn tone_curve(light: bool) -> (f32, f32, f32) {
+        if light {
+            (0.40, 1.0, 0.60)
+        } else {
+            (0.44, 0.65, 0.0)
+        }
+    }
+
     /// Top inner glass gloss gradient height as a fraction of the pill height.
     pub const GLOSS_HEIGHT_FRAC: f32 = 0.44;
-    pub const GLOSS_TOP_ALPHA_REGULAR: f32 = 0.22;
-    pub const GLOSS_TOP_ALPHA_CLEAR: f32 = 0.34;
+    pub const GLOSS_TOP_ALPHA_REGULAR: f32 = 0.05;
+    pub const GLOSS_TOP_ALPHA_CLEAR: f32 = 0.07;
     pub const GLOSS_MID_ALPHA_FACTOR: f32 = 0.32;
 
-    /// Curved inner refraction bevel (thick luminous band clipped inside the squircle).
-    pub const BEVEL_STROKE_W: f32 = 3.5;
+    /// Curved inner edge: `(stroke width, strength)` passes clipped inside the squircle.
+    pub const BEVEL_PASSES: [(f32, f32); 3] = [(16.0, 0.16), (9.0, 0.28), (3.5, 1.0)];
     pub const BEVEL_TOP_ALPHA_REGULAR: f32 = 0.20;
     pub const BEVEL_BOT_ALPHA_REGULAR: f32 = 0.11;
     pub const BEVEL_TOP_ALPHA_CLEAR: f32 = 0.32;
@@ -652,11 +671,10 @@ pub mod liquid_glass {
             GlassStyle::Clear => theme.glass_clear_bg,
         };
         let alpha = if theme.is_light {
-            // Frost needs higher milk opacity so it reads unmistakably as frosted light silver-white
-            // glass even over dark wallpapers.
+            // The tone curve already keeps the desktop light; the milk only sets how much.
             let (min_a, max_a) = match style {
-                GlassStyle::Regular => (0.64, 0.90),
-                GlassStyle::Clear => (0.44, 0.72),
+                GlassStyle::Regular => (0.10, 0.45),
+                GlassStyle::Clear => (0.0, 0.25),
             };
             min_a + (max_a - min_a) * t
         } else {
@@ -664,7 +682,7 @@ pub mod liquid_glass {
                 super::NotchThemeId::Midnight | super::NotchThemeId::Custom => 0.10,
                 _ => 0.0,
             };
-            (style.base_alpha(tint_pct) + boost).clamp(0.12, 0.88)
+            style.base_alpha(tint_pct) + boost
         };
         base.with_alpha(alpha)
     }
@@ -820,7 +838,7 @@ impl NotchTheme {
                 neutral_rim: Rgba::hex(0xFFFFFF, 0.16),
                 text_primary: Rgba::hex(0xFFFFFF, 1.0),
                 text_secondary: Rgba::hex(0xFFFFFF, 0.72),
-                text_tertiary: Rgba::hex(0xFFFFFF, 0.42),
+                text_tertiary: Rgba::hex(0xFFFFFF, 0.52),
                 fill: Rgba::hex(0xFFFFFF, 0.10),
                 fill_hover: Rgba::hex(0xFFFFFF, 0.16),
                 fill_pressed: Rgba::hex(0xFFFFFF, 0.22),
@@ -864,8 +882,8 @@ impl NotchTheme {
                 glass_regular_bg: Rgba::hex(0x0E1B3B, 1.0),
                 glass_clear_bg: Rgba::hex(0x162752, 1.0),
                 frost_tint: Rgba::hex(0x60A5FA, 1.0),
-                frost_alpha_regular: 0.085,
-                frost_alpha_clear: 0.14,
+                frost_alpha_regular: 0.04,
+                frost_alpha_clear: 0.04,
                 specular: Rgba::hex(0xDBEAFE, 1.0),
                 rim_bounce: Rgba::hex(0x60A5FA, 1.0),
                 shell_wash: Rgba::hex(0x2563EB, 0.20),
@@ -905,15 +923,15 @@ impl NotchTheme {
                     glass_regular_bg,
                     glass_clear_bg,
                     frost_tint: accent,
-                    frost_alpha_regular: 0.10,
-                    frost_alpha_clear: 0.16,
+                    frost_alpha_regular: 0.05,
+                    frost_alpha_clear: 0.05,
                     specular: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.35),
                     rim_bounce: accent,
                     shell_wash: accent.with_alpha(0.24),
                     neutral_rim: accent.with_alpha(0.54),
                     text_primary: Rgba::hex(0xFFFFFF, 1.0),
                     text_secondary: Rgba::hex(0xFFFFFF, 0.76),
-                    text_tertiary: Rgba::hex(0xFFFFFF, 0.48),
+                    text_tertiary: Rgba::hex(0xFFFFFF, 0.54),
                     fill: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.28).with_alpha(0.13),
                     fill_hover: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.32).with_alpha(0.21),
                     fill_pressed: mix_rgba(Rgba::hex(0xFFFFFF, 1.0), accent, 0.36).with_alpha(0.29),
@@ -1161,7 +1179,6 @@ pub mod ask_layout {
     pub const LINE_H: f32 = 17.0;
     pub const COL_GAP: f32 = 12.0;
     pub const CHIP_W: f32 = 120.0;
-    pub const SCROLL_W: f32 = 3.0;
     /// Max chat turns kept as model context.
     pub const HISTORY_MAX: usize = 12;
     pub const CONTEXT_PREVIEW_CHARS: usize = 70;
@@ -1411,7 +1428,34 @@ mod tests {
         assert_eq!(opaque_clr.r, 0.0);
 
         let glass_clr = liquid_glass::resolved_shell_fill(true, GlassStyle::Clear, 50);
-        assert!(glass_clr.a < 0.25 && glass_clr.a > 0.10);
+        assert!(glass_clr.a < 0.10 && glass_clr.a > 0.0);
+    }
+
+    /// Clear glass must keep its labels readable over the worst desktop: white under white ink,
+    /// black under dark ink.
+    #[test]
+    fn clear_glass_keeps_text_readable_on_any_desktop() {
+        for id in ["obsidian", "frost", "midnight", "custom"] {
+            let theme = NotchTheme::resolve(id, "#60a5fa");
+            let (amplitude, exponent, offset) = liquid_glass::tone_curve(theme.is_light);
+            for desktop in [0.0f32, 1.0] {
+                let seen = amplitude * desktop.powf(exponent) + offset;
+                for style in [GlassStyle::Regular, GlassStyle::Clear] {
+                    for tint in [0, 50, 100] {
+                        let over = |under: Rgba, c: Rgba, a: f32| mix_rgba(under, c, a).with_alpha(1.0);
+                        let fill = liquid_glass::resolved_shell_fill_for_theme(&theme, true, style, tint);
+                        let frost = match style {
+                            GlassStyle::Regular => theme.frost_alpha_regular,
+                            GlassStyle::Clear => theme.frost_alpha_clear,
+                        };
+                        let bg = over(Rgba::new(seen, seen, seen, 1.0), fill, fill.a);
+                        let bg = over(bg, theme.frost_tint, frost);
+                        let cr = contrast_ratio(theme.text_primary, bg);
+                        assert!(cr >= 4.5, "{id} {style:?} tint {tint} over {desktop}: {cr:.2}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1484,7 +1528,7 @@ mod tests {
         let frost = NotchTheme::resolve("frost", "#60a5fa");
         let frost_glass = liquid_glass::resolved_shell_fill_for_theme(&frost, true, GlassStyle::Regular, 85);
         let frost_solid = liquid_glass::resolved_shell_fill_for_theme(&frost, false, GlassStyle::Regular, 85);
-        assert!(frost_glass.a >= 0.75 && frost_glass.a < 1.0);
+        assert!(frost_glass.a < 0.5);
         assert_eq!(frost_solid.a, 1.0);
         assert!(relative_luminance(frost_glass) > 0.75);
     }

@@ -46,7 +46,6 @@ pub struct ExpandedHitTargets {
     pub toggle_lyrics: HitRect,
     pub toggle_mute: HitRect,
     /// E1 inline Audio Output switcher overlay targets.
-    pub audio_picker_bounds: HitRect,
     pub audio_devices: Vec<(String, HitRect)>,
     pub audio_mute_chip: HitRect,
     /// D6 subtle left/right edge chevrons.
@@ -537,7 +536,7 @@ fn draw_page_indicator(
     use crate::render::compositor::{rect, Align};
     use crate::render::icons::{self, Icon, SymbolEffect};
     use crate::render::tokens::{
-        colors, icon_size, indicator_layout as il, mix_rgba, NotchThemeId, TextStyle,
+        colors, icon_size, indicator_layout as il, mix_rgba, TextStyle,
     };
 
     let n = vm.visible_pages.len();
@@ -629,27 +628,14 @@ fn draw_page_indicator(
         let db = cy + cur_h * 0.5;
         let rad = cur_h * 0.5;
 
-        // Soft translucent Liquid Glass capsule body + luminous top milk + delicate specular rim.
-        comp.fill_squircle(
-            (dl, dt, dr, db),
-            rad,
-            theme.overlay_bg.with_alpha(0.84 * dock_t),
-        );
-        comp.fill_squircle(
-            (dl, dt, dr, db),
-            rad,
-            theme.fill.with_alpha(0.08 * dock_t),
-        );
-        comp.stroke_squircle(
-            (dl, dt, dr, db),
-            rad,
-            1.0,
-            theme.neutral_rim.with_alpha(0.30 * dock_t),
-        );
-
+        // `overlay_bg` is already the theme's own color, so keep the light-ink remap off it.
+        comp.with_light_ink_remap(false, || {
+            comp.fill_squircle((dl, dt, dr, db), rad, theme.overlay_bg.with_alpha(0.84 * dock_t))
+        });
+        comp.fill_squircle((dl, dt, dr, db), rad, theme.fill.with_alpha(0.08 * dock_t));
         let slots_left = pill_cx - (n as f32 * slot_w) * 0.5;
 
-        // Sliding luminous Liquid Glass active lens (accent-tinted per active page).
+        // Sliding capsule under the active page.
         let active_idx = vm.active_page_idx.min(n - 1);
         let active_target_cx = slots_left + (active_idx as f32 + 0.5) * slot_w;
         let lens_cx = if reduced {
@@ -664,11 +650,6 @@ fn draw_page_indicator(
                 )
                 .clamp(dl + il::DOCK_PAD, dr - il::DOCK_PAD)
         };
-        let active_accent = if theme.id == NotchThemeId::Custom {
-            theme.accent
-        } else {
-            page_accent(vm.visible_pages[active_idx].as_str())
-        };
         let lens_w = (slot_w - 2.0).max(22.0);
         let lens_h = (cur_h - 6.0).max(4.0);
         let lens_r = (
@@ -677,10 +658,7 @@ fn draw_page_indicator(
             lens_cx + lens_w * 0.5,
             cy + lens_h * 0.5,
         );
-        comp.fill_squircle(lens_r, lens_h * 0.5, active_accent.with_alpha(0.28 * dock_t));
-        comp.fill_squircle(lens_r, lens_h * 0.5, colors::GLASS_SPECULAR.with_alpha(0.10 * dock_t));
-        comp.stroke_squircle(lens_r, lens_h * 0.5, 1.0, active_accent.with_alpha(0.42 * dock_t));
-
+        comp.fill_squircle(lens_r, lens_h * 0.5, colors::GLASS_SPECULAR.with_alpha(0.22 * dock_t));
         let dock_hovered = vm.hover_logical.filter(|&(hx, hy)| {
             hx >= dl - 8.0 && hx <= dr + 8.0 && hy >= dt - 8.0 && hy <= db + 8.0
         });
@@ -729,13 +707,6 @@ fn draw_page_indicator(
                 il::DOCK_INACTIVE_ALPHA
             };
             let ic = page_icon(vm.visible_pages[i].as_str());
-            let ic_col = if is_active {
-                colors::TEXT_PRIMARY
-            } else if is_hov {
-                page_accent(vm.visible_pages[i].as_str())
-            } else {
-                colors::TEXT_PRIMARY
-            };
             let (eff, eff_t) = if is_hov {
                 match ic {
                     Icon::Settings | Icon::Sun => (SymbolEffect::Rotate, 0.25),
@@ -753,7 +724,7 @@ fn draw_page_indicator(
                 ic,
                 (scx, cy + lift_y),
                 icon_size::DOCK * intro_s * mag_s,
-                ic_col,
+                colors::TEXT_PRIMARY,
                 target_alpha * ic_t,
                 eff,
                 eff_t,
@@ -761,48 +732,26 @@ fn draw_page_indicator(
             );
         }
 
-        // Clean unclipped Liquid Glass tooltip pill above the hovered icon.
+        // Name of the hovered page.
         if let Some(hi) = hovered_idx {
             let page_id = vm.visible_pages[hi].as_str();
             let label = page_display_name(page_id);
-            let accent = page_accent(page_id);
             let tw = comp.measure_text(label, TextStyle::Caption, false);
-            let cap_w = (tw + 26.0).min((pill.width - 32.0).max(52.0));
+            let cap_w = (tw + 20.0).min((pill.width - 32.0).max(52.0));
             let slot_cx = slots_left + (hi as f32 + 0.5) * slot_w;
             let cl = (slot_cx - cap_w * 0.5).clamp(pill.left + 16.0, pill.right() - 16.0 - cap_w);
             let cb = dt - 6.0;
             let ct = cb - il::CAPTION_H;
             let cap_r = il::CAPTION_H * 0.5;
-            comp.fill_squircle(
-                (cl, ct, cl + cap_w, cb),
-                cap_r,
-                crate::render::tokens::Rgba::hex(0x161922, 0.92 * dock_t),
-            );
-            comp.fill_squircle(
-                (cl, ct, cl + cap_w, cb),
-                cap_r,
-                colors::GLASS_SPECULAR.with_alpha(0.06 * dock_t),
-            );
-            comp.stroke_squircle(
-                (cl, ct, cl + cap_w, cb),
-                cap_r,
-                1.0,
-                colors::GLASS_SPECULAR.with_alpha(0.18 * dock_t),
-            );
-            // Tiny accent dot on the left of the tooltip label.
-            let dot_cx = cl + 10.0;
-            let dot_cy = (ct + cb) * 0.5;
-            comp.fill_squircle(
-                (dot_cx - 2.5, dot_cy - 2.5, dot_cx + 2.5, dot_cy + 2.5),
-                2.5,
-                accent.fade(dock_t),
-            );
+            comp.with_light_ink_remap(false, || {
+                comp.fill_squircle((cl, ct, cl + cap_w, cb), cap_r, theme.overlay_bg.with_alpha(0.94 * dock_t))
+            });
             comp.text(
                 label,
                 TextStyle::Caption,
-                rect(cl + 16.0, ct, cl + cap_w - 8.0, cb),
+                rect(cl, ct, cl + cap_w, cb),
                 colors::TEXT_PRIMARY.fade(dock_t),
-                Align::Leading,
+                Align::Center,
             );
         }
 
@@ -1039,6 +988,89 @@ unsafe fn draw_music_page(
             vm.accent,
             alpha,
         );
+        return;
+    }
+
+    // ---- E1 audio output picker: takes the place of the page until a click outside its rows and Mute
+    if vm.audio_picker_open && vm.settings.music.audio_switcher {
+        let ov = HitRect::new(left - 8.0, content_top, right + 8.0, content_bottom);
+
+        let hdr_y = ov.top + 6.0;
+        icons::draw(
+            comp,
+            Icon::ChevronLeft,
+            (ov.left + 13.0, hdr_y + 9.0),
+            12.0,
+            colors::TEXT_PRIMARY,
+            alpha,
+        );
+        put_text(
+            comp,
+            "Audio output",
+            TextStyle::Compact,
+            HitRect::new(ov.left + 28.0, hdr_y, ov.right - 74.0, hdr_y + 18.0),
+            colors::TEXT_PRIMARY,
+            Align::Leading,
+            alpha,
+        );
+        let mute_chip = HitRect::new(ov.right - 66.0, hdr_y, ov.right - 8.0, hdr_y + 18.0);
+        hits.audio_mute_chip = mute_chip;
+        let m_hot = vm.hover_logical.is_some_and(|(hx, hy)| mute_chip.contains(hx, hy));
+        let m_fill = if vm.music_muted {
+            colors::RED.fade(0.24)
+        } else if m_hot {
+            colors::FILL_HOVER
+        } else {
+            colors::FILL
+        };
+        comp.fill_squircle((mute_chip.left, mute_chip.top, mute_chip.right, mute_chip.bottom), 9.0, m_fill.fade(alpha));
+        put_text(
+            comp,
+            if vm.music_muted { "Unmute" } else { "Mute" },
+            TextStyle::Caption,
+            mute_chip,
+            if vm.music_muted { colors::RED } else { colors::TEXT_PRIMARY },
+            Align::Center,
+            alpha,
+        );
+
+        let rows_top = hdr_y + 22.0;
+        let row_h = 22.0;
+        if vm.audio_devices.is_empty() {
+            put_text(
+                comp,
+                "No audio output devices found",
+                TextStyle::Caption,
+                HitRect::new(ov.left + 10.0, rows_top + 14.0, ov.right - 10.0, rows_top + 32.0),
+                colors::TEXT_TERTIARY,
+                Align::Center,
+                alpha,
+            );
+        } else {
+            let max_rows = (((ov.bottom - 6.0 - rows_top) / row_h).floor() as usize).clamp(1, 3);
+            for (i, dev) in vm.audio_devices.iter().take(max_rows).enumerate() {
+                let ry = rows_top + i as f32 * row_h;
+                let r = HitRect::new(ov.left + 8.0, ry, ov.right - 8.0, ry + row_h - 2.0);
+                hits.audio_devices.push((dev.id.clone(), r));
+                let hot = vm.hover_logical.is_some_and(|(hx, hy)| r.contains(hx, hy));
+                if hot || dev.is_default {
+                    let bg = if hot { colors::FILL_HOVER } else { colors::FILL };
+                    comp.fill_squircle((r.left, r.top, r.right, r.bottom), 7.0, bg.fade(alpha));
+                }
+                let cy = (r.top + r.bottom) * 0.5;
+                if dev.is_default {
+                    icons::draw(comp, Icon::Check, (r.left + 11.0, cy), 10.0, colors::TEXT_PRIMARY, alpha);
+                }                put_text(
+                    comp,
+                    &dev.name,
+                    TextStyle::Caption,
+                    HitRect::new(r.left + 20.0, r.top, r.right - 8.0, r.bottom),
+                    if dev.is_default { colors::TEXT_PRIMARY } else { colors::TEXT_SECONDARY },
+                    Align::Leading,
+                    alpha,
+                );
+            }
+        }
         return;
     }
 
@@ -1418,98 +1450,6 @@ unsafe fn draw_music_page(
         }
     }
 
-    // ---- E1 inline Audio Output device switcher overlay
-    if vm.audio_picker_open && vm.settings.music.audio_switcher {
-        let ov = HitRect::new(left + 6.0, content_top + 2.0, right - 6.0, content_bottom - 4.0);
-        hits.audio_picker_bounds = ov;
-        comp.fill_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, theme.overlay_bg.fade(alpha));
-        comp.stroke_squircle((ov.left, ov.top, ov.right, ov.bottom), 12.0, 1.0, theme.neutral_rim.fade(alpha));
-
-        let hdr_y = ov.top + 6.0;
-        let vol_eff = if vm.music_muted {
-            icons::SymbolEffect::None
-        } else {
-            icons::SymbolEffect::VariableWave
-        };
-        icons::draw_animated(
-            comp,
-            if vm.music_muted { Icon::VolumeMute } else { Icon::Volume },
-            (ov.left + 16.0, hdr_y + 9.0),
-            12.0,
-            colors::TEXT_SECONDARY,
-            alpha,
-            vol_eff,
-            vm.time_secs,
-            comp.reduced_motion.get(),
-        );
-        put_text(
-            comp,
-            "Audio Output",
-            TextStyle::Compact,
-            HitRect::new(ov.left + 28.0, hdr_y, ov.right - 74.0, hdr_y + 18.0),
-            colors::TEXT_PRIMARY,
-            Align::Leading,
-            alpha,
-        );
-        let mute_chip = HitRect::new(ov.right - 66.0, hdr_y, ov.right - 8.0, hdr_y + 18.0);
-        hits.audio_mute_chip = mute_chip;
-        let m_hot = vm.hover_logical.is_some_and(|(hx, hy)| mute_chip.contains(hx, hy));
-        let m_fill = if vm.music_muted {
-            colors::RED.fade(0.24)
-        } else if m_hot {
-            colors::FILL_HOVER
-        } else {
-            colors::FILL
-        };
-        comp.fill_squircle((mute_chip.left, mute_chip.top, mute_chip.right, mute_chip.bottom), 9.0, m_fill.fade(alpha));
-        put_text(
-            comp,
-            if vm.music_muted { "Unmute" } else { "Mute" },
-            TextStyle::Caption,
-            mute_chip,
-            if vm.music_muted { colors::RED } else { colors::TEXT_PRIMARY },
-            Align::Center,
-            alpha,
-        );
-
-        let rows_top = hdr_y + 22.0;
-        let row_h = 22.0;
-        if vm.audio_devices.is_empty() {
-            put_text(
-                comp,
-                "No audio output devices found",
-                TextStyle::Caption,
-                HitRect::new(ov.left + 10.0, rows_top + 14.0, ov.right - 10.0, rows_top + 32.0),
-                colors::TEXT_TERTIARY,
-                Align::Center,
-                alpha,
-            );
-        } else {
-            let max_rows = (((ov.bottom - 6.0 - rows_top) / row_h).floor() as usize).clamp(1, 3);
-            for (i, dev) in vm.audio_devices.iter().take(max_rows).enumerate() {
-                let ry = rows_top + i as f32 * row_h;
-                let r = HitRect::new(ov.left + 8.0, ry, ov.right - 8.0, ry + row_h - 2.0);
-                hits.audio_devices.push((dev.id.clone(), r));
-                let hot = vm.hover_logical.is_some_and(|(hx, hy)| r.contains(hx, hy));
-                if hot || dev.is_default {
-                    let bg = if hot { colors::FILL_HOVER } else { colors::FILL };
-                    comp.fill_squircle((r.left, r.top, r.right, r.bottom), 7.0, bg.fade(alpha));
-                }
-                let cy = (r.top + r.bottom) * 0.5;
-                let dot_col = if dev.is_default { colors::GREEN } else { colors::TEXT_TERTIARY };
-                comp.fill_squircle((r.left + 8.0, cy - 3.0, r.left + 14.0, cy + 3.0), 3.0, dot_col.fade(alpha));
-                put_text(
-                    comp,
-                    &dev.name,
-                    TextStyle::Caption,
-                    HitRect::new(r.left + 20.0, r.top, r.right - 8.0, r.bottom),
-                    if dev.is_default { colors::TEXT_PRIMARY } else { colors::TEXT_SECONDARY },
-                    Align::Leading,
-                    alpha,
-                );
-            }
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -1870,12 +1810,6 @@ fn draw_mirror_overlay(
         let x0 = body.left + (bw - dw) * 0.5;
         let y0 = body.top + (bh - dh) * 0.5;
         comp.draw_bitmap_rounded(bmp, (x0, y0, x0 + dw, y0 + dh), 12.0, 1.0);
-        comp.stroke_squircle(
-            (x0, y0, x0 + dw, y0 + dh),
-            12.0,
-            1.0,
-            colors::GLASS_SPECULAR.with_alpha(0.22),
-        );
         hits.keep_animating = true;
     } else {
         comp.fill_squircle((body.left, body.top, body.right, body.bottom), 12.0, colors::FILL);
@@ -1920,12 +1854,10 @@ fn draw_qr_share_overlay(
     let qx = pill.left + pad;
     let qy = pill.top + (pill.height - card_sz) * 0.5;
 
-    // White rounded quiet-zone card on the left.
-    comp.fill_squircle(
-        (qx, qy, qx + card_sz, qy + card_sz),
-        12.0,
-        Rgba::hex(0xFFFFFF, 1.0),
-    );
+    // White rounded quiet-zone card on the left; white in the light theme too, or phones cannot scan it.
+    comp.with_light_ink_remap(false, || {
+        comp.fill_squircle((qx, qy, qx + card_sz, qy + card_sz), 12.0, Rgba::hex(0xFFFFFF, 1.0))
+    });
     let n = session.qr.size.max(1);
     let quiet = 10.0;
     let grid_sz = (card_sz - quiet * 2.0).max(21.0);
@@ -1959,10 +1891,10 @@ fn draw_qr_share_overlay(
 
     put_text(
         comp,
-        "QR File Share",
+        "Share with a QR code",
         TextStyle::Caption,
         HitRect::new(rx, y0, rr, y0 + 16.0),
-        colors::BLUE,
+        colors::TEXT_SECONDARY,
         Align::Leading,
         1.0,
     );
@@ -1978,7 +1910,7 @@ fn draw_qr_share_overlay(
     );
     put_text(
         comp,
-        "Scan with phone on same Wi-Fi",
+        "Scan with a phone on the same Wi-Fi",
         TextStyle::Caption,
         HitRect::new(rx, y0 + 42.0, rr, y0 + 58.0),
         colors::TEXT_SECONDARY,
@@ -2000,7 +1932,7 @@ fn draw_qr_share_overlay(
 
     let stop_r = HitRect::new(rx, qy + card_sz - 28.0, rx + 84.0, qy + card_sz - 2.0);
     hits.overlay_close = stop_r;
-    crate::render::pages::common::pill_button(comp, &ui, "qr.stop", stop_r, None, "Stop", Some(colors::RED), 1.0);
+    crate::render::pages::common::pill_button(comp, &ui, "qr.stop", stop_r, None, "Stop", None, 1.0);
 }
 
 #[cfg(test)]
