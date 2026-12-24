@@ -16,7 +16,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, Timelike};
 use neux_glass_wgpu::{quad_flags, UiQuad};
 use serde::{Deserialize, Serialize};
 
-use super::{
+use super::{on_color, type_scale,
     PopupAction, PopupDrawList, PopupKey, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
 };
 
@@ -653,7 +653,7 @@ impl CalendarState {
         dl.push_text(TextDrawItem::new(
             layout.month_label,
             format!("{month_name} {}", self.display_year),
-            16.0,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -677,7 +677,7 @@ impl CalendarState {
             dl.push_text(TextDrawItem::new(
                 rect,
                 label,
-                11.5,
+                type_scale::BODY,
                 theme.text_primary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
@@ -689,7 +689,7 @@ impl CalendarState {
             dl.push_text(TextDrawItem::new(
                 *rect,
                 WEEKDAY_HEADERS[col],
-                11.0,
+                type_scale::CAPTION,
                 theme.text_muted,
                 TextAlign::Center,
                 TextWeight::SemiBold,
@@ -719,7 +719,7 @@ impl CalendarState {
             }
 
             let text_color = if cell.is_today {
-                [0.05, 0.07, 0.10, 1.0]
+                on_color(theme.accent)
             } else if cell.in_current_month {
                 theme.text_primary
             } else {
@@ -739,7 +739,7 @@ impl CalendarState {
             dl.push_text(TextDrawItem::new(
                 day_text_rect,
                 day_label,
-                12.5,
+                type_scale::LABEL,
                 text_color,
                 TextAlign::Center,
                 if cell.is_today || is_selected {
@@ -751,7 +751,7 @@ impl CalendarState {
 
             if has_events {
                 let dot_color = if cell.is_today {
-                    [0.05, 0.07, 0.10, 0.90]
+                    on_color(theme.accent)
                 } else {
                     theme.accent
                 };
@@ -765,7 +765,7 @@ impl CalendarState {
         dl.push_text(TextDrawItem::new(
             Rect::new(layout.clock_rect.x + 10.0, layout.clock_rect.y, 120.0, layout.clock_rect.height),
             "Local Time",
-            9.5,
+            type_scale::CAPTION,
             theme.text_muted,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -778,7 +778,7 @@ impl CalendarState {
                 layout.clock_rect.height,
             ),
             formatted_now,
-            12.0,
+            type_scale::BODY,
             theme.text_primary,
             TextAlign::Right,
             TextWeight::SemiBold,
@@ -789,7 +789,7 @@ impl CalendarState {
         dl.push_text(TextDrawItem::new(
             layout.agenda_header,
             selected_header_text,
-            15.5,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -808,7 +808,7 @@ impl CalendarState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(empty_card.x + 14.0, empty_card.y + 12.0, empty_card.width - 28.0, 18.0),
                 "No scheduled events",
-                12.5,
+                type_scale::LABEL,
                 theme.text_secondary,
                 TextAlign::Left,
                 TextWeight::Medium,
@@ -816,7 +816,7 @@ impl CalendarState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(empty_card.x + 14.0, empty_card.y + 34.0, empty_card.width - 28.0, 16.0),
                 "Type below to quick-add an event",
-                11.0,
+                type_scale::CAPTION,
                 theme.text_muted,
                 TextAlign::Left,
                 TextWeight::Regular,
@@ -834,7 +834,7 @@ impl CalendarState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.x + 20.0, row.y + 9.0, row.width - 30.0, 18.0),
                         ev.title.clone(),
-                        12.5,
+                        type_scale::LABEL,
                         theme.text_primary,
                         TextAlign::Left,
                         TextWeight::SemiBold,
@@ -851,7 +851,7 @@ impl CalendarState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.x + 20.0, row.y + 29.0, row.width - 30.0, 16.0),
                         subtitle,
-                        11.0,
+                        type_scale::CAPTION,
                         theme.text_secondary,
                         TextAlign::Left,
                         TextWeight::Regular,
@@ -865,7 +865,7 @@ impl CalendarState {
         let input_bg = if self.quick_add_focused {
             theme.card_hover_bg
         } else if input_hovered {
-            [1.0, 1.0, 1.0, 0.07]
+            theme.fill(0.07)
         } else {
             theme.input_bg
         };
@@ -880,7 +880,7 @@ impl CalendarState {
         dl.push_text(TextDrawItem::new(
             layout.quick_add_input.inset(12.0, 0.0),
             input_label,
-            12.0,
+            type_scale::BODY,
             input_color,
             TextAlign::Left,
             TextWeight::Regular,
@@ -913,9 +913,9 @@ impl CalendarState {
         dl.push_text(TextDrawItem::new(
             layout.quick_add_btn,
             "Add",
-            12.0,
+            type_scale::BODY,
             if add_enabled || add_hovered {
-                [0.05, 0.07, 0.10, 1.0]
+                on_color(theme.accent)
             } else {
                 theme.text_primary
             },

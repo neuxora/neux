@@ -620,6 +620,54 @@ pub fn capture_screen_region_bgra(
     None
 }
 
+/// One monitor's desktop as it looked when a popup opened, so the popup can frost whatever lies
+/// behind it even after it resizes in place, without ever capturing itself.
+// ponytail: a still image; motion behind an open popup does not show. Re-capture on a timer if
+// that ever matters, but only while the window is excluded from capture.
+#[derive(Clone)]
+pub struct DesktopBackdrop {
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+impl DesktopBackdrop {
+    const SHRINK: i32 = 4;
+
+    pub fn capture(bounds: crate::shell::ScreenRect) -> Option<Self> {
+        let (width, height, bgra) = capture_screen_region_bgra(
+            bounds.left,
+            bounds.top,
+            bounds.width(),
+            bounds.height(),
+            Self::SHRINK,
+        )?;
+        Some(Self {
+            width,
+            height,
+            bgra,
+        })
+    }
+
+    /// The part behind a window at `(x, y)` relative to the monitor, in physical pixels. Parts
+    /// outside the monitor repeat its edge.
+    pub fn crop(&self, x: i32, y: i32, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+        let s = Self::SHRINK;
+        let (cw, ch) = ((w / s as u32).max(1), (h / s as u32).max(1));
+        let (x0, y0) = (x.div_euclid(s), y.div_euclid(s));
+        let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+        for row in 0..ch as i32 {
+            let sy = (y0 + row).clamp(0, self.height as i32 - 1) as usize;
+            for col in 0..cw as i32 {
+                let sx = (x0 + col).clamp(0, self.width as i32 - 1) as usize;
+                let i = (sy * self.width as usize + sx) * 4;
+                out.extend_from_slice(&self.bgra[i..i + 4]);
+            }
+        }
+        (cw, ch, out)
+    }
+}
+
 /// Captures a live window thumbnail using Win32 `PrintWindow(..., PW_RENDERFULLCONTENT)`
 /// cropped to `DWMWA_EXTENDED_FRAME_BOUNDS` and downscaled to premultiplied BGRA8 within
 /// `(max_w, max_h)`. Returns `None` for minimized, hung, invisible, or blank windows.
@@ -1009,6 +1057,22 @@ mod tests {
                 aspect_ratio: 16.0 / 9.0,
             })
             .collect()
+    }
+
+    #[test]
+    fn desktop_backdrop_crop_maps_pixels_and_repeats_edges() {
+        // 4x2 shrunk image (a 16x8 px monitor) whose blue channel is the pixel index.
+        let bd = DesktopBackdrop {
+            width: 4,
+            height: 2,
+            bgra: (0..8u8).flat_map(|i| [i, 0, 0, 255]).collect(),
+        };
+        let blue = |(w, h, px): (u32, u32, Vec<u8>)| {
+            (w, h, px.chunks(4).map(|p| p[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(blue(bd.crop(4, 0, 8, 8)), (2, 2, vec![1, 2, 5, 6]));
+        assert_eq!(blue(bd.crop(-4, 4, 12, 4)), (3, 1, vec![4, 4, 5]));
+        assert_eq!(blue(bd.crop(12, 4, 8, 8)), (2, 2, vec![7, 7, 7, 7]));
     }
 
     #[test]

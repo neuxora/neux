@@ -28,7 +28,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use neux_glass_wgpu::{
-    set_window_exclude_from_capture, GenieFrame, GlassError, GlassParams, GpuContext, UiQuad,
+    set_window_exclude_from_capture, write_rgba_png, GenieFrame, GlassError, GlassParams, GpuContext, UiQuad,
 };
 pub use runtime::DockRuntime;
 

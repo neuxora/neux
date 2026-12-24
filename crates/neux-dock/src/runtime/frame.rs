@@ -1,4 +1,5 @@
 use super::*;
+use crate::popups::{on_color, type_scale};
 
 const AUTO_HIDE_EDGE_TRIGGER_PX: i32 = 4;
 const AUTO_HIDE_LEAVE_DELAY_MS: u64 = 350;
@@ -144,7 +145,6 @@ impl DockApp {
             255u8,
         ];
         let fg_text = contrast.text_primary;
-        let fg_icon = contrast.icon_primary;
         let elapsed_secs = self.start_time.elapsed().as_secs_f32();
 
         // Track currently hovered running app across all monitors for unified in-dock preview
@@ -798,7 +798,9 @@ impl DockApp {
                 let fy = (fr.y - oy) * mon_scale;
                 let fw = fr.w * mon_scale;
                 let fh = fr.h * mon_scale;
-                let rad = 16.0 * mon_scale;
+                // Drawn inside the Dock window, which cannot blur behind it: the popups' matte surface.
+                let theme = PopupTheme::from_glass_config(&self.config.glass);
+                let rad = theme.corner_radius * mon_scale;
 
                 // Soft 2-layer elevation shadow behind the floating preview card
                 preview_solid_quads.push(UiQuad::solid(
@@ -814,17 +816,9 @@ impl DockApp {
                     rad + 1.0 * mon_scale,
                 ));
 
-                // Frosted Liquid Glass flyout container with top specular rim
-                let container_bg = [
-                    palette.tint[0] * 0.55 + 0.06,
-                    palette.tint[1] * 0.55 + 0.07,
-                    palette.tint[2] * 0.55 + 0.10,
-                    0.90,
-                ];
                 preview_solid_quads.push(
-                    UiQuad::solid([fx, fy], [fw, fh], container_bg, rad)
-                        .with_glossy_sheen()
-                        .with_border(1.0 * mon_scale, [1.0, 1.0, 1.0, 0.24]),
+                    UiQuad::solid([fx, fy], [fw, fh], theme.overlay_bg, rad)
+                        .with_border(1.0 * mon_scale, theme.border_color),
                 );
 
                 let hovered_hit = cursor_mon_log
@@ -847,19 +841,11 @@ impl DockApp {
                             [cx, cy],
                             [cw, ch],
                             if card_hovered {
-                                [1.0, 1.0, 1.0, 0.14]
+                                theme.card_hover_bg
                             } else {
-                                [1.0, 1.0, 1.0, 0.07]
+                                theme.card_bg
                             },
-                            10.0 * mon_scale,
-                        )
-                        .with_border(
-                            1.0 * mon_scale,
-                            if card_hovered {
-                                [1.0, 1.0, 1.0, 0.34]
-                            } else {
-                                [1.0, 1.0, 1.0, 0.16]
-                            },
+                            theme.card_radius * mon_scale,
                         ),
                     );
 
@@ -892,13 +878,7 @@ impl DockApp {
                         ));
                     } else {
                         preview_solid_quads.push(
-                            UiQuad::solid(
-                                [rx, ry],
-                                [rw, rh],
-                                [0.06, 0.08, 0.12, 0.38],
-                                8.0 * mon_scale,
-                            )
-                            .with_border(1.0 * mon_scale, [1.0, 1.0, 1.0, 0.12]),
+                            UiQuad::solid([rx, ry], [rw, rh], theme.input_bg, 8.0 * mon_scale),
                         );
                         if let Some(icon) = &cached_app_icon {
                             let tex_id = hash_str_u64(&ap.app_id);
@@ -930,10 +910,10 @@ impl DockApp {
                         } else {
                             "Window"
                         };
-                        let min_style = TextStyle::new(10.5 * mon_scale)
+                        let min_style = TextStyle::new(type_scale::CAPTION * mon_scale)
                             .weight(FontWeight::Medium)
                             .align(TextAlign::Center)
-                            .color([fg_text[0], fg_text[1], fg_text[2], 0.72])
+                            .color(theme.text_secondary)
                             .max_size((rw - 8.0).max(20.0), 18.0 * mon_scale);
                         push_rasterized_text(
                             &gpu,
@@ -961,9 +941,9 @@ impl DockApp {
                         [clx, cly],
                         [clw, clh],
                         if close_hovered {
-                            [0.95, 0.28, 0.28, 0.94]
+                            theme.danger
                         } else {
-                            [1.0, 0.34, 0.34, 0.26]
+                            theme.danger_soft
                         },
                         clw * 0.5,
                     ));
@@ -974,9 +954,9 @@ impl DockApp {
                         SfIconKind::CloseX,
                         (clw * 0.6).round().clamp(12.0, 24.0) as u32,
                         if close_hovered {
-                            [1.0, 1.0, 1.0, 1.0]
+                            on_color(theme.danger)
                         } else {
-                            fg_icon
+                            theme.text_primary
                         },
                         [clx, cly, clw, clh],
                         &mut preview_batches,
@@ -987,10 +967,10 @@ impl DockApp {
                     let ty = (card.title_rect.y - oy) * mon_scale;
                     let tw = (card.title_rect.w * mon_scale).max(20.0);
                     let th = (card.title_rect.h * mon_scale).max(14.0);
-                    let title_style = TextStyle::new(11.5 * mon_scale)
+                    let title_style = TextStyle::new(type_scale::BODY * mon_scale)
                         .weight(FontWeight::Medium)
                         .align(TextAlign::Left)
-                        .color(fg_text)
+                        .color(theme.text_primary)
                         .max_size(tw, th)
                         .ellipsis(true);
                     push_rasterized_text(
@@ -1071,8 +1051,8 @@ impl DockApp {
         self.preview_hover_target = next_preview_hover;
 
         // Render secondary windows (Popup, Floating Detached Media, Alt+Tab Switcher, Genie Warp)
-        self.render_popup_window(&gpu, dt, elapsed_secs, palette.sheen);
-        self.render_detached_media_window(&gpu, dt, elapsed_secs, palette.sheen);
+        self.render_popup_window(&gpu, dt);
+        self.render_detached_media_window(&gpu, dt);
         self.render_switcher_window(&gpu, elapsed_secs, palette.sheen, accent, fg_text);
         self.render_genie_window(&gpu, &genie_frames);
 

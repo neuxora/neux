@@ -689,6 +689,8 @@ impl PopupWin {
 
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
+            #[cfg(test)]
+            crate::render::snapshot::grab(&p.ctx);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
         }
@@ -976,10 +978,17 @@ pub fn open_or_focus(info: ReleaseInfo, store: Arc<SettingsStore>, bus: EventBus
         POPUP.with(|c| *c.borrow_mut() = Some(win));
         POPUP_HWND_RAW.with(|c| c.set(hwnd.0 as isize));
 
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        if cfg!(not(test)) {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
         let _ = InvalidateRect(hwnd, None, BOOL(0));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn render_for_test() {
+    POPUP.with(|c| c.borrow().as_ref().expect("update popup is open").render());
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

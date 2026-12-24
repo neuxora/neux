@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::sf_icons::SfIconKind;
 
-use super::{
+use super::{on_color, type_scale, with_alpha,
     PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect, TextAlign, TextDrawItem,
     TextWeight,
 };
@@ -1799,7 +1799,7 @@ impl LaunchpadState {
                 layout.search_box.height,
             ),
             search_text,
-            14.0,
+            type_scale::LABEL,
             search_color,
             TextAlign::Left,
             TextWeight::Regular,
@@ -1842,7 +1842,7 @@ impl LaunchpadState {
         dl.push_text(TextDrawItem::new(
             layout.section_header,
             header_title,
-            14.0,
+            type_scale::LABEL,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1851,7 +1851,7 @@ impl LaunchpadState {
         // Pinned / All Apps borderless segmented pill toggle on right with smooth sliding indicator
         dl.push_solid(
             layout.segment_track,
-            [0.0, 0.0, 0.0, 0.24],
+            theme.input_bg,
             layout.segment_track.height * 0.5,
         );
         let seg_t = self.segment_anim.clamp(0.0, 1.0);
@@ -1886,7 +1886,7 @@ impl LaunchpadState {
             dl.push_text(TextDrawItem::new(
                 rect,
                 label,
-                11.5,
+                type_scale::BODY,
                 if is_active {
                     theme.text_primary
                 } else {
@@ -1920,7 +1920,7 @@ impl LaunchpadState {
             let close_button = scale_rect(ov.close_button);
             dl.push_bordered(
                 card,
-                [0.09, 0.10, 0.14, 0.94 * alpha_mul],
+                with_alpha(theme.overlay_bg, theme.overlay_bg[3] * alpha_mul),
                 [
                     theme.border_color[0],
                     theme.border_color[1],
@@ -1942,7 +1942,7 @@ impl LaunchpadState {
             dl.push_text(TextDrawItem::new(
                 header_rect,
                 title_text,
-                15.0,
+                type_scale::TITLE,
                 theme.text_primary,
                 TextAlign::Left,
                 TextWeight::SemiBold,
@@ -2009,8 +2009,8 @@ impl LaunchpadState {
                         dl.push_text(TextDrawItem::new(
                             icon,
                             monogram,
-                            18.0,
-                            [1.0, 1.0, 1.0, 0.96],
+                            type_scale::LARGE,
+                            theme.text_primary,
                             TextAlign::Center,
                             TextWeight::Bold,
                         ));
@@ -2024,7 +2024,7 @@ impl LaunchpadState {
                     dl.push_text(TextDrawItem::new(
                         label_rect,
                         app_name,
-                        11.0,
+                        type_scale::CAPTION,
                         theme.text_primary,
                         TextAlign::Center,
                         TextWeight::Medium,
@@ -2037,7 +2037,7 @@ impl LaunchpadState {
                             if is_rem_hov {
                                 theme.danger
                             } else {
-                                [1.0, 1.0, 1.0, 0.16]
+                                theme.fill(0.16)
                             },
                             remove_rect.height * 0.5,
                         );
@@ -2049,7 +2049,7 @@ impl LaunchpadState {
                                 9.0,
                             ),
                             SfIconKind::CloseX,
-                            [1.0, 1.0, 1.0, 0.95],
+                            theme.text_primary,
                         );
                     }
                 }
@@ -2059,7 +2059,7 @@ impl LaunchpadState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(card.x + 12.0, card.bottom() - 24.0, card.width - 24.0, 18.0),
                 "Click app to launch  •  Right-click or × to remove  •  Esc to close",
-                10.0,
+                type_scale::CAPTION,
                 theme.text_muted,
                 TextAlign::Center,
                 TextWeight::Regular,
@@ -2081,7 +2081,7 @@ impl LaunchpadState {
                         dl.push_text(TextDrawItem::new(
                             layout.all_apps_viewport,
                             "No pinned apps match your search",
-                            13.0,
+                            type_scale::LABEL,
                             theme.text_muted,
                             TextAlign::Center,
                             TextWeight::Regular,
@@ -2125,8 +2125,8 @@ impl LaunchpadState {
                                         // Sleek frosted 2x2 mini-icon preview container
                                         dl.push_bordered(
                                             icon,
-                                            [1.0, 1.0, 1.0, 0.11],
-                                            [1.0, 1.0, 1.0, 0.22],
+                                            theme.fill(0.11),
+                                            theme.fill(0.22),
                                             1.0,
                                             11.0,
                                         );
@@ -2151,7 +2151,7 @@ impl LaunchpadState {
                                                 4.0,
                                             );
                                             if !Path::new(app_path).exists() {
-                                                dl.push_solid(mr, [1.0, 1.0, 1.0, 0.16], 4.0);
+                                                dl.push_solid(mr, theme.fill(0.16), 4.0);
                                                 let mini_name =
                                                     self.display_name_for_path(app_path);
                                                 let monogram = mini_name
@@ -2162,8 +2162,8 @@ impl LaunchpadState {
                                                 dl.push_text(TextDrawItem::new(
                                                     mr,
                                                     monogram,
-                                                    8.5,
-                                                    [1.0, 1.0, 1.0, 0.94],
+                                                    type_scale::CAPTION,
+                                                    theme.text_primary,
                                                     TextAlign::Center,
                                                     TextWeight::Bold,
                                                 ));
@@ -2178,7 +2178,7 @@ impl LaunchpadState {
                                         dl.push_text(TextDrawItem::new(
                                             label_rect,
                                             folder.name.clone(),
-                                            11.0,
+                                            type_scale::CAPTION,
                                             theme.text_primary,
                                             TextAlign::Center,
                                             TextWeight::Medium,
@@ -2237,8 +2237,8 @@ impl LaunchpadState {
                                             dl.push_text(TextDrawItem::new(
                                                 icon,
                                                 monogram,
-                                                18.0,
-                                                [1.0, 1.0, 1.0, 0.96],
+                                                type_scale::LARGE,
+                                                theme.text_primary,
                                                 TextAlign::Center,
                                                 TextWeight::Bold,
                                             ));
@@ -2252,7 +2252,7 @@ impl LaunchpadState {
                                         dl.push_text(TextDrawItem::new(
                                             label_rect,
                                             app.name.clone(),
-                                            11.0,
+                                            type_scale::CAPTION,
                                             theme.text_primary,
                                             TextAlign::Center,
                                             TextWeight::Medium,
@@ -2270,7 +2270,7 @@ impl LaunchpadState {
                         dl.push_text(TextDrawItem::new(
                             layout.all_apps_viewport,
                             "No apps found",
-                            13.0,
+                            type_scale::LABEL,
                             theme.text_muted,
                             TextAlign::Center,
                             TextWeight::Regular,
@@ -2281,7 +2281,7 @@ impl LaunchpadState {
                             dl.push_text(TextDrawItem::new(
                                 hrect,
                                 letter.to_string(),
-                                11.0,
+                                type_scale::CAPTION,
                                 theme.accent,
                                 TextAlign::Left,
                                 TextWeight::Bold,
@@ -2327,8 +2327,8 @@ impl LaunchpadState {
                                     dl.push_text(TextDrawItem::new(
                                         row_icon,
                                         monogram,
-                                        12.0,
-                                        [1.0, 1.0, 1.0, 0.96],
+                                        type_scale::BODY,
+                                        theme.text_primary,
                                         TextAlign::Center,
                                         TextWeight::Bold,
                                     ));
@@ -2341,7 +2341,7 @@ impl LaunchpadState {
                                         row.height,
                                     ),
                                     app.name.clone(),
-                                    13.0,
+                                    type_scale::LABEL,
                                     theme.text_primary,
                                     TextAlign::Left,
                                     TextWeight::Medium,
@@ -2359,7 +2359,7 @@ impl LaunchpadState {
                                     dl.push_text(TextDrawItem::new(
                                         pin_rect,
                                         if pinned { "Pinned" } else { "+ Pin" },
-                                        10.5,
+                                        type_scale::CAPTION,
                                         if is_pin_hovered || pinned {
                                             theme.text_primary
                                         } else {
@@ -2372,7 +2372,7 @@ impl LaunchpadState {
                                     dl.push_text(TextDrawItem::new(
                                         Rect::new(row.right() - 104.0, row.y, 92.0, row.height),
                                         app.category.clone(),
-                                        11.0,
+                                        type_scale::CAPTION,
                                         theme.text_muted,
                                         TextAlign::Right,
                                         TextWeight::Regular,
@@ -2441,12 +2441,12 @@ impl LaunchpadState {
                 .next()
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_else(|| "U".to_string());
-            dl.push_circle(avatar_cx, avatar_cy, 12.0, [0.04, 0.52, 1.0, 0.92]);
+            dl.push_circle(avatar_cx, avatar_cy, 12.0, theme.accent);
             dl.push_text(TextDrawItem::new(
                 Rect::new(avatar_cx - 12.0, avatar_cy - 10.0, 24.0, 20.0),
                 initial,
-                12.0,
-                [1.0, 1.0, 1.0, 1.0],
+                type_scale::BODY,
+                on_color(theme.accent),
                 TextAlign::Center,
                 TextWeight::Bold,
             ));
@@ -2459,7 +2459,7 @@ impl LaunchpadState {
                 layout.settings_button.height,
             ),
             username,
-            12.5,
+            type_scale::LABEL,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -2507,31 +2507,23 @@ impl LaunchpadState {
             let is_armed = self.pending_quit_confirm;
             let is_hov = self.hovered == Some(LaunchpadHitTarget::QuitNeuxButton);
             let bg = if is_armed {
-                [1.0, 0.27, 0.23, 0.38]
+                with_alpha(theme.danger, 0.38)
             } else if is_hov {
-                [1.0, 0.27, 0.23, 0.24]
+                with_alpha(theme.danger, 0.24)
             } else {
-                [1.0, 0.27, 0.23, 0.14]
+                with_alpha(theme.danger, 0.14)
             };
             dl.push_solid(qr, bg, qr.height * 0.5);
             dl.push_icon(
                 Rect::new(qr.x + 11.0, qr.center_y() - 6.0, 12.0, 12.0),
                 SfIconKind::CloseX,
-                if is_armed || is_hov {
-                    [1.0, 0.45, 0.42, 1.0]
-                } else {
-                    theme.danger
-                },
+                theme.danger,
             );
             dl.push_text(TextDrawItem::new(
                 Rect::new(qr.x + 25.0, qr.y, qr.width - 31.0, qr.height),
                 if is_armed { "Confirm?" } else { "Quit Neux" },
-                11.0,
-                if is_armed {
-                    [1.0, 0.92, 0.92, 1.0]
-                } else {
-                    theme.text_primary
-                },
+                type_scale::CAPTION,
+                theme.text_primary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
             ));
@@ -2598,7 +2590,7 @@ impl LaunchpadState {
             );
             dl.push_overlay_bordered(
                 mr,
-                [0.09, 0.10, 0.14, 0.97],
+                theme.overlay_bg,
                 theme.border_color,
                 1.0,
                 12.0,
@@ -2626,7 +2618,7 @@ impl LaunchpadState {
                             item_rect.height,
                         ),
                         label.clone(),
-                        12.0,
+                        type_scale::BODY,
                         if is_danger && is_hov {
                             theme.danger
                         } else {
@@ -2661,11 +2653,11 @@ fn push_launchpad_tooltip(
         (anchor.y - tip_h - 4.0).max(PANEL_PAD)
     };
     let tip = Rect::new(tip_x, tip_y, tip_w, tip_h);
-    dl.push_overlay_solid(tip, [0.06, 0.07, 0.10, 0.94], 6.0);
+    dl.push_overlay_solid(tip, theme.overlay_bg, 6.0);
     dl.push_overlay_text(TextDrawItem::new(
         tip,
         text.to_string(),
-        10.0,
+        type_scale::CAPTION,
         theme.text_primary,
         TextAlign::Center,
         TextWeight::Medium,

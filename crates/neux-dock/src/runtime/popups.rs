@@ -39,6 +39,15 @@ impl DockApp {
                         pw.width_px = win_w;
                         pw.height_px = win_h;
                         pw.logical_size = [placement.rect.width, placement.rect.height];
+                        if let Some(bd) = &pw.backdrop {
+                            let (bw, bh, px) = bd.crop(
+                                win_x - mon.bounds.left,
+                                win_y - mon.bounds.top,
+                                win_w,
+                                win_h,
+                            );
+                            pw.glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
+                        }
                         self.popup_dirty = true;
                     }
                 }
@@ -46,12 +55,20 @@ impl DockApp {
             let needs_create = !same_kind;
             if needs_create {
                 self.popup_dirty = true;
-                if let Some(prev_pw) = self.popup_window.take() {
-                    if prev_pw.kind != kind {
-                        diag_log(&format!("POPUP close kind={:?}", prev_pw.kind));
-                    }
+                let prev_pw = self.popup_window.take();
+                if let Some(prev_pw) = &prev_pw {
+                    diag_log(&format!("POPUP close kind={:?}", prev_pw.kind));
                 }
                 if let Some(mon) = mon {
+                    // Captured before the popup exists, so it never blurs itself. When switching
+                    // popups the old one may still be on screen, so its backdrop is reused.
+                    let backdrop = if themes::popup_uses_backdrop(self.config.glass.theme) {
+                        prev_pw
+                            .and_then(|p| p.backdrop.filter(|_| p.monitor.handle == mon.handle))
+                            .or_else(|| DesktopBackdrop::capture(mon.bounds))
+                    } else {
+                        None
+                    };
                     let scale = mon.scale_factor.max(1.0);
                     let pad = POPUP_SHADOW_PAD_LOGICAL;
                     let win_w = ((placement.rect.width + pad * 2.0) * scale).round().max(64.0) as u32;
@@ -81,7 +98,16 @@ impl DockApp {
                                     placement.rect.height,
                                     surface_cfg.alpha_mode
                                 ));
-                                let glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                let mut glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                if let Some(bd) = &backdrop {
+                                    let (bw, bh, px) = bd.crop(
+                                        win_x - mon.bounds.left,
+                                        win_y - mon.bounds.top,
+                                        win_w,
+                                        win_h,
+                                    );
+                                    glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
+                                }
                                 let ui = UiRenderer::new(&gpu, surface_cfg.format);
                                 window.focus();
                                 self.popup_window = Some(PopupWindowSurface {
@@ -93,6 +119,7 @@ impl DockApp {
                                     ui,
                                     kind,
                                     monitor: mon,
+                                    backdrop,
                                     x_px: win_x,
                                     y_px: win_y,
                                     width_px: win_w,
@@ -474,29 +501,13 @@ impl DockApp {
         &mut self,
         gpu: &GpuContext,
         dt: f32,
-        elapsed_secs: f32,
-        sheen: f32,
     ) {
         let Some(pw) = self.popup_window.as_mut() else {
             return;
         };
 
         // Silky macOS Sequoia underdamped spring for popup open (scale + slide + fade)
-        let mut open_spring_active = false;
-        if (1.0 - pw.open_anim).abs() > 0.002 || pw.open_vel.abs() > 0.01 {
-            open_spring_active = true;
-            let mut rem = dt.clamp(0.0, 0.05);
-            while rem > 0.0 {
-                let step = rem.min(0.004);
-                let accel = 320.0 * (1.0 - pw.open_anim) - 25.0 * pw.open_vel;
-                pw.open_vel += accel * step;
-                pw.open_anim += pw.open_vel * step;
-                rem -= step;
-            }
-        } else {
-            pw.open_anim = 1.0;
-            pw.open_vel = 0.0;
-        }
+        let open_spring_active = step_open_spring(&mut pw.open_anim, &mut pw.open_vel, dt);
         let popup_active_anim = open_spring_active
             || self.last_scroll_active
             || self.last_slide_active
@@ -559,56 +570,26 @@ impl DockApp {
             return;
         };
 
-        // True Translucent Smoked Obsidian Glass via SOLID_MATTE (ZERO duplicate DXGI capture!)
         let is_media_popup =
             matches!(self.popups.active_kind(), Some(PopupKind::Widget(wid)) if wid == "media");
         let anim_rect_w = panel_w_px * anim_scale;
         let anim_rect_h = panel_h_px * anim_scale;
         let anim_rect_x = pivot_x + (pad_px - pivot_x) * anim_scale;
         let anim_rect_y = pivot_y + (pad_px - pivot_y) * anim_scale + slide_y_px;
-        let mut glass_params = themes::build_glass_params(
+        let (mut glass_params, extra) = themes::popup_material(
             &self.config.glass,
             res_px,
             [anim_rect_x, anim_rect_y],
             [anim_rect_w, anim_rect_h],
             popup_theme.corner_radius * scale * anim_scale,
+            pw.backdrop.is_some(),
+            is_media_popup.then_some(self.media_ambient_palette),
         );
-        glass_params.tint_rgba = [0.11, 0.12, 0.14, 0.78];
-        glass_params.time = elapsed_secs;
-        glass_params.opacity = 0.78 * open_alpha;
-        glass_params.rim_intensity = glass_params.rim_intensity.max(0.38);
-        let extra = if is_media_popup {
-            let pal = self.media_ambient_palette;
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.24,
-                ambient_stop0: pal.primary,
-                ambient_stop1: pal.secondary,
-                ambient_stop2: pal.accent,
-                sheen_strength: sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        } else {
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.10,
-                sheen_strength: sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        };
+        glass_params.opacity *= open_alpha;
+        glass_params.shadow_strength *= open_alpha;
 
         // Scale and offset all PopupDrawList quads by (pad_px, pad_px)
-        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len() + 1);
-        // Razor-thin 1px outer rim around the translucent obsidian popup shell
-        solid_quads.push(
-            UiQuad::solid(
-                [pad_px, pad_px],
-                [panel_w_px, panel_h_px],
-                [0.0, 0.0, 0.0, 0.0],
-                popup_theme.corner_radius * scale,
-            )
-            .with_border(1.0 * scale, [1.0, 1.0, 1.0, 0.14 * pw.open_anim]),
-        );
+        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len());
         for (idx, q) in dl.quads.iter().enumerate() {
             // Skip the outermost solid surface quad (index 0) so the frosted Liquid Glass
             // shader renders the translucent panel, top specular rim, and 2-layer shadow cleanly.

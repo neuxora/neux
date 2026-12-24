@@ -318,10 +318,55 @@ impl PopupDrawList {
     }
 }
 
-/// Visual tokens for Liquid Glass popups derived from [`DockGlassConfig`].
+/// The six text sizes (logical px) every popup uses.
+pub mod type_scale {
+    /// Badges, hints, timestamps.
+    pub const CAPTION: f32 = 11.0;
+    /// Secondary row text and buttons.
+    pub const BODY: f32 = 12.0;
+    /// Row titles.
+    pub const LABEL: f32 = 13.0;
+    /// Popup and section titles.
+    pub const TITLE: f32 = 16.0;
+    /// Search input and large figures.
+    pub const LARGE: f32 = 19.0;
+    /// The single hero figure of a popup.
+    pub const DISPLAY: f32 = 28.0;
+}
+
+/// `color` with its alpha replaced.
+pub(crate) fn with_alpha(color: [f32; 4], alpha: f32) -> [f32; 4] {
+    [color[0], color[1], color[2], alpha.clamp(0.0, 1.0)]
+}
+
+/// WCAG relative luminance of an sRGB color.
+pub(crate) fn relative_luminance(c: [f32; 4]) -> f32 {
+    let lin = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+}
+
+/// Readable text or glyph color on top of a filled `color`.
+pub(crate) fn on_color(color: [f32; 4]) -> [f32; 4] {
+    if relative_luminance(color) > 0.30 {
+        [0.05, 0.07, 0.10, 1.0]
+    } else {
+        [1.0, 1.0, 1.0, 1.0]
+    }
+}
+
+/// Visual tokens shared by every popup, derived from the active Dock theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PopupTheme {
+    pub is_light: bool,
     pub surface_bg: [f32; 4],
+    /// Near-opaque surface for tooltips and menus floating above a popup.
+    pub overlay_bg: [f32; 4],
     pub card_bg: [f32; 4],
     pub card_hover_bg: [f32; 4],
     pub card_border: [f32; 4],
@@ -336,52 +381,92 @@ pub struct PopupTheme {
     pub danger: [f32; 4],
     pub danger_soft: [f32; 4],
     pub success: [f32; 4],
+    pub warning: [f32; 4],
     pub corner_radius: f32,
     pub card_radius: f32,
 }
 
 impl Default for PopupTheme {
     fn default() -> Self {
-        Self {
-            // Lucent-Obsidian translucent smoked glass with zero inner card borders
-            // and a single razor-thin 1.0px outer rim on the popup shell.
-            surface_bg: [0.05, 0.06, 0.09, 0.78],
-            card_bg: [1.0, 1.0, 1.0, 0.045],
-            card_hover_bg: [1.0, 1.0, 1.0, 0.10],
-            card_border: [1.0, 1.0, 1.0, 0.0],
-            input_bg: [0.0, 0.0, 0.0, 0.28],
-            border_color: [1.0, 1.0, 1.0, 0.16],
-            divider_color: [1.0, 1.0, 1.0, 0.10],
-            text_primary: [0.98, 0.98, 0.99, 1.0],
-            text_secondary: [0.76, 0.78, 0.82, 0.92],
-            text_muted: [0.58, 0.60, 0.65, 0.85],
-            accent: [0.04, 0.52, 1.0, 1.0],
-            accent_soft: [0.04, 0.52, 1.0, 0.24],
-            danger: [1.0, 0.27, 0.23, 1.0],
-            danger_soft: [1.0, 0.27, 0.23, 0.22],
-            success: [0.19, 0.82, 0.35, 1.0],
-            corner_radius: 18.0,
-            card_radius: 12.0,
-        }
+        Self::from_glass_config(&DockGlassConfig::default())
+    }
+}
+
+/// Translucent wash that lifts off the surface: white on dark themes, ink on light ones.
+fn wash(is_light: bool, alpha: f32) -> [f32; 4] {
+    if is_light {
+        [0.08, 0.10, 0.14, alpha]
+    } else {
+        [1.0, 1.0, 1.0, alpha]
+    }
+}
+
+/// Pastel hues are tuned for dark glass; on light surfaces they need depth to stay readable.
+fn hue_on(is_light: bool, c: [f32; 4]) -> [f32; 4] {
+    if is_light {
+        [c[0] * 0.42, c[1] * 0.42, c[2] * 0.42, c[3]]
+    } else {
+        c
     }
 }
 
 impl PopupTheme {
-    /// Derive a popup palette from the active [`DockGlassConfig`].
+    /// Derive the popup tokens from the active [`DockGlassConfig`].
     pub fn from_glass_config(cfg: &DockGlassConfig) -> Self {
-        let mut theme = Self::default();
-        if let Some(accent) = parse_hex_rgba(&cfg.accent_hex) {
-            theme.accent = accent;
-            theme.accent_soft = [accent[0], accent[1], accent[2], 0.24];
+        let is_light = crate::themes::palette_for(cfg.theme).is_light;
+        let surface = crate::themes::popup_surface_rgb(cfg.theme);
+        let hue = |c| hue_on(is_light, c);
+        let accent = hue(parse_hex_rgba(&cfg.accent_hex).unwrap_or([0.04, 0.52, 1.0, 1.0]));
+        let danger = hue([1.0, 0.36, 0.33, 1.0]);
+        let (text_primary, text_secondary, text_muted) = if is_light {
+            (
+                [0.07, 0.08, 0.11, 1.0],
+                [0.16, 0.18, 0.23, 0.94],
+                [0.24, 0.27, 0.33, 0.90],
+            )
+        } else {
+            (
+                [0.98, 0.98, 0.99, 1.0],
+                [0.85, 0.87, 0.91, 0.94],
+                [0.74, 0.77, 0.82, 0.90],
+            )
+        };
+        Self {
+            is_light,
+            surface_bg: with_alpha(surface, 0.94),
+            overlay_bg: with_alpha(surface, 0.97),
+            card_bg: wash(is_light, 0.065),
+            card_hover_bg: wash(is_light, 0.12),
+            card_border: wash(is_light, 0.0),
+            input_bg: if is_light {
+                [1.0, 1.0, 1.0, 0.42]
+            } else {
+                [0.0, 0.0, 0.0, 0.24]
+            },
+            border_color: wash(is_light, 0.16),
+            divider_color: wash(is_light, 0.10),
+            text_primary,
+            text_secondary,
+            text_muted,
+            accent,
+            accent_soft: with_alpha(accent, 0.24),
+            danger,
+            danger_soft: with_alpha(danger, 0.22),
+            success: hue([0.24, 0.84, 0.44, 1.0]),
+            warning: hue([1.0, 0.72, 0.22, 1.0]),
+            corner_radius: 20.0,
+            card_radius: 12.0,
         }
-        // Authentic macOS Sequoia dark vibrancy material (neutral frosted graphite, 1px hairline rim)
-        theme.surface_bg = [0.11, 0.12, 0.14, 0.78];
-        theme.card_bg = [1.0, 1.0, 1.0, 0.065];
-        theme.card_hover_bg = [1.0, 1.0, 1.0, 0.11];
-        theme.card_border = [1.0, 1.0, 1.0, 0.0];
-        theme.border_color = [1.0, 1.0, 1.0, 0.16];
-        theme.divider_color = [1.0, 1.0, 1.0, 0.10];
-        theme
+    }
+
+    /// Neutral translucent fill for tracks, badges and quiet buttons.
+    pub fn fill(&self, alpha: f32) -> [f32; 4] {
+        wash(self.is_light, alpha)
+    }
+
+    /// Adapt a pastel hue used for text or glyphs to this theme's surface.
+    pub fn hue(&self, color: [f32; 4]) -> [f32; 4] {
+        hue_on(self.is_light, color)
     }
 }
 
@@ -1158,7 +1243,7 @@ impl PopupHost {
                 dl.push_text(TextDrawItem::new(
                     Rect::new(16.0, 14.0, w - 32.0, 24.0),
                     id.clone(),
-                    14.0,
+                    type_scale::LABEL,
                     theme.text_primary,
                     TextAlign::Left,
                     TextWeight::SemiBold,

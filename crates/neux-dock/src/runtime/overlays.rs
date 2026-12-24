@@ -31,8 +31,6 @@ impl DockApp {
         &mut self,
         gpu: &GpuContext,
         dt: f32,
-        elapsed_secs: f32,
-        sheen: f32,
     ) {
         let Some(dm) = self.detached_media.as_mut() else {
             return;
@@ -53,19 +51,7 @@ impl DockApp {
             }
         }
 
-        if (1.0 - dm.open_anim).abs() > 0.002 || dm.open_vel.abs() > 0.01 {
-            let mut rem = dt.clamp(0.0, 0.05);
-            while rem > 0.0 {
-                let step = rem.min(0.004);
-                let accel = 320.0 * (1.0 - dm.open_anim) - 25.0 * dm.open_vel;
-                dm.open_vel += accel * step;
-                dm.open_anim += dm.open_vel * step;
-                rem -= step;
-            }
-        } else {
-            dm.open_anim = 1.0;
-            dm.open_vel = 0.0;
-        }
+        step_open_spring(&mut dm.open_anim, &mut dm.open_vel, dt);
 
         let Some(model) = self.widgets.build_popup("media") else {
             return;
@@ -83,39 +69,21 @@ impl DockApp {
         let layout = build_detached_media_layout(&model, &popup_theme, cursor_popup_local);
         let dl = &layout.draw_list;
 
-        let mut glass_params = themes::build_glass_params(
+        // Stays open for hours and moves around, so a captured backdrop would go stale: matte.
+        let open_alpha = dm.open_anim.clamp(0.0, 1.0);
+        let (mut glass_params, extra) = themes::popup_material(
             &self.config.glass,
             res_px,
             [pad_px, pad_px],
             [panel_w_px, panel_h_px],
             popup_theme.corner_radius * scale,
+            false,
+            None,
         );
-        glass_params.tint_rgba = [0.11, 0.12, 0.14, 0.78];
-        glass_params.time = elapsed_secs;
-        glass_params.opacity = 0.78 * dm.open_anim;
-        glass_params.rim_intensity = glass_params.rim_intensity.max(0.38);
+        glass_params.opacity *= open_alpha;
+        glass_params.shadow_strength *= open_alpha;
 
-        let pal = self.media_ambient_palette;
-        let extra = GlassExtendedParams {
-            mode: glass_mode::SOLID_MATTE,
-            ambient_strength: 0.24,
-            ambient_stop0: pal.primary,
-            ambient_stop1: pal.secondary,
-            ambient_stop2: pal.accent,
-            sheen_strength: sheen.max(0.35),
-            ..GlassExtendedParams::default()
-        };
-
-        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len() + 1);
-        solid_quads.push(
-            UiQuad::solid(
-                [pad_px, pad_px],
-                [panel_w_px, panel_h_px],
-                [0.0, 0.0, 0.0, 0.0],
-                popup_theme.corner_radius * scale,
-            )
-            .with_border(1.0 * scale, [1.0, 1.0, 1.0, 0.14 * dm.open_anim]),
-        );
+        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len());
         for (idx, q) in dl.quads.iter().enumerate() {
             if idx == 0 {
                 continue;
@@ -163,7 +131,7 @@ impl DockApp {
                     self.icon_rasterizer.as_mut(),
                     SfIconKind::MediaMusic,
                     icon_px,
-                    [0.92, 0.94, 0.98, 0.85 * dm.open_anim],
+                    crate::popups::with_alpha(popup_theme.text_secondary, open_alpha),
                     [rx, ry, rw, rh],
                     &mut batches,
                 );

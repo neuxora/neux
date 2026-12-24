@@ -8,7 +8,7 @@
 
 use crate::sf_icons::SfIconKind;
 
-use super::{
+use super::{type_scale,
     PopupAction, PopupDrawList, PopupKey, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
 };
 
@@ -285,8 +285,6 @@ impl ContextMenuState {
                 theme.text_muted
             } else if item.destructive {
                 theme.danger
-            } else if is_highlighted {
-                [1.0, 1.0, 1.0, 1.0]
             } else {
                 theme.text_primary
             };
@@ -298,7 +296,7 @@ impl ContextMenuState {
                 } else if item.destructive {
                     theme.danger
                 } else if is_highlighted {
-                    [1.0, 1.0, 1.0, 1.0]
+                    theme.text_primary
                 } else {
                     theme.text_secondary
                 };
@@ -313,7 +311,7 @@ impl ContextMenuState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(text_x, rect.y, text_w, rect.height),
                 item.label.clone(),
-                12.5,
+                type_scale::LABEL,
                 fg,
                 TextAlign::Left,
                 TextWeight::Medium,

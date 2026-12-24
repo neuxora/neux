@@ -2357,6 +2357,8 @@ mod win_impl {
                 self.d2d_ctx
                     .EndDraw(None, None)
                     .map_err(|e| format!("EndDraw failed: {e}"))?;
+                #[cfg(test)]
+                crate::render::snapshot::grab(&self.d2d_ctx);
                 self.swap_chain
                     .Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
                     .ok()

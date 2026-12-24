@@ -15,7 +15,7 @@ use crate::os_actions::{BluetoothDeviceInfo, PowerPlanKind, WifiNetworkInfo};
 use crate::sf_icons::SfIconKind;
 use crate::widgets::MediaControlCmd;
 
-use super::{
+use super::{on_color, type_scale, with_alpha,
     PopupAction, PopupDrawList, PopupKey, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
 };
 
@@ -1477,7 +1477,7 @@ impl ControlCenterState {
                     layout.connectivity_card.width - 52.0,
                     1.0,
                 ),
-                [1.0, 1.0, 1.0, 0.06],
+                theme.fill(0.06),
                 0.0,
             );
         }
@@ -1486,7 +1486,7 @@ impl ControlCenterState {
             let active = self.is_toggle_active(kind);
             let hovered = self.hovered == Some(ControlCenterHitTarget::QuickToggle(kind));
             let active_accent = match kind {
-                QuickToggleKind::Wifi | QuickToggleKind::Bluetooth => [0.04, 0.52, 1.0, 1.0],
+                QuickToggleKind::Wifi | QuickToggleKind::Bluetooth => theme.accent,
                 QuickToggleKind::Dnd => [0.37, 0.36, 0.90, 1.0],
                 QuickToggleKind::Caffeine => [1.0, 0.62, 0.04, 1.0],
             };
@@ -1506,7 +1506,7 @@ impl ControlCenterState {
             let badge_color = if active {
                 active_accent
             } else {
-                [1.0, 1.0, 1.0, 0.14]
+                theme.fill(0.14)
             };
             let badge_cx = rect.x + 22.0;
             let badge_cy = rect.center_y();
@@ -1518,9 +1518,9 @@ impl ControlCenterState {
                 QuickToggleKind::Dnd => SfIconKind::Bell,
             };
             let glyph_color = if active {
-                [1.0, 1.0, 1.0, 1.0]
+                on_color(active_accent)
             } else {
-                [0.84, 0.87, 0.92, 0.92]
+                theme.text_secondary
             };
             dl.push_icon(
                 Rect::new(badge_cx - 7.0, badge_cy - 7.0, 14.0, 14.0),
@@ -1543,7 +1543,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(rect.x + 42.0, title_y, text_w, 17.0),
                 kind.title(),
-                12.5,
+                type_scale::LABEL,
                 theme.text_primary,
                 TextAlign::Left,
                 TextWeight::SemiBold,
@@ -1551,7 +1551,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(rect.x + 42.0, sub_y, text_w, 15.0),
                 self.toggle_subtitle(kind),
-                10.5,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Left,
                 TextWeight::Regular,
@@ -1566,7 +1566,7 @@ impl ControlCenterState {
                 dl.push_text(TextDrawItem::new(
                     Rect::new(rect.right() - 18.0, rect.y, 14.0, rect.height),
                     "\u{203A}",
-                    16.0,
+                    type_scale::TITLE,
                     if chev_hov {
                         theme.text_primary
                     } else {
@@ -1617,7 +1617,7 @@ impl ControlCenterState {
                 16.0,
             ),
             if self.master_muted { "Muted" } else { "Mute" },
-            10.5,
+            type_scale::CAPTION,
             theme.text_secondary,
             TextAlign::Center,
             TextWeight::Medium,
@@ -1651,7 +1651,7 @@ impl ControlCenterState {
                 16.0,
             ),
             "Win Set",
-            10.5,
+            type_scale::CAPTION,
             theme.text_secondary,
             TextAlign::Center,
             TextWeight::Medium,
@@ -1666,7 +1666,7 @@ impl ControlCenterState {
                 ControlCenterHitTarget::NightLightTile,
                 SfIconKind::PrayerMoon,
                 [1.0, 0.62, 0.04, 0.28],
-                [1.0, 0.72, 0.22, 1.0],
+                theme.warning,
             ),
             (
                 "Airplane",
@@ -1675,7 +1675,7 @@ impl ControlCenterState {
                 ControlCenterHitTarget::AirplaneModeTile,
                 SfIconKind::Airplane,
                 [1.0, 0.45, 0.15, 0.28],
-                [1.0, 0.56, 0.25, 1.0],
+                theme.hue([1.0, 0.56, 0.25, 1.0]),
             ),
             (
                 "Hotspot",
@@ -1684,7 +1684,7 @@ impl ControlCenterState {
                 ControlCenterHitTarget::HotspotTile,
                 SfIconKind::Hotspot,
                 [0.19, 0.82, 0.35, 0.26],
-                [0.24, 0.88, 0.42, 1.0],
+                theme.success,
             ),
         ];
         for (label, rect, active, target, icon_kind, active_bg, active_icon) in extra_pills {
@@ -1709,7 +1709,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(rect.x + 25.0, rect.y, rect.width - 31.0, rect.height),
                 label,
-                11.0,
+                type_scale::CAPTION,
                 if active {
                     theme.text_primary
                 } else {
@@ -1734,7 +1734,7 @@ impl ControlCenterState {
                 16.0,
             ),
             "Display",
-            12.0,
+            type_scale::BODY,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1747,7 +1747,7 @@ impl ControlCenterState {
                 16.0,
             ),
             format!("{}%", (self.brightness * 100.0).round() as u32),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Right,
             TextWeight::Regular,
@@ -1764,9 +1764,9 @@ impl ControlCenterState {
         );
         draw_slider(
             &mut dl,
+            theme,
             layout.brightness_track,
             self.brightness,
-            [0.96, 0.97, 0.99, 0.95],
         );
 
         // Sound slider card (matching Display icon & macOS Sequoia white-capsule slider)
@@ -1779,7 +1779,7 @@ impl ControlCenterState {
                 16.0,
             ),
             "Sound",
-            12.0,
+            type_scale::BODY,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1796,7 +1796,7 @@ impl ControlCenterState {
             } else {
                 format!("{}%", (self.master_volume * 100.0).round() as u32)
             },
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Right,
             TextWeight::Regular,
@@ -1829,9 +1829,9 @@ impl ControlCenterState {
         };
         draw_slider(
             &mut dl,
+            theme,
             layout.master_track,
             eff_vol,
-            [0.96, 0.97, 0.99, 0.95],
         );
 
         // Adaptive Mini Media Player card with 40x40 rounded album art slot (rendered ONLY when media.active == true)
@@ -1846,8 +1846,8 @@ impl ControlCenterState {
             // Subtle frosted album art placeholder (runtime composites live cover art over art_rect)
             dl.push_bordered(
                 art_rect,
-                [1.0, 1.0, 1.0, 0.08],
-                [1.0, 1.0, 1.0, 0.14],
+                theme.fill(0.08),
+                theme.fill(0.14),
                 1.0,
                 8.0,
             );
@@ -1867,7 +1867,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(text_x, card.y + 9.0, text_w, 17.0),
                 title,
-                12.0,
+                type_scale::BODY,
                 theme.text_primary,
                 TextAlign::Left,
                 TextWeight::SemiBold,
@@ -1880,7 +1880,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(text_x, card.y + 27.0, text_w, 15.0),
                 artist,
-                10.5,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Left,
                 TextWeight::Regular,
@@ -1906,7 +1906,7 @@ impl ControlCenterState {
                     if hov {
                         theme.card_hover_bg
                     } else {
-                        [1.0, 1.0, 1.0, 0.07]
+                        theme.fill(0.07)
                     },
                     7.0,
                 );
@@ -1919,7 +1919,7 @@ impl ControlCenterState {
 
             // Bottom progress track (3px capsule)
             let prog_rect = Rect::new(card.x + 8.0, card.bottom() - 7.0, card.width - 16.0, 3.0);
-            dl.push_solid(prog_rect, [1.0, 1.0, 1.0, 0.14], 1.5);
+            dl.push_solid(prog_rect, theme.fill(0.14), 1.5);
             let p = self.media.progress.clamp(0.0, 1.0);
             if p > 0.005 {
                 dl.push_solid(
@@ -1936,7 +1936,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(card.x + 12.0, card.y + 6.0, card.width - 24.0, 16.0),
                 "App Mixer",
-                11.0,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Left,
                 TextWeight::SemiBold,
@@ -1972,7 +1972,7 @@ impl ControlCenterState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.x + 28.0, row.y + 6.0, 92.0, 18.0),
                         app.name.clone(),
-                        12.0,
+                        type_scale::BODY,
                         if app.muted {
                             theme.text_muted
                         } else {
@@ -1983,9 +1983,9 @@ impl ControlCenterState {
                     ));
                     draw_slider(
                         &mut dl,
+                        theme,
                         track,
                         if app.muted { 0.0 } else { app.volume },
-                        [0.96, 0.97, 0.99, 0.94],
                     );
                 }
             }
@@ -2011,7 +2011,7 @@ impl ControlCenterState {
                 dl.push_text(TextDrawItem::new(
                     tab_out,
                     "Output",
-                    11.0,
+                    type_scale::CAPTION,
                     if is_sel {
                         theme.text_primary
                     } else {
@@ -2038,7 +2038,7 @@ impl ControlCenterState {
                 dl.push_text(TextDrawItem::new(
                     tab_in,
                     "Input",
-                    11.0,
+                    type_scale::CAPTION,
                     if is_sel {
                         theme.text_primary
                     } else {
@@ -2059,7 +2059,7 @@ impl ControlCenterState {
                     } else if hov {
                         theme.card_hover_bg
                     } else {
-                        [1.0, 1.0, 1.0, 0.08]
+                        theme.fill(0.08)
                     },
                     7.0,
                 );
@@ -2078,7 +2078,7 @@ impl ControlCenterState {
                 );
             }
             if let Some(bar) = layout.mic_level_bar {
-                dl.push_solid(bar, [1.0, 1.0, 1.0, 0.14], 3.0);
+                dl.push_solid(bar, theme.fill(0.14), 3.0);
                 let lvl = if self.mic_muted {
                     0.0
                 } else {
@@ -2088,7 +2088,7 @@ impl ControlCenterState {
                     let fill_col = if lvl > 0.82 {
                         theme.danger
                     } else if lvl > 0.55 {
-                        [1.0, 0.72, 0.22, 1.0]
+                        theme.warning
                     } else {
                         theme.success
                     };
@@ -2112,7 +2112,7 @@ impl ControlCenterState {
                     } else {
                         "No active audio outputs"
                     },
-                    11.0,
+                    type_scale::CAPTION,
                     theme.text_muted,
                     TextAlign::Left,
                     TextWeight::Regular,
@@ -2151,7 +2151,7 @@ impl ControlCenterState {
                         output_device_icon(&dev.name, dev.detail.as_deref())
                     };
                     let icon_col = if dev.is_default {
-                        [0.04, 0.52, 1.0, 1.0]
+                        theme.accent
                     } else {
                         theme.text_secondary
                     };
@@ -2165,7 +2165,7 @@ impl ControlCenterState {
                         dl.push_text(TextDrawItem::new(
                             Rect::new(row.x + 29.0, row.y + 2.0, (row.width - 46.0).max(60.0), 17.0),
                             dev.name.clone(),
-                            12.0,
+                            type_scale::BODY,
                             theme.text_primary,
                             TextAlign::Left,
                             if dev.is_default {
@@ -2177,7 +2177,7 @@ impl ControlCenterState {
                         dl.push_text(TextDrawItem::new(
                             Rect::new(row.x + 29.0, row.y + 19.0, (row.width - 46.0).max(60.0), 14.0),
                             detail,
-                            10.0,
+                            type_scale::CAPTION,
                             theme.text_muted,
                             TextAlign::Left,
                             TextWeight::Regular,
@@ -2186,7 +2186,7 @@ impl ControlCenterState {
                         dl.push_text(TextDrawItem::new(
                             Rect::new(row.x + 29.0, row.y, (row.width - 46.0).max(60.0), row.height),
                             dev.name.clone(),
-                            12.0,
+                            type_scale::BODY,
                             theme.text_primary,
                             TextAlign::Left,
                             if dev.is_default {
@@ -2197,7 +2197,7 @@ impl ControlCenterState {
                         ));
                     }
                     if dev.is_default {
-                        dl.push_circle(row.right() - 10.0, row.center_y(), 3.2, [0.04, 0.52, 1.0, 1.0]);
+                        dl.push_circle(row.right() - 10.0, row.center_y(), 3.2, theme.accent);
                     }
                 }
             }
@@ -2215,7 +2215,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(card.x + 12.0, card.y + 5.0, card.width - 92.0, 16.0),
                 hovered_tray_name.unwrap_or("System Tray"),
-                11.0,
+                type_scale::CAPTION,
                 if hovered_tray_name.is_some() {
                     theme.text_primary
                 } else {
@@ -2231,14 +2231,14 @@ impl ControlCenterState {
                     if hov_btn {
                         theme.card_hover_bg
                     } else {
-                        [1.0, 1.0, 1.0, 0.08]
+                        theme.fill(0.08)
                     },
                     9.0,
                 );
                 dl.push_text(TextDrawItem::new(
                     btn,
                     "Windows ^",
-                    9.5,
+                    type_scale::CAPTION,
                     theme.text_primary,
                     TextAlign::Center,
                     TextWeight::SemiBold,
@@ -2252,7 +2252,7 @@ impl ControlCenterState {
                         if hov {
                             theme.card_hover_bg
                         } else {
-                            [1.0, 1.0, 1.0, 0.05]
+                            theme.fill(0.05)
                         },
                         7.0,
                     );
@@ -2291,7 +2291,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 rect,
                 profile.label(),
-                10.5,
+                type_scale::CAPTION,
                 if active {
                     theme.text_primary
                 } else {
@@ -2326,7 +2326,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 rect,
                 plan.full_label(),
-                10.0,
+                type_scale::CAPTION,
                 if active {
                     theme.text_primary
                 } else {
@@ -2365,7 +2365,7 @@ impl ControlCenterState {
                     layout.telemetry_strip.height,
                 ),
                 label,
-                11.0,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Center,
                 TextWeight::Medium,
@@ -2431,7 +2431,7 @@ impl ControlCenterState {
         let tip_rect = Rect::new(tip_x, tip_y, tip_w, tip_h);
         dl.push_overlay_bordered(
             tip_rect,
-            [0.08, 0.09, 0.12, 0.94],
+            theme.overlay_bg,
             theme.border_color,
             1.0,
             7.0,
@@ -2439,7 +2439,7 @@ impl ControlCenterState {
         dl.push_overlay_text(TextDrawItem::new(
             tip_rect,
             text,
-            10.5,
+            type_scale::CAPTION,
             theme.text_primary,
             TextAlign::Center,
             TextWeight::Medium,
@@ -2473,7 +2473,7 @@ impl ControlCenterState {
         dl.push_text(TextDrawItem::new(
             layout.sub_back_btn,
             "\u{2039} Back",
-            11.5,
+            type_scale::BODY,
             theme.text_primary,
             TextAlign::Center,
             TextWeight::Medium,
@@ -2482,7 +2482,7 @@ impl ControlCenterState {
         dl.push_text(TextDrawItem::new(
             layout.sub_header,
             if is_wifi { "Wi-Fi" } else { "Bluetooth" },
-            13.5,
+            type_scale::LABEL,
             theme.text_primary,
             TextAlign::Center,
             TextWeight::SemiBold,
@@ -2492,7 +2492,7 @@ impl ControlCenterState {
         dl.push_solid(
             layout.sub_power_btn,
             if power_on {
-                [0.04, 0.52, 1.0, 0.85]
+                with_alpha(theme.accent, 0.85)
             } else if pwr_hov {
                 theme.card_hover_bg
             } else {
@@ -2503,9 +2503,9 @@ impl ControlCenterState {
         dl.push_text(TextDrawItem::new(
             layout.sub_power_btn,
             if power_on { "ON" } else { "OFF" },
-            10.5,
+            type_scale::CAPTION,
             if power_on {
-                [1.0, 1.0, 1.0, 1.0]
+                on_color(theme.accent)
             } else {
                 theme.text_secondary
             },
@@ -2528,8 +2528,8 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(banner.x + 10.0, banner.y, banner.width - 20.0, banner.height),
                 "Enable Windows Location for nearby scan \u{203A}",
-                10.5,
-                [1.0, 0.86, 0.56, 1.0],
+                type_scale::CAPTION,
+                theme.hue([1.0, 0.86, 0.56, 1.0]),
                 TextAlign::Center,
                 TextWeight::Medium,
             ));
@@ -2547,7 +2547,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(card.x + 10.0, card.y + 6.0, card.width - 20.0, 18.0),
                 format!("Password for {ssid}"),
-                11.5,
+                type_scale::BODY,
                 theme.text_primary,
                 TextAlign::Left,
                 TextWeight::SemiBold,
@@ -2555,7 +2555,7 @@ impl ControlCenterState {
             dl.push_bordered(
                 input,
                 theme.input_bg,
-                [0.04, 0.52, 1.0, 0.65],
+                with_alpha(theme.accent, 0.65),
                 1.0,
                 8.0,
             );
@@ -2570,7 +2570,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(input.x + 8.0, input.y, input.width - 16.0, input.height),
                 masked,
-                11.5,
+                type_scale::BODY,
                 if self.wifi_password_input.is_empty() {
                     theme.text_muted
                 } else {
@@ -2586,14 +2586,14 @@ impl ControlCenterState {
                 if cancel_hov {
                     theme.card_hover_bg
                 } else {
-                    [1.0, 1.0, 1.0, 0.08]
+                    theme.fill(0.08)
                 },
                 8.0,
             );
             dl.push_text(TextDrawItem::new(
                 cancel,
                 "Cancel",
-                11.0,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Center,
                 TextWeight::Medium,
@@ -2603,18 +2603,18 @@ impl ControlCenterState {
             dl.push_solid(
                 connect,
                 if can_connect {
-                    [0.04, 0.52, 1.0, 0.88]
+                    with_alpha(theme.accent, 0.88)
                 } else {
-                    [1.0, 1.0, 1.0, 0.06]
+                    theme.fill(0.06)
                 },
                 8.0,
             );
             dl.push_text(TextDrawItem::new(
                 connect,
                 "Connect",
-                11.0,
+                type_scale::CAPTION,
                 if can_connect {
-                    [1.0, 1.0, 1.0, 1.0]
+                    on_color(theme.accent)
                 } else {
                     theme.text_muted
                 },
@@ -2644,7 +2644,7 @@ impl ControlCenterState {
             dl.push_text(TextDrawItem::new(
                 layout.sub_list_card,
                 empty_msg,
-                11.5,
+                type_scale::BODY,
                 theme.text_muted,
                 TextAlign::Center,
                 TextWeight::Regular,
@@ -2668,7 +2668,7 @@ impl ControlCenterState {
                         Rect::new(row.x + 8.0, row.center_y() - 7.5, 15.0, 15.0),
                         wifi_signal_icon(net.signal_percent, net.connected),
                         if net.connected {
-                            [0.04, 0.52, 1.0, 1.0]
+                            theme.accent
                         } else {
                             theme.text_secondary
                         },
@@ -2676,7 +2676,7 @@ impl ControlCenterState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.x + 30.0, row.y + 3.0, row.width - 102.0, 16.0),
                         net.ssid.clone(),
-                        12.0,
+                        type_scale::BODY,
                         theme.text_primary,
                         TextAlign::Left,
                         if net.connected {
@@ -2705,7 +2705,7 @@ impl ControlCenterState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.x + 30.0, row.y + 19.0, row.width - 102.0, 14.0),
                         sub,
-                        10.0,
+                        type_scale::CAPTION,
                         theme.text_muted,
                         TextAlign::Left,
                         TextWeight::Regular,
@@ -2720,7 +2720,7 @@ impl ControlCenterState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.right() - 70.0, row.y, 64.0, row.height),
                         badge_text,
-                        10.5,
+                        type_scale::CAPTION,
                         if net.connected {
                             theme.accent
                         } else {
@@ -2755,7 +2755,7 @@ impl ControlCenterState {
                         Rect::new(row.x + 8.0, row.center_y() - 7.5, 15.0, 15.0),
                         icon,
                         if dev.connected {
-                            [0.04, 0.52, 1.0, 1.0]
+                            theme.accent
                         } else {
                             theme.text_secondary
                         },
@@ -2763,7 +2763,7 @@ impl ControlCenterState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.x + 30.0, row.y + 3.0, row.width - 102.0, 16.0),
                         dev.name.clone(),
-                        12.0,
+                        type_scale::BODY,
                         theme.text_primary,
                         TextAlign::Left,
                         if dev.connected {
@@ -2781,7 +2781,7 @@ impl ControlCenterState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.x + 30.0, row.y + 19.0, row.width - 102.0, 14.0),
                         sub,
-                        10.0,
+                        type_scale::CAPTION,
                         theme.text_muted,
                         TextAlign::Left,
                         TextWeight::Regular,
@@ -2789,7 +2789,7 @@ impl ControlCenterState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(row.right() - 70.0, row.y, 64.0, row.height),
                         if dev.connected { "Disconnect" } else { "Connect" },
-                        10.5,
+                        type_scale::CAPTION,
                         if dev.connected {
                             theme.accent
                         } else {
@@ -2820,7 +2820,7 @@ impl ControlCenterState {
             } else {
                 "Refresh"
             },
-            11.0,
+            type_scale::CAPTION,
             theme.text_primary,
             TextAlign::Center,
             TextWeight::Medium,
@@ -2843,7 +2843,7 @@ impl ControlCenterState {
             } else {
                 "Windows Bluetooth Settings \u{203A}"
             },
-            11.0,
+            type_scale::CAPTION,
             theme.text_primary,
             TextAlign::Center,
             TextWeight::Medium,
@@ -2928,25 +2928,25 @@ fn output_device_icon(name: &str, detail: Option<&str>) -> SfIconKind {
     }
 }
 
-fn draw_slider(dl: &mut PopupDrawList, track: Rect, value: f32, fill_color: [f32; 4]) {
+fn draw_slider(dl: &mut PopupDrawList, theme: &PopupTheme, track: Rect, value: f32) {
     let v = value.clamp(0.0, 1.0);
     // Sleek 6px precision track centered inside the generous drag hit rect + 14px circular thumb
     let bar_h = 6.0_f32.min(track.height);
     let bar_r = bar_h * 0.5;
     let bar_y = track.center_y() - bar_h * 0.5;
     let bar_rect = Rect::new(track.x, bar_y, track.width, bar_h);
-    dl.push_solid(bar_rect, [1.0, 1.0, 1.0, 0.16], bar_r);
+    dl.push_solid(bar_rect, theme.fill(0.16), bar_r);
     let fill_w = (track.width * v).max(bar_h);
     if v > 0.002 {
         dl.push_solid(
             Rect::new(track.x, bar_y, fill_w.min(track.width), bar_h),
-            fill_color,
+            theme.text_primary,
             bar_r,
         );
     }
     let knob_r = 7.0;
     let knob_x = (track.x + track.width * v).clamp(track.x + knob_r, track.right() - knob_r);
-    dl.push_circle(knob_x, track.center_y(), knob_r, [1.0, 1.0, 1.0, 1.0]);
+    dl.push_circle(knob_x, track.center_y(), knob_r, theme.text_primary);
 }
 
 #[cfg(test)]

@@ -2813,6 +2813,8 @@ impl Win {
 
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
+            #[cfg(test)]
+            crate::render::snapshot::grab(&p.ctx);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
             // Keep frames coming only while a spring, smooth scroll, icon effect, or live mascot hero preview is active (idle = 0 % CPU).
@@ -3858,12 +3860,32 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
         WIN.with(|c| *c.borrow_mut() = Some(win));
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
 
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(hwnd);
+        if cfg!(not(test)) {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(hwnd);
+        }
         let _ = InvalidateRect(hwnd, None, BOOL(0));
     }
     Ok(())
+}
+
+/// Draw every section once with settled animations, calling `each(title)` after each one.
+#[cfg(test)]
+pub(crate) fn render_sections_for_test(mut each: impl FnMut(&str)) {
+    for section in SECTIONS {
+        WIN.with(|c| {
+            let mut win = c.borrow_mut();
+            let w = win.as_mut().expect("settings window is open");
+            w.set_section(section);
+            for _ in 0..3 {
+                w.render();
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            w.render();
+        });
+        each(section.title());
+    }
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

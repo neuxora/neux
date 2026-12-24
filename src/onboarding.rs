@@ -803,6 +803,8 @@ impl OnboardingWin {
 
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
+            #[cfg(test)]
+            crate::render::snapshot::grab(&p.ctx);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
         }
@@ -1411,11 +1413,31 @@ pub fn open(
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
 
         let _ = SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        if cfg!(not(test)) {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
         let _ = InvalidateRect(hwnd, None, BOOL(0));
     }
     Ok(())
+}
+
+/// Draw every step once, calling `each(name)` after each one.
+#[cfg(test)]
+pub(crate) fn render_steps_for_test(mut each: impl FnMut(&str)) {
+    for (step, name) in [
+        (Step::Welcome, "welcome"),
+        (Step::QuickSetup, "setup"),
+        (Step::Done, "done"),
+    ] {
+        WIN.with(|c| {
+            let mut win = c.borrow_mut();
+            let w = win.as_mut().expect("onboarding window is open");
+            w.step = step;
+            w.render();
+        });
+        each(name);
+    }
 }
 
 unsafe extern "system" fn wnd_proc(

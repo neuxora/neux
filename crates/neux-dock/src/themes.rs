@@ -1,6 +1,8 @@
 //! 13 original Neux / macOS Tahoe Glass, Stone, and Solid themes for Neux Dock.
 
+use crate::widgets::AmbientPalette;
 use crate::{DockGlassConfig, DockThemePreset, GlassParams};
+use neux_glass_wgpu::{glass_mode, GlassExtendedParams};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -765,6 +767,66 @@ pub fn build_panel_glass_params(
     p
 }
 
+/// Base color of every popup surface for a theme.
+pub const fn popup_surface_rgb(preset: DockThemePreset) -> [f32; 4] {
+    let p = palette_for(preset);
+    if p.is_light {
+        p.tint
+    } else {
+        p.body
+    }
+}
+
+/// Whether popups of this theme are frosted glass over a captured backdrop. Solid themes have no
+/// glass, and dark ink on the light ones is only readable on a near-opaque surface.
+pub const fn popup_uses_backdrop(preset: DockThemePreset) -> bool {
+    let p = palette_for(preset);
+    !p.is_matte && !p.is_light
+}
+
+/// How much of the theme's surface color covers the frosted backdrop. High enough that muted
+/// text stays readable over a white window.
+const POPUP_TINT: f32 = 0.66;
+/// Surface opacity of popups drawn without a backdrop.
+const POPUP_MATTE_OPACITY: f32 = 0.95;
+
+/// The one material of every Dock popup: the Dock's rim, sheen and frosted glass, over the
+/// theme's deeper surface color because popups carry small text.
+///
+/// `frosted` says that a backdrop was uploaded; without one the panel is matte.
+pub fn popup_material(
+    config: &DockGlassConfig,
+    resolution: [f32; 2],
+    rect_origin: [f32; 2],
+    rect_size: [f32; 2],
+    corner_radius: f32,
+    frosted: bool,
+    ambient: Option<AmbientPalette>,
+) -> (GlassParams, GlassExtendedParams) {
+    let mut p =
+        build_panel_glass_params(config, resolution, rect_origin, rect_size, corner_radius);
+    let surface = popup_surface_rgb(config.theme);
+    let frosted = frosted && popup_uses_backdrop(config.theme);
+    p.tint_rgba = [surface[0], surface[1], surface[2], POPUP_TINT];
+    p.opacity = if frosted { 1.0 } else { POPUP_MATTE_OPACITY };
+    let mut extra = GlassExtendedParams {
+        mode: if frosted {
+            glass_mode::LIQUID
+        } else {
+            glass_mode::SOLID_MATTE
+        },
+        sheen_strength: palette_for(config.theme).sheen,
+        ..GlassExtendedParams::default()
+    };
+    if let Some(pal) = ambient {
+        extra.ambient_strength = 0.24;
+        extra.ambient_stop0 = pal.primary;
+        extra.ambient_stop1 = pal.secondary;
+        extra.ambient_stop2 = pal.accent;
+    }
+    (p, extra)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,9 +915,7 @@ mod tests {
 
     #[test]
     fn panel_glass_matches_dock_tone_on_every_theme() {
-        use neux_glass_wgpu::{
-            glass_mode, GlassExtendedParams, GlassRenderer, GpuContext, SnapshotOptions, UiRenderer,
-        };
+        use neux_glass_wgpu::{GlassRenderer, GpuContext, SnapshotOptions, UiRenderer};
         let Ok(gpu) = GpuContext::new() else {
             return;
         };
@@ -910,6 +970,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn popup_text_is_readable_on_every_theme_and_desktop() {
+        use crate::popups::{relative_luminance, PopupTheme};
+        use neux_glass_wgpu::{GlassRenderer, GpuContext, SnapshotOptions, UiRenderer};
+        let Ok(gpu) = GpuContext::new() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut glass = GlassRenderer::new(&gpu, format);
+        let mut ui = UiRenderer::new(&gpu, format);
+        let mut failures = Vec::new();
+        for level in [0u8, 128, 255] {
+            glass.upload_backdrop_bgra(&gpu, 64, 64, &[level; 64 * 64 * 4]);
+            for theme in ALL_THEMES {
+                for frosted in [true, false] {
+                    let cfg = DockGlassConfig {
+                        theme,
+                        opacity: 0.2,
+                        ..DockGlassConfig::default()
+                    };
+                    let (params, extra) = popup_material(
+                        &cfg,
+                        [256.0, 256.0],
+                        [28.0, 28.0],
+                        [200.0, 200.0],
+                        20.0,
+                        frosted,
+                        None,
+                    );
+                    let px = gpu
+                        .render_frame_to_rgba(
+                            256,
+                            256,
+                            &mut glass,
+                            &params,
+                            &extra,
+                            &mut ui,
+                            &[],
+                            SnapshotOptions::over_color([level, level, level, 255]),
+                        )
+                        .expect("offscreen render");
+                    let i = (128 * 256 + 128) * 4;
+                    let bg = [0, 1, 2].map(|c| px[i + c] as f32 / 255.0);
+                    let t = PopupTheme::from_glass_config(&cfg);
+                    for (name, fg, min) in [
+                        ("primary", t.text_primary, 7.0),
+                        ("secondary", t.text_secondary, 4.5),
+                        ("muted", t.text_muted, 3.0),
+                    ] {
+                        let mix = |c: usize| fg[c] * fg[3] + bg[c] * (1.0 - fg[3]);
+                        let a = relative_luminance([mix(0), mix(1), mix(2), 1.0]);
+                        let b = relative_luminance([bg[0], bg[1], bg[2], 1.0]);
+                        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                        if ratio < min {
+                            failures.push(format!(
+                                "{} frosted={frosted} desktop={level} {name}: {ratio:.2} < {min}",
+                                palette_for(theme).name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     #[test]

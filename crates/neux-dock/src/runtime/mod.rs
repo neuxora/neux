@@ -55,7 +55,7 @@ use crate::popups::{
 };
 use crate::preview::{
     capture_window_preview_bgra, compute_flyout_layout, fit_thumbnail_rect,
-    is_cursor_in_preview_corridor, HoverHysteresis, PreviewFlyout, PreviewFlyoutLayout, PreviewHit,
+    is_cursor_in_preview_corridor, DesktopBackdrop, HoverHysteresis, PreviewFlyout, PreviewFlyoutLayout, PreviewHit,
     PreviewRect, PreviewWindowInfo,
 };
 use crate::sf_icons::{SfIconKind, SfIconRasterizer};
@@ -76,6 +76,23 @@ use crate::{DockCallbacks, DockConfig, DockEdge, DockLiveData};
 pub use lifecycle::DockRuntime;
 
 const POPUP_SHADOW_PAD_LOGICAL: f32 = 18.0;
+
+/// Advance the spring every popup opens with. Returns whether it is still moving.
+fn step_open_spring(anim: &mut f32, vel: &mut f32, dt: f32) -> bool {
+    if (1.0 - *anim).abs() <= 0.002 && vel.abs() <= 0.01 {
+        *anim = 1.0;
+        *vel = 0.0;
+        return false;
+    }
+    let mut rem = dt.clamp(0.0, 0.05);
+    while rem > 0.0 {
+        let step = rem.min(0.004);
+        *vel += (320.0 * (1.0 - *anim) - 25.0 * *vel) * step;
+        *anim += *vel * step;
+        rem -= step;
+    }
+    true
+}
 
 fn diag_log_path() -> PathBuf {
     std::env::temp_dir().join("neux-dock-diag.log")
@@ -150,6 +167,8 @@ struct PopupWindowSurface {
     ui: UiRenderer,
     kind: PopupKind,
     monitor: MonitorDescriptor,
+    /// Desktop behind the popup; `None` on themes whose popups are matte.
+    backdrop: Option<DesktopBackdrop>,
     x_px: i32,
     y_px: i32,
     width_px: u32,

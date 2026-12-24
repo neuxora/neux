@@ -34,7 +34,7 @@ use neux_dock::{
     DockLiveWeather, HourlyForecastSlot,
 };
 use neux_glass_wgpu::{
-    glass_mode, render_frame_to_rgba, write_rgba_png, GlassExtendedParams, GlassRenderer,
+    render_frame_to_rgba, write_rgba_png, GlassRenderer,
     GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
 
@@ -79,7 +79,11 @@ impl QaRenderer {
         let sf_icons = SfIconRasterizer::new().expect("SfIconRasterizer::new() failed");
         let ios_icons = IosIconCache::new();
         let app_icons = IconCache::new(128);
-        let glass_cfg = DockGlassConfig::default();
+        // NEUX_VISUAL_QA_THEME=snow_solid renders another Dock theme.
+        let mut glass_cfg = DockGlassConfig::default();
+        if let Ok(id) = std::env::var("NEUX_VISUAL_QA_THEME") {
+            glass_cfg.theme = themes::preset_from_id(&id).expect("unknown Dock theme id");
+        }
         let popup_theme = PopupTheme::from_glass_config(&glass_cfg);
         Self {
             gpu,
@@ -109,46 +113,20 @@ impl QaRenderer {
         let win_h = (panel_h + pad * 2.0).round() as u32;
         let res_px = [win_w as f32, win_h as f32];
 
-        let palette = themes::palette_for(self.glass_cfg.theme);
-        let mut glass_params = themes::build_glass_params(
+        let wallpaper = wallpaper_rgba(win_w, win_h);
+        self.glass
+            .upload_backdrop_bgra(&self.gpu, win_w, win_h, &rgba_to_bgra(&wallpaper));
+        let (glass_params, extra) = themes::popup_material(
             &self.glass_cfg,
             res_px,
             [pad, pad],
             [panel_w, panel_h],
             self.popup_theme.corner_radius,
+            true,
+            ambient,
         );
-        glass_params.tint_rgba = [0.11, 0.12, 0.14, 0.78];
-        glass_params.opacity = 0.78;
-        glass_params.rim_intensity = glass_params.rim_intensity.max(0.38);
-        let extra = if let Some(pal) = ambient {
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.24,
-                ambient_stop0: pal.primary,
-                ambient_stop1: pal.secondary,
-                ambient_stop2: pal.accent,
-                sheen_strength: palette.sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        } else {
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.10,
-                sheen_strength: palette.sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        };
 
-        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len() + 1);
-        solid_quads.push(
-            UiQuad::solid(
-                [pad, pad],
-                [panel_w, panel_h],
-                [0.0, 0.0, 0.0, 0.0],
-                self.popup_theme.corner_radius,
-            )
-            .with_border(1.0, [1.0, 1.0, 1.0, 0.14]),
-        );
+        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len());
         for (idx, q) in dl.quads.iter().enumerate() {
             if idx == 0 {
                 continue;
@@ -304,15 +282,14 @@ impl QaRenderer {
             SnapshotOptions::transparent(),
         )
         .unwrap_or_else(|e| panic!("render_frame_to_rgba({}) failed: {e}", path.display()));
-        let composited = composite_over_wallpaper_gradient(&fg_rgba, win_w, win_h);
+        let composited = composite_over(&fg_rgba, &wallpaper);
         write_rgba_png(path, win_w, win_h, &composited)
             .unwrap_or_else(|e| panic!("write_rgba_png({}) failed: {e}", path.display()));
     }
 }
 
-/// Composites a straight-alpha RGBA8 popup frame over a realistic colorful macOS/Lucent
-/// aurora gradient desktop wallpaper so visual QA verifies true smoked-obsidian translucency.
-fn composite_over_wallpaper_gradient(fg_rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+/// Colorful aurora gradient standing in for the desktop behind a popup.
+fn wallpaper_rgba(w: u32, h: u32) -> Vec<u8> {
     let mut out = vec![0u8; (w * h * 4) as usize];
     let wf = w.max(1) as f32;
     let hf = h.max(1) as f32;
@@ -347,15 +324,25 @@ fn composite_over_wallpaper_gradient(fg_rgba: &[u8], w: u32, h: u32) -> Vec<u8> 
             bb += 42.0 * g3;
 
             let idx = ((y * w + x) * 4) as usize;
-            let fa = fg_rgba[idx + 3] as f32 / 255.0;
-            let inv = 1.0 - fa;
-            out[idx] = (fg_rgba[idx] as f32 * fa + br.clamp(0.0, 255.0) * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 1] = (fg_rgba[idx + 1] as f32 * fa + bg.clamp(0.0, 255.0) * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 2] = (fg_rgba[idx + 2] as f32 * fa + bb.clamp(0.0, 255.0) * inv).round().clamp(0.0, 255.0) as u8;
+            out[idx] = br.clamp(0.0, 255.0) as u8;
+            out[idx + 1] = bg.clamp(0.0, 255.0) as u8;
+            out[idx + 2] = bb.clamp(0.0, 255.0) as u8;
             out[idx + 3] = 255;
         }
     }
     out
+}
+
+/// Composites a straight-alpha RGBA8 popup frame over an opaque one of the same size.
+fn composite_over(fg: &[u8], bg: &[u8]) -> Vec<u8> {
+    fg.chunks_exact(4)
+        .zip(bg.chunks_exact(4))
+        .flat_map(|(f, b)| {
+            let a = f[3] as f32 / 255.0;
+            let mix = |c: usize| (f[c] as f32 * a + b[c] as f32 * (1.0 - a)).round() as u8;
+            [mix(0), mix(1), mix(2), 255]
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]

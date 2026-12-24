@@ -15,22 +15,7 @@ use crate::ios_icons::IosIconKind;
 use crate::sf_icons::SfIconKind;
 use crate::widgets::{PopupItem, PopupSection, WidgetAction, WidgetPopupModel};
 
-use super::{PopupDrawList, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight};
-
-/// Deep Lucent-Obsidian translucent popup shell background (`rgba(13, 15, 23, 0.78)`).
-pub const BENTO_SHELL_BG: [f32; 4] = [0.05, 0.06, 0.09, 0.78];
-/// Outer Lucent-Obsidian popup corner radius.
-pub const BENTO_OUTER_RADIUS: f32 = 22.0;
-/// Inner Bento card corner radius.
-pub const BENTO_CARD_RADIUS: f32 = 14.0;
-/// Base Bento card surface fill (borderless tonal wash).
-pub const BENTO_CARD_BG: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
-/// Subtle Apple hover lift fill applied to any interactive target under the pointer.
-pub const BENTO_HOVER_FILL: [f32; 4] = [1.0, 1.0, 1.0, 0.10];
-/// Zero border on inner Bento cards (content sits directly on translucent glass).
-pub const BENTO_CARD_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
-/// Zero border on hovered inner Bento cards.
-pub const BENTO_HOVER_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+use super::{on_color, type_scale, with_alpha, PopupDrawList, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight};
 
 /// A single interactive hit-test target inside a rendered widget Bento popup.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,11 +88,6 @@ fn is_hovered(rect: Rect, cursor_local: Option<[f32; 2]>) -> bool {
 }
 
 #[inline]
-fn with_alpha(color: [f32; 4], alpha: f32) -> [f32; 4] {
-    [color[0], color[1], color[2], alpha.clamp(0.0, 1.0)]
-}
-
-#[inline]
 fn lift_color(color: [f32; 4], amount: f32, alpha: f32) -> [f32; 4] {
     [
         (color[0] + (1.0 - color[0]) * amount).clamp(0.0, 1.0),
@@ -132,7 +112,7 @@ fn push_obsidian_shell(dl: &mut PopupDrawList, w: f32, h: f32, theme: &PopupThem
         theme.surface_bg,
         theme.border_color,
         1.0,
-        BENTO_OUTER_RADIUS,
+        theme.corner_radius,
     );
 }
 
@@ -197,13 +177,14 @@ fn weather_sf_icon(condition_text: &str) -> SfIconKind {
 /// Emit a glowing rounded progress bar track + fill.
 fn push_progress_bar(
     dl: &mut PopupDrawList,
+    theme: &PopupTheme,
     rect: Rect,
     progress: f32,
     fill_color: [f32; 4],
     glow: f32,
 ) {
     let radius = (rect.height * 0.5).max(1.5);
-    dl.push_solid(rect, [1.0, 1.0, 1.0, 0.13], radius);
+    dl.push_solid(rect, theme.fill(0.13), radius);
     if progress <= 0.001 {
         return;
     }
@@ -331,14 +312,14 @@ fn build_media_layout_inner(
     }
     let detach_icon_color = if is_detached {
         if detach_hov {
-            lift_color(accent, 0.25, 1.0)
+            theme.hue(lift_color(accent, 0.25, 1.0))
         } else {
-            accent
+            theme.hue(accent)
         }
     } else if detach_hov {
-        [1.0, 1.0, 1.0, 1.0]
+        theme.text_primary
     } else {
-        [1.0, 1.0, 1.0, 0.65]
+        theme.text_secondary
     };
     dl.push_icon(
         Rect::new(
@@ -375,7 +356,7 @@ fn build_media_layout_inner(
     dl.push_text(TextDrawItem::new(
         Rect::new(text_l, 22.0, text_w, 20.0),
         title_text,
-        14.5,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::Bold,
@@ -384,7 +365,7 @@ fn build_media_layout_inner(
         dl.push_text(TextDrawItem::new(
             Rect::new(text_l, 43.0, text_w, 18.0),
             sub.clone(),
-            12.0,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -397,7 +378,7 @@ fn build_media_layout_inner(
     dl.push_text(TextDrawItem::new(
         Rect::new(col_left, seek_cy - 8.0, time_w, 16.0),
         elapsed_str,
-        10.5,
+        type_scale::CAPTION,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::Medium,
@@ -406,7 +387,7 @@ fn build_media_layout_inner(
         dl.push_text(TextDrawItem::new(
             Rect::new(col_right - time_w, seek_cy - 8.0, time_w, 16.0),
             total_str,
-            10.5,
+            type_scale::CAPTION,
             theme.text_secondary,
             TextAlign::Right,
             TextWeight::Medium,
@@ -422,15 +403,15 @@ fn build_media_layout_inner(
     let bar_rect = Rect::new(bar_l, seek_cy - bar_h * 0.5, (bar_r - bar_l).max(32.0), bar_h);
     let bar_hit_rect = Rect::new(bar_rect.x, seek_cy - 10.0, bar_rect.width, 20.0);
     let bar_hov = is_hovered(bar_hit_rect, cursor_local);
-    dl.push_solid(bar_rect, [1.0, 1.0, 1.0, 0.16], bar_h * 0.5);
+    dl.push_solid(bar_rect, theme.fill(0.16), bar_h * 0.5);
     if progress > 0.002 {
         let fw = (bar_rect.width * progress).max(bar_h);
         dl.push_solid(
             Rect::new(bar_rect.x, bar_rect.y, fw.min(bar_rect.width), bar_h),
             if bar_hov {
-                [1.0, 1.0, 1.0, 1.0]
+                theme.text_primary
             } else {
-                [0.97, 0.98, 1.0, 0.96]
+                with_alpha(theme.text_primary, 0.90)
             },
             bar_h * 0.5,
         );
@@ -486,9 +467,9 @@ fn build_media_layout_inner(
         Rect::new(prev_rect.center_x() - 8.5, prev_rect.center_y() - 8.5, 17.0, 17.0),
         SfIconKind::MediaPrev,
         if prev_hov {
-            [1.0, 1.0, 1.0, 1.0]
+            theme.text_primary
         } else {
-            [1.0, 1.0, 1.0, 0.90]
+            with_alpha(theme.text_primary, 0.90)
         },
     );
     hit_targets.push(WidgetHitTarget {
@@ -512,7 +493,7 @@ fn build_media_layout_inner(
         } else {
             SfIconKind::MediaPlay
         },
-        [1.0, 1.0, 1.0, 1.0],
+        theme.text_primary,
     );
     hit_targets.push(WidgetHitTarget {
         rect: play_rect,
@@ -527,9 +508,9 @@ fn build_media_layout_inner(
         Rect::new(next_rect.center_x() - 8.5, next_rect.center_y() - 8.5, 17.0, 17.0),
         SfIconKind::MediaNext,
         if next_hov {
-            [1.0, 1.0, 1.0, 1.0]
+            theme.text_primary
         } else {
-            [1.0, 1.0, 1.0, 0.90]
+            with_alpha(theme.text_primary, 0.90)
         },
     );
     hit_targets.push(WidgetHitTarget {
@@ -561,11 +542,11 @@ fn build_media_layout_inner(
             dl.push_text(TextDrawItem::new(
                 row_rect.inset(4.0, 0.0),
                 item.title.clone(),
-                if is_active { 17.0 } else { 12.0 },
+                if is_active { type_scale::TITLE } else { type_scale::BODY },
                 if is_active {
-                    [1.0, 1.0, 1.0, 1.0]
+                    theme.text_primary
                 } else {
-                    [1.0, 1.0, 1.0, 0.48]
+                    theme.text_muted
                 },
                 TextAlign::Left,
                 if is_active {
@@ -706,7 +687,7 @@ fn build_weather_bento(
     dl.push_text(TextDrawItem::new(
         toggle_rect,
         "°C / °F",
-        10.5,
+        type_scale::CAPTION,
         theme.text_primary,
         TextAlign::Center,
         TextWeight::SemiBold,
@@ -721,7 +702,7 @@ fn build_weather_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(temp_x, hero_y + 2.0, temp_w, 36.0),
         temp,
-        32.0,
+        type_scale::DISPLAY,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -734,7 +715,7 @@ fn build_weather_bento(
             16.0,
         ),
         format!("{location} · {condition}"),
-        12.0,
+        type_scale::BODY,
         theme.text_secondary,
         TextAlign::Left,
         TextWeight::Medium,
@@ -743,7 +724,7 @@ fn build_weather_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(PAD, hero_y + 56.0, inner_w, 16.0),
         format!("Feels {feels}  ·  Humidity {humidity}  ·  Wind {wind}"),
-        11.0,
+        type_scale::CAPTION,
         theme.text_muted,
         TextAlign::Left,
         TextWeight::Regular,
@@ -761,7 +742,7 @@ fn build_weather_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(PAD, hourly_label_y, inner_w, 16.0),
             "Hourly Forecast",
-            12.0,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -779,14 +760,14 @@ fn build_weather_bento(
             dl.push_text(TextDrawItem::new(
                 Rect::new(sx + 2.0, hourly_strip_y + 4.0, slot_w - 4.0, 15.0),
                 item.title.clone(),
-                10.5,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Center,
                 TextWeight::Medium,
             ));
             let slot_cond = item.subtitle.as_deref().unwrap_or(&condition);
             let sf_icon = weather_sf_icon(slot_cond);
-            let icon_color = item.accent_rgba.unwrap_or(accent);
+            let icon_color = theme.hue(item.accent_rgba.unwrap_or(accent));
             dl.push_icon(
                 Rect::new(slot_rect.center_x() - 8.0, hourly_strip_y + 21.0, 16.0, 16.0),
                 sf_icon,
@@ -796,7 +777,7 @@ fn build_weather_bento(
                 dl.push_text(TextDrawItem::new(
                     Rect::new(sx + 2.0, hourly_strip_y + 40.0, slot_w - 4.0, 17.0),
                     val.clone(),
-                    12.5,
+                    type_scale::LABEL,
                     theme.text_primary,
                     TextAlign::Center,
                     TextWeight::SemiBold,
@@ -827,7 +808,7 @@ fn build_weather_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(PAD, forecast_label_y, inner_w, 16.0),
         forecast_heading,
-        12.0,
+        type_scale::BODY,
         theme.text_secondary,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -842,13 +823,13 @@ fn build_weather_bento(
         );
         let row_hov = is_hovered(row_rect, cursor_local);
         if row_hov {
-            dl.push_solid(row_rect, BENTO_HOVER_FILL, 7.0);
+            dl.push_solid(row_rect, theme.card_hover_bg, 7.0);
         }
         // Day name left
         dl.push_text(TextDrawItem::new(
             Rect::new(row_rect.x + 4.0, row_rect.y, 58.0, row_rect.height),
             item.title.clone(),
-            12.0,
+            type_scale::BODY,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -863,7 +844,7 @@ fn build_weather_bento(
             dl.push_text(TextDrawItem::new(
                 Rect::new(row_rect.x + 64.0, row_rect.y, 92.0, row_rect.height),
                 cond_text,
-                11.0,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Left,
                 TextWeight::Regular,
@@ -873,12 +854,12 @@ fn build_weather_bento(
         let bar_x = row_rect.x + 162.0;
         let bar_w = 68.0;
         let bar_y = row_rect.center_y() - 2.5;
-        dl.push_solid(Rect::new(bar_x, bar_y, bar_w, 5.0), [1.0, 1.0, 1.0, 0.12], 2.5);
+        dl.push_solid(Rect::new(bar_x, bar_y, bar_w, 5.0), theme.fill(0.12), 2.5);
         let offset = ((idx as f32 * 0.08) % 0.22) * bar_w;
         let fill_w = (bar_w * 0.56).min(bar_w - offset);
         dl.push_solid(
             Rect::new(bar_x + offset, bar_y, fill_w, 5.0),
-            [1.0, 0.72, 0.26, 0.92],
+            theme.warning,
             2.5,
         );
         // Low / High temps right-aligned
@@ -886,7 +867,7 @@ fn build_weather_bento(
             dl.push_text(TextDrawItem::new(
                 Rect::new(row_rect.right() - 82.0, row_rect.y, 78.0, row_rect.height),
                 val.clone(),
-                12.0,
+                type_scale::BODY,
                 theme.text_primary,
                 TextAlign::Right,
                 TextWeight::Medium,
@@ -1056,9 +1037,9 @@ fn build_sys_pulse_bento(
     dl.push_text(TextDrawItem::new(
         clear_ram_rect,
         "Clear RAM",
-        11.5,
+        type_scale::BODY,
         if clear_ram_hov {
-            [0.05, 0.08, 0.10, 1.0]
+            on_color(model.accent_rgba)
         } else {
             theme.text_primary
         },
@@ -1081,7 +1062,7 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(title_x, header_y + 1.0, title_w, 22.0),
             "System Monitor",
-            16.0,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1089,7 +1070,7 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(title_x, header_y + 23.0, title_w, 16.0),
             sub.to_string(),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -1098,7 +1079,7 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(title_x, header_y, title_w, header_h),
             "System Monitor",
-            16.0,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1117,11 +1098,11 @@ fn build_sys_pulse_bento(
         .and_then(|i| i.value.clone())
         .unwrap_or_else(|| format!("{:.0}%", cpu_prog * 100.0));
     let cpu_color = if cpu_prog >= 0.85 {
-        [1.0, 0.36, 0.36, 1.0]
+        theme.danger
     } else if cpu_prog >= 0.65 {
-        [1.0, 0.76, 0.28, 1.0]
+        theme.warning
     } else {
-        [0.24, 0.88, 0.62, 1.0]
+        theme.success
     };
 
     let ram_prog = ram_item
@@ -1129,10 +1110,10 @@ fn build_sys_pulse_bento(
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
     let ram_val = extract_ram_short_value(ram_item, ram_prog);
-    let ram_color = [0.36, 0.76, 1.0, 1.0];
+    let ram_color = theme.accent;
 
     let (net_val, net_prog) = extract_net_short_value(net_item);
-    let net_color = [0.72, 0.48, 1.0, 1.0];
+    let net_color = theme.hue([0.72, 0.48, 1.0, 1.0]);
 
     let cards = [
         (
@@ -1175,12 +1156,12 @@ fn build_sys_pulse_bento(
             } else {
                 theme.card_bg
             },
-            BENTO_CARD_RADIUS,
+            theme.card_radius,
         );
         dl.push_text(TextDrawItem::new(
             Rect::new(cx + 10.0, cards_y + 10.0, card_w - 20.0, 14.0),
             label,
-            10.5,
+            type_scale::CAPTION,
             theme.text_muted,
             TextAlign::Left,
             TextWeight::Medium,
@@ -1188,13 +1169,14 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(cx + 10.0, cards_y + 28.0, card_w - 20.0, 22.0),
             big_val,
-            14.5,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
         ));
         push_progress_bar(
             &mut dl,
+            theme,
             Rect::new(cx + 10.0, cards_y + card_h - 12.0, card_w - 20.0, 4.0),
             prog,
             color,
@@ -1208,7 +1190,7 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(PAD + 2.0, storage_label_y, inner_w, 16.0),
             "Storage",
-            12.0,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1230,7 +1212,7 @@ fn build_sys_pulse_bento(
             dl.push_text(TextDrawItem::new(
                 Rect::new(rect.x + 14.0, rect.y + 8.0, 150.0, 18.0),
                 item.title.clone(),
-                12.5,
+                type_scale::LABEL,
                 theme.text_primary,
                 TextAlign::Left,
                 TextWeight::SemiBold,
@@ -1239,7 +1221,7 @@ fn build_sys_pulse_bento(
                 dl.push_text(TextDrawItem::new(
                     Rect::new(rect.x + 170.0, rect.y + 8.0, rect.width - 184.0, 18.0),
                     val.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_secondary,
                     TextAlign::Right,
                     TextWeight::Medium,
@@ -1247,14 +1229,15 @@ fn build_sys_pulse_bento(
             }
             let prog = item.progress.unwrap_or(0.0).clamp(0.0, 1.0);
             let bar_color = if prog >= 0.90 {
-                [1.0, 0.36, 0.36, 1.0]
+                theme.danger
             } else if prog >= 0.75 {
-                [1.0, 0.76, 0.28, 1.0]
+                theme.warning
             } else {
-                [0.36, 0.76, 1.0, 1.0]
+                theme.accent
             };
             push_progress_bar(
                 &mut dl,
+                theme,
                 Rect::new(rect.x + 14.0, rect.bottom() - 13.0, rect.width - 28.0, 5.0),
                 prog,
                 bar_color,
@@ -1272,14 +1255,14 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(PAD + 2.0, proc_label_y, inner_w, 16.0),
             "Top Processes",
-            12.0,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::SemiBold,
         ));
 
         let table_card = Rect::new(PAD, proc_card_y, inner_w, proc_card_h);
-        dl.push_solid(table_card, theme.card_bg, BENTO_CARD_RADIUS);
+        dl.push_solid(table_card, theme.card_bg, theme.card_radius);
 
         for (idx, item) in proc_items.iter().enumerate() {
             let row_rect = Rect::new(
@@ -1290,9 +1273,9 @@ fn build_sys_pulse_bento(
             );
             let hov = is_hovered(row_rect, cursor_local);
             if hov {
-                dl.push_solid(row_rect, BENTO_HOVER_FILL, 8.0);
+                dl.push_solid(row_rect, theme.card_hover_bg, 8.0);
             } else if idx % 2 == 1 {
-                dl.push_solid(row_rect, [1.0, 1.0, 1.0, 0.025], 8.0);
+                dl.push_solid(row_rect, theme.fill(0.025), 8.0);
             }
             // Software icon on the left of each top process row
             let icon_rect = Rect::new(
@@ -1314,7 +1297,7 @@ fn build_sys_pulse_bento(
                     row_rect.height,
                 ),
                 item.title.clone(),
-                12.0,
+                type_scale::BODY,
                 theme.text_primary,
                 TextAlign::Left,
                 TextWeight::Medium,
@@ -1323,7 +1306,7 @@ fn build_sys_pulse_bento(
                 dl.push_text(TextDrawItem::new(
                     Rect::new(row_rect.right() - 82.0, row_rect.y, 74.0, row_rect.height),
                     val.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_secondary,
                     TextAlign::Right,
                     TextWeight::SemiBold,
@@ -1338,7 +1321,7 @@ fn build_sys_pulse_bento(
 
     // Footer bar: Battery/AC status left + Refresh pill right (borderless tonal surface)
     let footer_card = Rect::new(PAD, footer_y, inner_w, footer_h);
-    dl.push_solid(footer_card, theme.card_bg, BENTO_CARD_RADIUS);
+    dl.push_solid(footer_card, theme.card_bg, theme.card_radius);
     let battery_text = telemetry_items
         .get(3)
         .and_then(|i| i.value.clone())
@@ -1358,7 +1341,7 @@ fn build_sys_pulse_bento(
             footer_h,
         ),
         battery_text,
-        11.5,
+        type_scale::BODY,
         theme.text_secondary,
         TextAlign::Left,
         TextWeight::Medium,
@@ -1390,7 +1373,7 @@ fn build_sys_pulse_bento(
     dl.push_text(TextDrawItem::new(
         refresh_rect,
         "Refresh",
-        11.5,
+        type_scale::BODY,
         theme.text_primary,
         TextAlign::Center,
         TextWeight::SemiBold,
@@ -1422,7 +1405,7 @@ fn build_prayer_bento(
     const W: f32 = 380.0;
     const PAD: f32 = 18.0;
     let inner_w = W - PAD * 2.0; // 344.0
-    let emerald = [0.30, 0.84, 0.66, 1.0];
+    let emerald = theme.hue([0.30, 0.84, 0.66, 1.0]);
 
     let schedule_items: Vec<&PopupItem> = model
         .sections
@@ -1458,15 +1441,15 @@ fn build_prayer_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(tx, hero_card.y + 11.0, tw, 14.0),
         "NEXT PRAYER",
-        9.5,
-        [0.44, 0.96, 0.78, 1.0],
+        type_scale::CAPTION,
+        theme.hue([0.44, 0.96, 0.78, 1.0]),
         TextAlign::Left,
         TextWeight::Bold,
     ));
     dl.push_text(TextDrawItem::new(
         Rect::new(tx, hero_card.y + 27.0, tw, 22.0),
         model.title.clone(),
-        16.0,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::Bold,
@@ -1475,7 +1458,7 @@ fn build_prayer_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(tx, hero_card.y + 52.0, tw, 16.0),
             sub.clone(),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -1486,7 +1469,7 @@ fn build_prayer_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(PAD + 2.0, list_label_y, inner_w, 14.0),
         "DAILY SCHEDULE",
-        10.0,
+        type_scale::CAPTION,
         theme.text_muted,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -1506,7 +1489,7 @@ fn build_prayer_bento(
         } else {
             theme.card_bg
         };
-        dl.push_solid(row_rect, bg, BENTO_CARD_RADIUS);
+        dl.push_solid(row_rect, bg, theme.card_radius);
 
         let name_color = if is_next {
             theme.text_primary
@@ -1516,8 +1499,9 @@ fn build_prayer_bento(
             theme.text_primary
         };
         let (prayer_sf, prayer_tint) = prayer_time_icon(&item.title);
+        let prayer_tint = theme.hue(prayer_tint);
         let icon_color = if is_next {
-            [0.44, 0.96, 0.78, 1.0]
+            theme.hue([0.44, 0.96, 0.78, 1.0])
         } else if is_passed {
             [prayer_tint[0], prayer_tint[1], prayer_tint[2], 0.45]
         } else {
@@ -1531,7 +1515,7 @@ fn build_prayer_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(row_rect.x + 36.0, row_rect.y, 130.0, row_rect.height),
             item.title.clone(),
-            13.5,
+            type_scale::LABEL,
             name_color,
             TextAlign::Left,
             if is_next {
@@ -1547,8 +1531,8 @@ fn build_prayer_bento(
             dl.push_text(TextDrawItem::new(
                 pill_rect,
                 "NEXT",
-                9.5,
-                [0.44, 0.96, 0.78, 1.0],
+                type_scale::CAPTION,
+                theme.hue([0.44, 0.96, 0.78, 1.0]),
                 TextAlign::Center,
                 TextWeight::Bold,
             ));
@@ -1558,9 +1542,9 @@ fn build_prayer_bento(
             dl.push_text(TextDrawItem::new(
                 Rect::new(row_rect.right() - 78.0, row_rect.y, 64.0, row_rect.height),
                 time_val.clone(),
-                13.5,
+                type_scale::LABEL,
                 if is_next {
-                    [0.44, 0.96, 0.78, 1.0]
+                    theme.hue([0.44, 0.96, 0.78, 1.0])
                 } else if is_passed {
                     theme.text_muted
                 } else {
@@ -1663,7 +1647,7 @@ fn build_games_grid_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(icon_rect.right() + 10.0, PAD + 2.0, inner_w - 48.0, 20.0),
         model.title.clone(),
-        15.5,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -1672,7 +1656,7 @@ fn build_games_grid_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(icon_rect.right() + 10.0, PAD + 22.0, inner_w - 48.0, 16.0),
             sub.clone(),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -1681,11 +1665,11 @@ fn build_games_grid_bento(
 
     if games.is_empty() {
         let empty_r = Rect::new(PAD, grid_top, inner_w, 64.0);
-        dl.push_solid(empty_r, theme.card_bg, BENTO_CARD_RADIUS);
+        dl.push_solid(empty_r, theme.card_bg, theme.card_radius);
         dl.push_text(TextDrawItem::new(
             empty_r,
             "No installed Steam or Epic games found",
-            12.0,
+            type_scale::BODY,
             theme.text_muted,
             TextAlign::Center,
             TextWeight::Medium,
@@ -1751,7 +1735,7 @@ fn build_games_grid_bento(
                 dl.push_text(TextDrawItem::new(
                     g_icon_rect,
                     monogram,
-                    17.0,
+                    type_scale::TITLE,
                     [1.0, 1.0, 1.0, 0.98],
                     TextAlign::Center,
                     TextWeight::Bold,
@@ -1761,7 +1745,7 @@ fn build_games_grid_bento(
             dl.push_text(TextDrawItem::new(
                 Rect::new(cell_rect.x + 2.0, g_icon_rect.bottom() + 5.0, cell_rect.width - 4.0, 18.0),
                 item.title.clone(),
-                10.5,
+                type_scale::CAPTION,
                 theme.text_primary,
                 TextAlign::Center,
                 TextWeight::Medium,
@@ -1794,7 +1778,7 @@ fn build_games_grid_bento(
             dl.push_text(TextDrawItem::new(
                 rect,
                 btn.label.clone(),
-                12.0,
+                type_scale::BODY,
                 theme.text_primary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
@@ -1884,9 +1868,9 @@ fn build_photo_gif_bento(
         dl.push_text(TextDrawItem::new(
             pr,
             *label,
-            10.0,
+            type_scale::CAPTION,
             if is_active {
-                [1.0, 1.0, 1.0, 1.0]
+                theme.text_primary
             } else {
                 theme.text_secondary
             },
@@ -1904,7 +1888,7 @@ fn build_photo_gif_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(PAD, PAD, header_text_w, 19.0),
         model.title.clone(),
-        15.0,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -1913,7 +1897,7 @@ fn build_photo_gif_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(PAD, PAD + 20.0, frame_w, 15.0),
             sub.clone(),
-            11.0,
+            type_scale::CAPTION,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -1940,7 +1924,7 @@ fn build_photo_gif_bento(
         dl.push_text(TextDrawItem::new(
             frame_rect.inset(16.0, 0.0),
             "Drop or choose a Photo / GIF",
-            12.0,
+            type_scale::BODY,
             theme.text_muted,
             TextAlign::Center,
             TextWeight::Medium,
@@ -1974,7 +1958,7 @@ fn build_photo_gif_bento(
                 dl.push_text(TextDrawItem::new(
                     rect.inset(6.0, 0.0),
                     btn.label.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_primary,
                     TextAlign::Center,
                     TextWeight::SemiBold,
@@ -2006,7 +1990,7 @@ fn build_photo_gif_bento(
                 dl.push_text(TextDrawItem::new(
                     rect.inset(6.0, 0.0),
                     btn.label.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_primary,
                     TextAlign::Center,
                     TextWeight::SemiBold,
@@ -2106,8 +2090,8 @@ fn build_generic_bento(
     dl.push_text(TextDrawItem::new(
         badge_rect,
         badge_text,
-        10.5,
-        lift_color(accent, 0.35, 1.0),
+        type_scale::CAPTION,
+        theme.hue(lift_color(accent, 0.35, 1.0)),
         TextAlign::Center,
         TextWeight::SemiBold,
     ));
@@ -2117,7 +2101,7 @@ fn build_generic_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(title_x, PAD + 3.0, title_w, 22.0),
         model.title.clone(),
-        15.5,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -2126,7 +2110,7 @@ fn build_generic_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(title_x, PAD + 25.0, title_w, 16.0),
             sub.clone(),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -2142,7 +2126,7 @@ fn build_generic_bento(
                 dl.push_text(TextDrawItem::new(
                     Rect::new(PAD + 2.0, y, inner_w, 15.0),
                     sec_title.to_uppercase(),
-                    10.0,
+                    type_scale::CAPTION,
                     theme.text_muted,
                     TextAlign::Left,
                     TextWeight::SemiBold,
@@ -2187,7 +2171,7 @@ fn build_generic_bento(
                 theme.card_bg
             };
 
-            dl.push_solid(row_rect, card_bg, BENTO_CARD_RADIUS);
+            dl.push_solid(row_rect, card_bg, theme.card_radius);
 
             // Reserve right-side space for secondary action button, badge, and value
             let mut right_edge = row_rect.right() - 12.0;
@@ -2198,14 +2182,14 @@ fn build_generic_bento(
                     if sec_btn_hov {
                         theme.card_hover_bg
                     } else {
-                        [1.0, 1.0, 1.0, 0.08]
+                        theme.fill(0.08)
                     },
                     btn_rect.height * 0.5,
                 );
                 dl.push_text(TextDrawItem::new(
                     btn_rect,
                     sec_btn.label.clone(),
-                    10.5,
+                    type_scale::CAPTION,
                     theme.text_primary,
                     TextAlign::Center,
                     TextWeight::SemiBold,
@@ -2222,8 +2206,8 @@ fn build_generic_bento(
                 dl.push_text(TextDrawItem::new(
                     badge_r,
                     badge.clone(),
-                    9.5,
-                    lift_color(b_accent, 0.35, 1.0),
+                    type_scale::CAPTION,
+                    theme.hue(lift_color(b_accent, 0.35, 1.0)),
                     TextAlign::Center,
                     TextWeight::Bold,
                 ));
@@ -2235,8 +2219,8 @@ fn build_generic_bento(
                 dl.push_text(TextDrawItem::new(
                     Rect::new(right_edge - vw, row_rect.y, vw, row_rect.height),
                     val.clone(),
-                    12.0,
-                    item.accent_rgba.unwrap_or(theme.text_secondary),
+                    type_scale::BODY,
+                    item.accent_rgba.map_or(theme.text_secondary, |c| theme.hue(c)),
                     TextAlign::Right,
                     TextWeight::SemiBold,
                 ));
@@ -2253,16 +2237,16 @@ fn build_generic_bento(
                     badge_cy,
                     12.0,
                     if active_space {
-                        [0.04, 0.52, 1.0, 0.90]
+                        theme.accent
                     } else {
-                        [1.0, 1.0, 1.0, 0.10]
+                        theme.fill(0.10)
                     },
                 );
                 dl.push_icon(
                     Rect::new(badge_cx - 7.5, badge_cy - 7.5, 15.0, 15.0),
                     SfIconKind::Monitor,
                     if active_space {
-                        [1.0, 1.0, 1.0, 1.0]
+                        on_color(theme.accent)
                     } else {
                         theme.text_secondary
                     },
@@ -2288,7 +2272,7 @@ fn build_generic_bento(
                 dl.push_text(TextDrawItem::new(
                     Rect::new(text_left, row_rect.y + 8.0, text_w, 18.0),
                     item.title.clone(),
-                    13.0,
+                    type_scale::LABEL,
                     theme.text_primary,
                     TextAlign::Left,
                     TextWeight::Medium,
@@ -2297,7 +2281,7 @@ fn build_generic_bento(
                 dl.push_text(TextDrawItem::new(
                     Rect::new(text_left, row_rect.y, text_w, row_rect.height),
                     item.title.clone(),
-                    13.0,
+                    type_scale::LABEL,
                     theme.text_primary,
                     TextAlign::Left,
                     TextWeight::Medium,
@@ -2309,7 +2293,7 @@ fn build_generic_bento(
                     dl.push_text(TextDrawItem::new(
                         Rect::new(text_left, row_rect.y + 28.0, text_w, 16.0),
                         sub.clone(),
-                        11.0,
+                        type_scale::CAPTION,
                         theme.text_secondary,
                         TextAlign::Left,
                         TextWeight::Regular,
@@ -2320,6 +2304,7 @@ fn build_generic_bento(
             if let Some(prog) = item.progress {
                 push_progress_bar(
                     &mut dl,
+                    theme,
                     Rect::new(
                         text_left,
                         row_rect.bottom() - 9.0,
@@ -2359,7 +2344,7 @@ fn build_generic_bento(
 
         dl.push_solid(
             Rect::new(PAD, btn_y - 10.0, inner_w, 1.0),
-            [1.0, 1.0, 1.0, 0.10],
+            theme.fill(0.10),
             0.5,
         );
 
@@ -2382,7 +2367,7 @@ fn build_generic_bento(
             dl.push_text(TextDrawItem::new(
                 rect.inset(8.0, 0.0),
                 btn.label.clone(),
-                12.0,
+                type_scale::BODY,
                 theme.text_primary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
@@ -2475,16 +2460,16 @@ mod tests {
         assert!(icon_kinds.contains(&SfIconKind::MediaNext));
         assert!(icon_kinds.contains(&SfIconKind::PopOut));
 
-        // Active lyric rendered at 17px Bold pure white
+        // Active lyric is the largest, boldest line in the primary text color
         let active_lyric = layout
             .draw_list
             .texts
             .iter()
             .find(|t| t.text == "Waiting for a ride in the dark")
             .expect("active lyric text");
-        assert_eq!(active_lyric.font_size, 17.0);
+        assert_eq!(active_lyric.font_size, type_scale::TITLE);
         assert_eq!(active_lyric.weight, TextWeight::Bold);
-        assert_eq!(active_lyric.color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(active_lyric.color, theme.text_primary);
 
         // Zero inner borders (only outer shell quad has border_width == 1.0)
         assert_eq!(layout.draw_list.quads[0].border_width, 1.0);
@@ -2786,17 +2771,13 @@ mod tests {
             idle_quad.color, hover_quad.color,
             "hovering a Bento target must change its quad fill color"
         );
-        assert_eq!(hover_quad.color, BENTO_HOVER_FILL);
+        assert_eq!(hover_quad.color, theme.card_hover_bg);
     }
 
     #[test]
     fn all_popups_have_only_outer_shell_rim_and_zero_inner_borders() {
         let theme = PopupTheme::from_glass_config(&crate::DockGlassConfig::default());
-        assert_eq!(theme.surface_bg, [0.11, 0.12, 0.14, 0.78]);
-        assert_eq!(theme.card_bg, [1.0, 1.0, 1.0, 0.065]);
-        assert_eq!(theme.card_hover_bg, [1.0, 1.0, 1.0, 0.11]);
-        assert_eq!(theme.card_border, [1.0, 1.0, 1.0, 0.0]);
-        assert_eq!(theme.border_color, [1.0, 1.0, 1.0, 0.16]);
+        assert_eq!(theme.card_border[3], 0.0);
 
         let assert_zero_inner_borders = |name: &str, dl: &PopupDrawList| {
             assert!(!dl.quads.is_empty(), "{name}: expected outer shell quad");

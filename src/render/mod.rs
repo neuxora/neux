@@ -7,6 +7,8 @@ pub mod icons;
 pub mod motion;
 pub mod pages;
 pub mod quick;
+#[cfg(all(test, windows))]
+pub mod snapshot;
 pub mod spring;
 pub mod text_input;
 pub mod tokens;

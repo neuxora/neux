@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{
+use super::{type_scale,
     PopupAction, PopupDrawList, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
 };
 
@@ -302,7 +302,7 @@ impl NotificationsState {
         dl.push_text(TextDrawItem::new(
             layout.title_rect,
             "Notifications",
-            15.0,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -321,7 +321,7 @@ impl NotificationsState {
             dl.push_text(TextDrawItem::new(
                 btn,
                 "Clear All",
-                11.0,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
@@ -332,7 +332,7 @@ impl NotificationsState {
             dl.push_text(TextDrawItem::new(
                 layout.viewport,
                 "No Notifications",
-                13.0,
+                type_scale::LABEL,
                 theme.text_muted,
                 TextAlign::Center,
                 TextWeight::Medium,
@@ -347,7 +347,7 @@ impl NotificationsState {
                 dl.push_text(TextDrawItem::new(
                     group.header_rect,
                     group.app_name.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_secondary,
                     TextAlign::Left,
                     TextWeight::SemiBold,
@@ -378,14 +378,14 @@ impl NotificationsState {
                     if dismiss_hovered {
                         theme.danger_soft
                     } else {
-                        [1.0, 1.0, 1.0, 0.10]
+                        theme.fill(0.10)
                     },
                     9.0,
                 );
                 dl.push_text(TextDrawItem::new(
                     card.dismiss_btn,
                     "x",
-                    10.0,
+                    type_scale::CAPTION,
                     theme.text_secondary,
                     TextAlign::Center,
                     TextWeight::Bold,
@@ -409,7 +409,7 @@ impl NotificationsState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(title_x, card.card_rect.y + CARD_PAD - 2.0, title_w, 18.0),
                         item.title.clone(),
-                        12.5,
+                        type_scale::LABEL,
                         theme.text_primary,
                         TextAlign::Left,
                         TextWeight::SemiBold,
@@ -422,7 +422,7 @@ impl NotificationsState {
                             16.0,
                         ),
                         item.timestamp_label.clone(),
-                        10.0,
+                        type_scale::CAPTION,
                         theme.text_muted,
                         TextAlign::Right,
                         TextWeight::Regular,
@@ -440,7 +440,7 @@ impl NotificationsState {
                             BODY_LINE_HEIGHT,
                         ),
                         line.clone(),
-                        11.5,
+                        type_scale::BODY,
                         theme.text_secondary,
                         TextAlign::Left,
                         TextWeight::Regular,

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect, TextAlign, TextDrawItem,
-    TextWeight,
+    type_scale, with_alpha, PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect,
+    TextAlign, TextDrawItem, TextWeight,
 };
 use crate::sf_icons::SfIconKind;
 use crate::DockLiveSettingsEntry;
@@ -848,7 +848,7 @@ impl SpotlightState {
         dl.push_text(TextDrawItem::new(
             Rect::new(50.0, 0.0, layout.bounds.width - 110.0, SPOTLIGHT_INPUT_HEIGHT),
             input_text,
-            20.0,
+            type_scale::LARGE,
             input_color,
             TextAlign::Left,
             TextWeight::Regular,
@@ -858,7 +858,7 @@ impl SpotlightState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(layout.bounds.width - 54.0, 0.0, 38.0, SPOTLIGHT_INPUT_HEIGHT),
                 "Esc",
-                11.5,
+                type_scale::BODY,
                 theme.text_muted,
                 TextAlign::Right,
                 TextWeight::Regular,
@@ -898,7 +898,7 @@ impl SpotlightState {
                 first_rect.width,
                 first_rect.height,
             );
-            dl.push_solid(pill_rect, [0.04, 0.52, 1.0, 0.90 * entry_alpha], 8.0);
+            dl.push_solid(pill_rect, with_alpha(theme.accent, 0.32 * entry_alpha), 8.0);
         }
 
         for &(idx, raw_rect) in &layout.rows {
@@ -913,7 +913,7 @@ impl SpotlightState {
             if let Some(res) = self.results.get(idx) {
                 let icon_rect = Rect::new(rect.x + 10.0, rect.y + (rect.height - 24.0) * 0.5, 24.0, 24.0);
                 let glyph_color = if is_selected {
-                    [1.0, 1.0, 1.0, 0.98]
+                    theme.text_primary
                 } else {
                     theme.text_secondary
                 };
@@ -959,14 +959,14 @@ impl SpotlightState {
                 };
                 let cat_w = 88.0;
                 let cat_color = if is_selected {
-                    [1.0, 1.0, 1.0, 0.80]
+                    theme.text_secondary
                 } else {
                     theme.text_muted
                 };
                 dl.push_text(TextDrawItem::new(
                     Rect::new(rect.right() - cat_w - 12.0, rect.y, cat_w, rect.height),
                     category,
-                    11.5,
+                    type_scale::BODY,
                     cat_color,
                     TextAlign::Right,
                     TextWeight::Regular,
@@ -974,28 +974,23 @@ impl SpotlightState {
 
                 let text_x = icon_rect.right() + 10.0;
                 let text_w = (rect.right() - cat_w - 18.0 - text_x).max(60.0);
-                let title_color = if is_selected {
-                    [1.0, 1.0, 1.0, 1.0]
-                } else {
-                    theme.text_primary
-                };
                 dl.push_text(TextDrawItem::new(
                     Rect::new(text_x, rect.y + 4.0, text_w, 18.0),
                     res.title.clone(),
-                    13.5,
-                    title_color,
+                    type_scale::LABEL,
+                    theme.text_primary,
                     TextAlign::Left,
                     TextWeight::Medium,
                 ));
                 let sub_color = if is_selected {
-                    [1.0, 1.0, 1.0, 0.78]
+                    theme.text_secondary
                 } else {
                     theme.text_muted
                 };
                 dl.push_text(TextDrawItem::new(
                     Rect::new(text_x, rect.y + 22.0, text_w, 15.0),
                     res.subtitle.clone(),
-                    11.0,
+                    type_scale::CAPTION,
                     sub_color,
                     TextAlign::Left,
                     TextWeight::Regular,
