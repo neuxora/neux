@@ -294,6 +294,7 @@ pub fn run() -> Result<(), String> {
             hover_logical: None,
             expanded_hits: ExpandedHitTargets::default(),
             anim_timer_active: false,
+            island_hidden: false,
             start_time: Instant::now(),
             last_frame: Instant::now(),
             last_render_end: Instant::now(),
@@ -415,14 +416,11 @@ pub fn run() -> Result<(), String> {
         let _ = neux_dock::shell::register_emergency_hotkey(hwnd.0 as isize);
 
         // Show without stealing focus (when Island is enabled) and start 1-second clock timer.
-        let _ = ShowWindow(
-            hwnd,
-            if settings.general.island_enabled {
-                SW_SHOWNOACTIVATE
-            } else {
-                SW_HIDE
-            },
-        );
+        APP.with(|cell| {
+            if let Some(app) = cell.borrow_mut().as_mut() {
+                app.sync_island_visibility();
+            }
+        });
         let _ = SetTimer(hwnd, TIMER_CLOCK, CLOCK_TICK_MS, None);
 
         // Spawn background platform services.

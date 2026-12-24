@@ -385,7 +385,12 @@ impl AppState {
         }
     }
 
+    /// The pill as it is drawn now, including a slide in or out of sight.
     pub(super) fn current_pill_rect(&self) -> PillRect {
+        self.resting_pill_rect().tucked(self.motion.value("hide"))
+    }
+
+    fn resting_pill_rect(&self) -> PillRect {
         // Hover "bump" (design-spec §7): +BUMP_DW width, +BUMP_DH height while hovering compact.
         let bump = self.motion.value("bump");
         // F6: liquid squash-and-stretch between compact layouts (zero when expanded / reduced).
@@ -422,7 +427,7 @@ impl AppState {
         if unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_err() {
             return false;
         }
-        let pill = self.current_pill_rect();
+        let pill = self.resting_pill_rect();
         let px = |v: f32| (v * self.compositor.effective_scale) as i32;
         // The Notch is left out of captures. When the user lets it be captured it would see
         // itself, so look at the strip just below it instead.
@@ -494,6 +499,7 @@ impl AppState {
         };
         self.motion.spring("gesture_nx", nudge, MotionPreset::Bump);
 
+        let hide = self.motion.value("hide");
         let pill = self.current_pill_rect();
         let target_pill = PillRect::centered(
             self.springs.width.target,
@@ -505,7 +511,7 @@ impl AppState {
         self.compositor.update_hit_region_smooth(
             &pill,
             &target_pill,
-            self.springs.is_settled(),
+            self.springs.is_settled() && (hide == 0.0 || hide == 1.0),
         );
 
         let want_glass = self.wants_glass();
@@ -547,8 +553,10 @@ impl AppState {
         };
 
         let expand_t = self.springs.expand_t();
-        let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0);
-        let expanded_opacity = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
+        // The content blurs away while the Notch slides out.
+        let present = (1.0 - hide).clamp(0.0, 1.0);
+        let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0) * present;
+        let expanded_opacity = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0) * present;
         let anim_secs = self.start_time.elapsed().as_secs_f32();
 
         // F4 music pulse: thread captures while compact island pulse or Dock audio wave is active.
@@ -1047,6 +1055,11 @@ impl AppState {
         }
 
         let _ = self.compositor.end_frame();
+        if self.island_hidden && hide >= 1.0 {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
         self.last_render_end = Instant::now();
         if self.motion.is_animating() {
             self.ensure_anim_timer();

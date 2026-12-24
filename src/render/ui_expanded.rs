@@ -625,11 +625,10 @@ fn draw_page_indicator(
         let db = cy + cur_h * 0.5;
         let rad = cur_h * 0.5;
 
-        // `overlay_bg` is already the theme's own color, so keep the light-ink remap off it.
-        comp.with_light_ink_remap(false, || {
-            comp.fill_squircle((dl, dt, dr, db), rad, theme.overlay_bg.with_alpha(0.84 * dock_t))
-        });
-        comp.fill_squircle((dl, dt, dr, db), rad, theme.fill.with_alpha(0.08 * dock_t));
+        comp.fill_floating((dl, dt, dr, db), rad, theme.overlay_bg.with_alpha(0.84), dock_t);
+        if comp.glass_over_light.get().is_none() {
+            comp.fill_squircle((dl, dt, dr, db), rad, theme.fill.with_alpha(0.08 * dock_t));
+        }
         let slots_left = pill_cx - (n as f32 * slot_w) * 0.5;
 
         // Sliding capsule under the active page.
@@ -740,9 +739,7 @@ fn draw_page_indicator(
             let cb = dt - 6.0;
             let ct = cb - il::CAPTION_H;
             let cap_r = il::CAPTION_H * 0.5;
-            comp.with_light_ink_remap(false, || {
-                comp.fill_squircle((cl, ct, cl + cap_w, cb), cap_r, theme.overlay_bg.with_alpha(0.94 * dock_t))
-            });
+            comp.fill_floating((cl, ct, cl + cap_w, cb), cap_r, mix_rgba(theme.overlay_bg, theme.fill, 0.12).with_alpha(1.0), dock_t);
             comp.text(
                 label,
                 TextStyle::Caption,

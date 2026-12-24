@@ -95,6 +95,13 @@ pub enum Icon {
     Lyrics,
     /// Quick Notes page (Edit/Note glyph).
     Notes,
+    /// Remind me later: a clock face with this many minutes filled in.
+    Snooze(u8),
+    /// Join a call.
+    Video,
+    ArrowUp,
+    ArrowDown,
+    ArrowRight,
 }
 
 impl Icon {
@@ -109,7 +116,7 @@ impl Icon {
     }
 
     /// One of every variant (batteries at a few levels) - used by tests and icon galleries.
-    pub const SAMPLES: [Icon; 60] = [
+    pub const SAMPLES: [Icon; 65] = [
         Icon::Play, Icon::Pause, Icon::Previous, Icon::Next, Icon::Volume, Icon::VolumeMute,
         Icon::Brightness, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth, Icon::Battery(0),
         Icon::Battery(5), Icon::Battery(10), Icon::BatteryCharging(0), Icon::BatteryCharging(4),
@@ -120,7 +127,8 @@ impl Icon {
         Icon::Rain, Icon::Snow, Icon::Storm, Icon::Fog, Icon::Night, Icon::Bell, Icon::Sparkle,
         Icon::Search, Icon::Settings, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown,
         Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Mic, Icon::Scan, Icon::Copy, Icon::External,
-        Icon::Battery(7), Icon::Grid, Icon::Lyrics, Icon::Notes,
+        Icon::Battery(7), Icon::Grid, Icon::Lyrics, Icon::Notes, Icon::Snooze(10), Icon::Video,
+        Icon::ArrowUp, Icon::ArrowDown, Icon::ArrowRight,
     ];
 
     /// Legacy `(Segoe Fluent Icons, Segoe MDL2 Assets)` code points retained for API compatibility.
@@ -185,6 +193,11 @@ impl Icon {
             Icon::Grid => (0xE80A, 0xE80A),
             Icon::Lyrics => (0xE90A, 0xE90A),
             Icon::Notes => (0xE70B, 0xE70B),
+            Icon::Snooze(_) => (0xE917, 0xE917),
+            Icon::Video => (0xE714, 0xE714),
+            Icon::ArrowUp => (0xE74A, 0xE74A),
+            Icon::ArrowDown => (0xE74B, 0xE74B),
+            Icon::ArrowRight => (0xE72A, 0xE72A),
         }
     }
 
@@ -987,6 +1000,51 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
                 alpha_mul: 1.0,
             });
             ops.push(poly_stroke(&[(0.0, -0.44), (0.0, 0.0), (0.36, 0.20)], false, 1.0, 1.0));
+        }
+
+        Icon::Snooze(minutes) => {
+            ops.push(VectorOp::Circle {
+                cx: 0.0,
+                cy: 0.0,
+                r: 0.80,
+                fill: false,
+                stroke: true,
+                width_mul: 1.0,
+                alpha_mul: 1.0,
+            });
+            // The minutes sweep in from 12 o'clock.
+            let sweep = minutes.min(59) as f32 * 6.0 * frame.draw_progress;
+            if sweep > 0.5 {
+                let mut cmds = vec![PathCmd::Move((0.0, 0.0))];
+                cmds.extend(arc_to_path_cmds(0.0, 0.0, 0.56, -90.0, sweep - 90.0).into_iter().map(|c| match c {
+                    PathCmd::Move(p) => PathCmd::Line(p),
+                    c => c,
+                }));
+                cmds.push(PathCmd::Close);
+                ops.push(VectorOp::Path { cmds, fill: true, stroke: false, width_mul: 1.0, alpha_mul: 1.0 });
+            }
+        }
+
+        Icon::Video => {
+            ops.push(VectorOp::RoundRect {
+                rect: (-0.86, -0.50, 0.32, 0.50),
+                radius: 0.20,
+                fill: true,
+                stroke: false,
+                width_mul: 1.0,
+                alpha_mul: 1.0,
+            });
+            ops.push(poly_fill(&[(0.46, -0.06), (0.82, -0.36), (0.82, 0.36), (0.46, 0.06)], 0.55, 1.0));
+        }
+
+        Icon::ArrowUp | Icon::ArrowDown | Icon::ArrowRight => {
+            let turn = |(x, y): (f32, f32)| match icon {
+                Icon::ArrowUp => (y, -x),
+                Icon::ArrowDown => (y, x),
+                _ => (x, y),
+            };
+            ops.push(line_op(turn((-0.70, 0.0)), turn((0.70, 0.0)), 1.1, 1.0));
+            ops.push(poly_stroke(&[(0.14, -0.56), (0.70, 0.0), (0.14, 0.56)].map(turn), false, 1.1, 1.0));
         }
 
         Icon::WaterDrop => {
@@ -2050,7 +2108,7 @@ mod tests {
     #[test]
     fn every_sample_icon_builds_valid_vector_ops() {
         let id = EffectFrame::identity();
-        assert_eq!(Icon::SAMPLES.len(), 60);
+        assert_eq!(Icon::SAMPLES.len(), 65);
         for ic in Icon::SAMPLES {
             let ops = build_icon_ops(ic, &id);
             assert!(!ops.is_empty(), "{ic:?} produced no vector ops");

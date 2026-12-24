@@ -103,17 +103,18 @@ pub struct Peek {
 }
 
 impl Peek {
+    /// Buttons with the hint shown while the pointer is on them.
     pub fn buttons(&self) -> Vec<(&'static str, PeekAction)> {
         match self.source {
             PeekSource::Task(..) => vec![
-                ("5m", PeekAction::Snooze(5)),
-                ("10m", PeekAction::Snooze(10)),
-                ("15m", PeekAction::Snooze(15)),
+                ("In 5 min", PeekAction::Snooze(5)),
+                ("In 10 min", PeekAction::Snooze(10)),
+                ("In 15 min", PeekAction::Snooze(15)),
                 ("OK", PeekAction::Dismiss),
             ],
             PeekSource::Water => vec![
                 ("Drink", PeekAction::Drink),
-                ("15m", PeekAction::Snooze(15)),
+                ("In 15 min", PeekAction::Snooze(15)),
                 ("OK", PeekAction::Dismiss),
             ],
             PeekSource::Meeting if self.url.is_some() => vec![

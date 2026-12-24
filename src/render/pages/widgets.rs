@@ -408,12 +408,16 @@ fn draw_system_pulse_card(
         format_rate(p.net_down_kbps),
         format_rate(p.net_up_kbps)
     );
-    comp.text_tnum(
+    crate::render::ui_compact::put(
+        comp,
         &net_lbl,
         TextStyle::Caption,
-        rect(il, r.bottom - 25.0, ir, r.bottom - 10.0),
-        colors::TEXT_SECONDARY.fade(alpha),
+        (il, ir),
+        r.bottom - 17.5,
+        colors::TEXT_SECONDARY,
+        alpha,
         Align::Leading,
+        true,
     );
 }
 

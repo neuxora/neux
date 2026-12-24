@@ -385,7 +385,7 @@ pub struct ActivityView<'a> {
 }
 
 #[cfg(windows)]
-pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, Face};
+pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, put};
 
 #[cfg(windows)]
 mod win {
@@ -404,7 +404,20 @@ mod win {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 
-    fn put(
+    /// The icon for a symbol that would otherwise be drawn as a letter.
+    fn symbol_icon(c: char) -> Option<Icon> {
+        match c {
+            '\u{2191}' => Some(Icon::ArrowUp),
+            '\u{2193}' => Some(Icon::ArrowDown),
+            '\u{2192}' => Some(Icon::ArrowRight),
+            '\u{266A}' => Some(Icon::MusicNote),
+            _ => None,
+        }
+    }
+
+    /// One line of text centered on `cy`. Arrows and notes in it are drawn as icons.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put(
         comp: &NativeCompositor,
         s: &str,
         style: TextStyle,
@@ -417,6 +430,43 @@ mod win {
     ) {
         let rc = rect(l, cy - 12.0, r.max(l + 2.0), cy + 12.0);
         let c = color.fade(alpha);
+        if s.contains(|ch| symbol_icon(ch).is_some()) {
+            let size = style.token().size;
+            // Each run is text, or one symbol. Spaces at its ends are not measured, so add them back.
+            let space = size * 0.28;
+            let mut runs: Vec<(&str, f32, Option<Icon>)> = Vec::new();
+            for part in s.split_inclusive(|ch| symbol_icon(ch).is_some()) {
+                let symbol = part.char_indices().next_back().and_then(|(i, ch)| symbol_icon(ch).map(|ic| (i, ic)));
+                let text = &part[..symbol.map_or(part.len(), |(i, _)| i)];
+                if !text.is_empty() {
+                    let spaces = text.len() - text.trim_matches(' ').len();
+                    let w = comp.measure_text(text.trim_matches(' '), style, tnum).ceil() + spaces as f32 * space;
+                    runs.push((text, w, None));
+                }
+                if let Some((_, ic)) = symbol {
+                    runs.push(("", size, Some(ic)));
+                }
+            }
+            let total: f32 = runs.iter().map(|(_, w, _)| w).sum();
+            // Too long: the plain text below ends in an ellipsis.
+            if total <= r - l {
+                let mut x = match align {
+                    Align::Leading => l,
+                    Align::Center => (l + r - total) * 0.5,
+                    Align::Trailing => r - total,
+                };
+                for (text, w, icon) in runs {
+                    if let Some(ic) = icon {
+                        icons::draw(comp, ic, (x + w * 0.5, cy), size * 0.9, color, alpha);
+                    } else {
+                        let lead = (text.len() - text.trim_start_matches(' ').len()) as f32 * space;
+                        put(comp, text.trim_matches(' '), style, (x + lead, x + w + 2.0), cy, color, alpha, Align::Leading, tnum);
+                    }
+                    x += w;
+                }
+                return;
+            }
+        }
         if tnum {
             comp.text_tnum(s, style, rc, c, align);
         } else {
@@ -1432,25 +1482,22 @@ mod win {
 
     // ------------------------------------------------------------------ round controls
 
-    /// Face of a [`control_button`].
-    pub enum Face<'a> {
-        Text(&'a str),
-        Icon(Icon),
-    }
-
     fn lbutton_down() -> bool {
         unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
     }
 
     /// Round (or capsule, by `r` size) control: FILL that springs to FILL_HOVER on hover, press scale
     /// 0.90 on mouse-down, springing back. `primary` = solid accent with black face.
-    /// `key` must be unique per button (it names the hover/press springs in `motion`).
+    /// `key` must be unique per button (it names the hover/press springs in `motion`). `t` is the
+    /// seconds since the button appeared: it pops in while its icon draws itself.
+    #[allow(clippy::too_many_arguments)]
     pub fn control_button(
         comp: &NativeCompositor,
         motion: &mut Motion,
         key: &str,
         r: HitRect,
-        face: Face<'_>,
+        icon: Icon,
+        t: f32,
         hover: Option<(f32, f32)>,
         alpha: f32,
         primary: Option<Rgba>,
@@ -1471,6 +1518,7 @@ mod win {
             }
         };
         let reduced = comp.reduced_motion.get();
+        let t = if reduced { CARD_SETTLED } else { t };
         let bounce_t = if press_t > 0.02 {
             press_t * 0.14
         } else if h > 0.02 && h < 0.98 {
@@ -1478,22 +1526,18 @@ mod win {
         } else {
             0.0
         };
-        comp.with_layer(LayerFx::new(alpha, s, (0.0, 0.0), 0.0, c), |cc| {
+        let (effect, et) = if t < 0.7 {
+            (SymbolEffect::DrawOn(enter(t, 0.15, 0.5)), 0.0)
+        } else if bounce_t > 0.0 {
+            (SymbolEffect::Bounce, bounce_t)
+        } else {
+            (SymbolEffect::None, 0.0)
+        };
+        let scale = s * (0.5 + 0.5 * spring_in(t, 0.0));
+        comp.with_layer(LayerFx::new(alpha * enter(t, 0.0, 0.25), scale, (0.0, 0.0), 0.0, c), |cc| {
             let rad = (r.bottom - r.top) * 0.5;
             cc.fill_squircle((r.left, r.top, r.right, r.bottom), rad, fill);
-            match face {
-                Face::Text(t) => cc.text(
-                    t,
-                    TextStyle::Caption,
-                    rect(r.left, r.top, r.right, r.bottom),
-                    ink,
-                    Align::Center,
-                ),
-                Face::Icon(i) => {
-                    let eff = if bounce_t > 0.0 { SymbolEffect::Bounce } else { SymbolEffect::None };
-                    icons::draw_animated(cc, i, c, icon_size::COMPACT, ink, 1.0, eff, bounce_t, reduced);
-                }
-            }
+            icons::draw_animated(cc, icon, c, icon_size::COMPACT, ink, 1.0, effect, et, reduced);
         });
     }
 }

@@ -80,7 +80,10 @@ pub fn spawn_fullscreen_watcher(
                     overlay_state
                         .fullscreen_hidden
                         .store(true, Ordering::Relaxed);
-                    hide_overlay_native(raw_hwnd);
+                    // The app slides the Notch away. An exclusive-mode game cannot wait for that.
+                    if reason == "d3d_fullscreen" {
+                        hide_overlay_native(raw_hwnd);
+                    }
                     bus.emit(AppEvent::FullscreenChanged {
                         fullscreen: true,
                         reason: reason.to_string(),
@@ -90,9 +93,6 @@ pub fn spawn_fullscreen_watcher(
                     overlay_state
                         .fullscreen_hidden
                         .store(false, Ordering::Relaxed);
-                    if settings.general.island_enabled {
-                        restore_overlay_noactivate(raw_hwnd);
-                    }
                     bus.emit(AppEvent::FullscreenChanged {
                         fullscreen: false,
                         reason: "none".to_string(),
@@ -283,29 +283,3 @@ fn hide_overlay_native(raw_hwnd: isize) {
 
 #[cfg(not(windows))]
 fn hide_overlay_native(_raw_hwnd: isize) {}
-
-/// Restore overlay without stealing focus (`SW_SHOWNOACTIVATE` + `HWND_TOPMOST`).
-#[cfg(windows)]
-fn restore_overlay_noactivate(raw_hwnd: isize) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SW_SHOWNOACTIVATE,
-    };
-    unsafe {
-        let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-        );
-    }
-}
-
-#[cfg(not(windows))]
-fn restore_overlay_noactivate(_raw_hwnd: isize) {}

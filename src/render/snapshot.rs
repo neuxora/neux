@@ -19,7 +19,7 @@ use crate::platform::events::EventBus;
 use crate::platform::media::MediaState;
 use crate::platform::notifications::NotificationItem;
 use crate::platform::system_hud::{self, BatteryStatus, HudEventPayload, PopupEventPayload};
-use crate::render::compositor::{NativeCompositor, PillRect};
+use crate::render::compositor::{Align, NativeCompositor, PillRect};
 use crate::render::icons::Icon;
 use crate::render::motion::Motion;
 use crate::platform::audio_devices::AudioOutputDevice;
@@ -33,13 +33,16 @@ use crate::render::pages::today::TodayView;
 use crate::render::pages::widgets::{WidgetContent, WidgetsView};
 use crate::render::pages::{peek, Peek, PeekSource};
 use crate::render::quick::ask::{self, AskUi, Status};
+use crate::render::quick::ocr_toast::{self, OcrToast, ToastKind};
+use crate::render::quick::{clip_pill, shot_pill};
 use crate::render::text_input::TextBuffer;
 use crate::render::tokens::{self, GlassStyle, PillGeometry};
-use crate::render::ui_compact::{draw_compact_pill, CompactFx, CompactViewModel, FxInput};
+use crate::render::ui_compact::{draw_compact_pill, put, CompactFx, CompactViewModel, FxInput};
 use crate::render::ui_expanded::{draw_expanded_notch, ExpandedViewModel, LyricWindowLine, MirrorOverlayView};
 use crate::services::agenda::AgendaLine;
 use crate::services::notes::NotesStore;
 use crate::services::qr_share::{encode_qr, ShareSession};
+use crate::services::smart_clip::ClipSuggestion;
 use crate::services::store::{SettingsState, SettingsStore};
 use crate::services::sys_pulse::SystemPulse;
 use crate::services::updater::ReleaseInfo;
@@ -562,7 +565,66 @@ fn visual_qa_notch() {
                 comp.end_frame().expect("frame");
                 save(&format!("anim_{theme_name}_peek_{:03}", (m * 100.0) as u32));
             }
+            // Sliding out through the top edge, and the overshoot on the way back.
+            for hide in [0.0, 0.25, 0.5, 0.7, -0.05].into_iter().filter(|_| !glass && !moments.is_empty()) {
+                let pill = pill.tucked(hide);
+                comp.begin_frame();
+                comp.draw_pill_shell(&pill, false, style, settings.appearance.glass_tint, &theme, None, true);
+                let peek = Peek { shown_at: None, ..peek.clone() };
+                comp.with_light_ink_remap(theme.is_light, || peek::draw(&comp, &mut motion, &pill, &peek, None, (1.0 - hide).min(1.0)));
+                comp.end_frame().expect("frame");
+                save(&format!("anim_{theme_name}_hide_{:03}", (hide * 100.0) as i32));
+            }
             comp.reduced_motion.set(true);
+
+            // The other small cards that carry buttons, and symbols inside a line of text.
+            let card = |name: &str, draw: &mut dyn FnMut(&PillRect, &mut Motion)| {
+                let pill = shell(tokens::PILL_PEEK);
+                let mut motion = Motion::new();
+                motion.configure(true, false);
+                comp.with_light_ink_remap(theme.is_light, || draw(&pill, &mut motion));
+                comp.end_frame().expect("frame");
+                save(&format!("notch_{theme_name}_card_{name}"));
+            };
+            for (name, source, url) in [
+                ("water", PeekSource::Water, None),
+                ("meeting", PeekSource::Meeting, Some("https://example.invalid".to_string())),
+                ("focus", PeekSource::Focus, None),
+                ("summary", PeekSource::FocusSummary, None),
+            ] {
+                let peek = Peek { source, title: peek::header_for(source).into(), url, ..peek.clone() };
+                let mut over = None;
+                card(name, &mut |pill, m| {
+                    let r = peek::draw(&comp, m, pill, &peek, None, 1.0)[0].1;
+                    over = Some(((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5));
+                });
+                // The pointer rests on the first button, which shows its hint.
+                card(&format!("{name}_hint"), &mut |pill, m| {
+                    peek::draw(&comp, m, pill, &peek, over, 1.0);
+                });
+            }
+            for (name, sugg) in [
+                ("clip_url", ClipSuggestion::Url("https://github.com".into())),
+                ("clip_rate", ClipSuggestion::Currency { amount: 100.0, from: "USD".into(), to: "IDR".into() }),
+                ("clip_todo", ClipSuggestion::Todo("Call @14:30".into())),
+            ] {
+                let mut clip = clip_pill::ClipPill::new(1, sugg);
+                card(name, &mut |pill, m| clip_pill::draw(&comp, m, pill, &mut clip, None, 1.0));
+            }
+            let toast = OcrToast::new(ToastKind::Done { text: "Rapat jam tiga sore".into() });
+            card("ocr", &mut |pill, m| {
+                ocr_toast::draw(&comp, m, pill, &toast, None, 1.0);
+            });
+            let img = shot_pill::ShotImage { bgra: Arc::new([200, 140, 60, 255].repeat(32 * 18)), w: 32, h: 18 };
+            let mut shot = shot_pill::ShotPill::new(img);
+            card("shot", &mut |pill, m| shot_pill::draw(&comp, m, pill, &mut shot, None, 1.0));
+            card("symbols", &mut |pill, _| {
+                let cy = pill.top + pill.height * 0.5;
+                let span = (pill.left + 12.0, pill.right() - 12.0);
+                let ink = tokens::colors::TEXT_PRIMARY;
+                put(&comp, "\u{266A}", tokens::TextStyle::Compact, span, cy, ink, 1.0, Align::Leading, false);
+                put(&comp, "CPU 18% \u{00B7} \u{2193}1.2 MB/s", tokens::TextStyle::Caption, span, cy, ink, 1.0, Align::Center, true);
+            });
         }
         for (name, translate, text, status) in [
             ("ask", false, "", Status::Idle),
@@ -615,7 +677,8 @@ fn visual_qa_notch() {
                 plain_lyrics: Vec::new(),
                 visible_pages: &pages,
                 active_page_idx: idx,
-                hover_logical: None,
+                // Resting on an icon also shows its name.
+                hover_logical: (dock > 0.0).then(|| (pill.left + pill.width * 0.5 + 72.0, pill.bottom() - 16.0)),
                 opacity: 1.0,
                 outgoing: None,
                 dot_stretch: &dots,

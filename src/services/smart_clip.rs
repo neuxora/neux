@@ -24,15 +24,6 @@ impl ClipSuggestion {
             Self::Todo(t) => Some(t.clone()),
         }
     }
-
-    /// Label of the single action chip.
-    pub fn chip(&self) -> &'static str {
-        match self {
-            Self::Currency { .. } | Self::Math { .. } => "Copy",
-            Self::Url(_) => "Open",
-            Self::Todo(_) => "Add",
-        }
-    }
 }
 
 const MAX_LEN: usize = 200;
@@ -228,9 +219,9 @@ mod tests {
     #[test]
     fn answer_and_chip() {
         let c = classify_clip("100 usd").unwrap();
-        assert_eq!((c.answer(), c.chip()), (None, "Copy"));
+        assert_eq!(c.answer(), None);
         let u = classify_clip("https://a.io").unwrap();
-        assert_eq!((u.answer().as_deref(), u.chip()), (Some("https://a.io"), "Open"));
-        assert_eq!(classify_clip("Call 14:30").unwrap().chip(), "Add");
+        assert_eq!(u.answer().as_deref(), Some("https://a.io"));
+        assert!(matches!(classify_clip("Call 14:30"), Some(ClipSuggestion::Todo(_))));
     }
 }

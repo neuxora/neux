@@ -184,6 +184,18 @@ impl PillRect {
         self
     }
 
+    /// The pill on its way out through the top screen edge: `hide` 0 = at rest, 1 = gone. Below 0
+    /// (the overshoot when it comes back) a Notch stretches down, so it never leaves the edge.
+    pub fn tucked(mut self, hide: f32) -> Self {
+        let d = (self.bottom() + 12.0) * hide;
+        if self.classic_attached && d < 0.0 {
+            self.height -= d;
+        } else {
+            self.top -= d;
+        }
+        self
+    }
+
     /// Ear radius (0 for the Pill style).
     pub fn ears(&self) -> f32 {
         if self.classic_attached {
@@ -2297,6 +2309,28 @@ mod win_impl {
             }
         }
 
+        /// A small floating panel. On the glass Notch it is a clear piece of the same glass: it
+        /// replaces the content below it, so the desktop shows through. On a solid Notch it is `solid`.
+        pub fn fill_floating(&self, rect: (f32, f32, f32, f32), radius: f32, solid: Rgba, alpha: f32) {
+            let Some(light) = self.glass_over_light.get() else {
+                self.with_light_ink_remap(false, || self.fill_squircle(rect, radius, solid.fade(alpha)));
+                return;
+            };
+            let Some(g) = self.cached_squircle_geometry(rect, radius) else {
+                return;
+            };
+            let (fill, rim) = if light { (0.50, 0.75) } else { (0.14, 0.26) };
+            let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
+            unsafe {
+                self.text_brush.SetColor(&white.with_alpha(fill * alpha).to_d2d());
+                self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
+                self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                self.text_brush.SetColor(&white.with_alpha(rim * alpha).to_d2d());
+                self.d2d_ctx.DrawGeometry(&g, &self.text_brush, 0.8, &self.round_stroke);
+            }
+        }
+
         /// Stroke a squircle rectangle with a crisp 1px-class solid border.
         pub fn stroke_squircle(&self, rect: (f32, f32, f32, f32), radius: f32, width: f32, color: Rgba) {
             if color.a <= 0.003 || width <= 0.0 {
@@ -2550,6 +2584,17 @@ pub use win_impl::{rect, windows_transparency_enabled, Align, LayerFx, NativeCom
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tucked_notch_leaves_through_the_top_and_never_detaches_from_it() {
+        let rest = PillRect::centered(300.0, 40.0, 16.0, 0.0, true);
+        assert_eq!(rest.tucked(0.0).bottom(), rest.bottom());
+        assert!(rest.tucked(1.0).bottom() < 0.0);
+        let over = rest.tucked(-0.05);
+        assert_eq!(over.top, 0.0);
+        assert!(over.height > rest.height);
+        assert!(PillRect::centered(300.0, 40.0, 16.0, 8.0, false).tucked(1.0).bottom() < 0.0);
+    }
 
     #[test]
     fn pill_rect_clamps_to_nusa_max_active_region() {

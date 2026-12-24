@@ -43,7 +43,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, LoadCursorW, PeekMessageW,
+    GetMessageW, GetWindowLongPtrW, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PeekMessageW,
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, IDC_ARROW, MSG,
     PM_REMOVE, SW_HIDE, SW_SHOWNOACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_DESTROY,
@@ -177,6 +177,8 @@ struct AppState {
     hover_logical: Option<(f32, f32)>,
     expanded_hits: ExpandedHitTargets,
     anim_timer_active: bool,
+    /// The Notch is hidden, or on its way out.
+    island_hidden: bool,
     start_time: Instant,
     last_frame: Instant,
     last_render_end: Instant,

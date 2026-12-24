@@ -6,7 +6,7 @@ use crate::render::motion::{enter, spring_in, swell, Motion, CARD_SETTLED};
 use crate::render::pages::{Peek, PeekAction, PeekSource};
 use crate::render::icons::{self, Icon, SymbolEffect};
 use crate::render::tokens::{colors, compact_layout as cl, icon_size, peek_layout as kl, Rgba, TextStyle};
-use crate::render::ui_compact::{control_button, Face};
+use crate::render::ui_compact::control_button;
 use crate::render::ui_expanded::HitRect;
 use crate::services::todo::ReminderKind;
 
@@ -73,10 +73,15 @@ pub fn draw(
     let text_l = left + tile + cl::GAP;
     let text_r = x - cl::GAP;
 
+    let hint = buttons.iter().enumerate().find_map(|(i, (label, _))| {
+        let l = x + i as f32 * (cl::BTN + cl::BTN_GAP);
+        let r = HitRect::new(l, cy - cl::BTN * 0.5, l + cl::BTN, cy + cl::BTN * 0.5);
+        hover.is_some_and(|(hx, hy)| r.contains(hx, hy)).then_some(*label)
+    });
     let title: String = peek.title.chars().take(kl::TITLE_MAX_CHARS).collect();
     for (s, style, (top, bottom), color, delay) in [
         (title.as_str(), TextStyle::Compact, (cy - 17.0, cy), colors::TEXT_PRIMARY, 0.08),
-        (peek.subtitle.as_str(), TextStyle::Caption, (cy, cy + 16.0), colors::TEXT_SECONDARY, 0.16),
+        (hint.unwrap_or(&peek.subtitle), TextStyle::Caption, (cy, cy + 16.0), colors::TEXT_SECONDARY, 0.16),
     ] {
         let p = enter(t, delay, 0.45);
         comp.with_layer(LayerFx::new(p, 1.0, (10.0 * (1.0 - p), 0.0), 0.0, tc), |c| {
@@ -87,13 +92,18 @@ pub fn draw(
     let mut hits = Vec::with_capacity(buttons.len());
     for (i, (label, action)) in buttons.into_iter().enumerate() {
         let r = HitRect::new(x, cy - cl::BTN * 0.5, x + cl::BTN, cy + cl::BTN * 0.5);
-        let (face, primary) = match action {
-            PeekAction::Snooze(_) => (Face::Text(label), None),
-            PeekAction::StartFocus | PeekAction::Join | PeekAction::Show => (Face::Text(label), Some(accent)),
-            PeekAction::Dismiss => (Face::Icon(Icon::Check), None),
-            PeekAction::Drink => (Face::Icon(Icon::WaterDrop), Some(accent)),
+        let (icon, primary) = match action {
+            PeekAction::Snooze(m) => (Icon::Snooze(m as u8), None),
+            PeekAction::StartFocus => (Icon::Play, Some(accent)),
+            PeekAction::Join => (Icon::Video, Some(accent)),
+            PeekAction::Show => (Icon::Calendar, Some(accent)),
+            PeekAction::Dismiss if label == "Later" => (Icon::Close, None),
+            PeekAction::Dismiss => (Icon::Check, None),
+            PeekAction::Drink => (Icon::WaterDrop, Some(accent)),
         };
-        control_button(comp, motion, &format!("peek.b{i}"), r, face, hover, alpha, primary);
+        // One after the other, once the text is on its way in.
+        let bt = t - 0.15 - 0.07 * i as f32;
+        control_button(comp, motion, &format!("peek.b{i}"), r, icon, bt, hover, alpha, primary);
         hits.push((action, r));
         x += cl::BTN + cl::BTN_GAP;
     }

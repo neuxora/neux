@@ -373,18 +373,34 @@ impl AppState {
         self.settings.general.notch_alerts && !self.dock_dnd_active
     }
 
-    pub(super) fn sync_island_visibility(&self) {
+    /// Show or hide the Notch. It slides through the top edge; `render_frame` hides the window
+    /// once it is out of sight.
+    pub(super) fn sync_island_visibility(&mut self) {
         let fs_hidden = self.overlay_state.fullscreen_hidden.load(Ordering::Relaxed);
         let hud_peek = self.active_hud.as_ref().is_some_and(|h| {
             (h.kind == "volume" || h.kind == "brightness") && self.settings.hud.hide_windows_osd
         });
         let show = self.settings.general.island_enabled && (!fs_hidden || hud_peek);
+        let was_visible = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        let to = if show { 0.0 } else { 1.0 };
+        if self.settings.appearance.reduced_motion || (!show && !was_visible) {
+            self.motion.snap("hide", to);
+        } else {
+            // From wherever it is now: at rest, out of sight, or part way through a slide.
+            let from = if was_visible { self.motion.value("hide") } else { 1.0 };
+            if !was_visible || from == 0.0 {
+                self.motion.snap("hide", from);
+            }
+            self.motion.spring("hide", to, if show { MotionPreset::Bump } else { MotionPreset::Page });
+        }
+        self.island_hidden = !show;
+        self.ensure_anim_timer();
+        if !show {
+            return;
+        }
         unsafe {
-            let _ = ShowWindow(
-                self.hwnd,
-                if show { SW_SHOWNOACTIVATE } else { SW_HIDE },
-            );
-            if show && fs_hidden && hud_peek {
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            if !was_visible || (fs_hidden && hud_peek) {
                 use windows::Win32::UI::WindowsAndMessaging::{
                     SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
                 };
