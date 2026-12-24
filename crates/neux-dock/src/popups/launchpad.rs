@@ -23,16 +23,16 @@ use super::{on_color, type_scale, with_alpha,
 
 pub const LAUNCHPAD_WIDTH: f32 = 600.0;
 pub const LAUNCHPAD_HEIGHT: f32 = 540.0;
-pub const SEARCH_BOX_HEIGHT: f32 = 42.0;
+pub const SEARCH_BOX_HEIGHT: f32 = 44.0;
 pub const PINNED_COLS: usize = 6;
 pub const PINNED_ROWS: usize = 3;
 pub const PINNED_MAX_ITEMS: usize = PINNED_COLS * PINNED_ROWS;
 pub const PINNED_CELL_WIDTH: f32 = 88.0;
-pub const PINNED_CELL_HEIGHT: f32 = 86.0;
-pub const PINNED_ICON_SIZE: f32 = 42.0;
+pub const PINNED_CELL_HEIGHT: f32 = 94.0;
+pub const PINNED_ICON_SIZE: f32 = 54.0;
 pub const ALL_APPS_HEADER_HEIGHT: f32 = 24.0;
 pub const ALL_APPS_ROW_HEIGHT: f32 = 40.0;
-pub const BOTTOM_BAR_HEIGHT: f32 = 52.0;
+pub const BOTTOM_BAR_HEIGHT: f32 = 40.0;
 const CTX_MENU_WIDTH: f32 = 214.0;
 const CTX_MENU_ROW_H: f32 = 30.0;
 const CTX_MENU_PAD: f32 = 6.0;
@@ -737,8 +737,8 @@ impl LaunchpadState {
         let bounds = Rect::new(0.0, 0.0, LAUNCHPAD_WIDTH, LAUNCHPAD_HEIGHT);
         let inner_w = LAUNCHPAD_WIDTH - PANEL_PAD * 2.0; // 564.0
 
-        // 42px Search pill at top + 38px Refresh Index button on right
-        let refresh_w = 38.0;
+        // Search capsule at top + round Refresh Index button on right
+        let refresh_w = SEARCH_BOX_HEIGHT;
         let refresh_gap = 8.0;
         let search_box = Rect::new(
             PANEL_PAD,
@@ -784,7 +784,7 @@ impl LaunchpadState {
             header_h,
         );
 
-        // Bottom bar (52px tall at bottom of panel)
+        // Bottom bar of glass capsules
         let bottom_bar_y = LAUNCHPAD_HEIGHT - PANEL_PAD - BOTTOM_BAR_HEIGHT; // 470.0
         let bottom_bar = Rect::new(PANEL_PAD, bottom_bar_y, inner_w, BOTTOM_BAR_HEIGHT);
 
@@ -795,7 +795,7 @@ impl LaunchpadState {
 
         let active_view = self.effective_view_mode();
 
-        // Unlimited smooth-scrolling Pinned grid (6 columns, 88x86 cells)
+        // Unlimited smooth-scrolling Pinned grid (6 columns)
         let cell_gap_x = (inner_w - PINNED_COLS as f32 * PINNED_CELL_WIDTH)
             / (PINNED_COLS as f32 - 1.0);
         let cell_gap_y = 14.0;
@@ -828,7 +828,7 @@ impl LaunchpadState {
                 {
                     let icon = Rect::new(
                         cx + (PINNED_CELL_WIDTH - PINNED_ICON_SIZE) * 0.5,
-                        cy + 10.0,
+                        cy + 7.0,
                         PINNED_ICON_SIZE,
                         PINNED_ICON_SIZE,
                     );
@@ -846,7 +846,7 @@ impl LaunchpadState {
 
             let cols = 4usize;
             let cell_w = 104.0;
-            let cell_h = 88.0;
+            let cell_h = 94.0;
             let grid_inner_w = card_rect.width - 32.0;
             let gap_x = ((grid_inner_w - cols as f32 * cell_w) / (cols as f32 - 1.0)).max(6.0);
             let gap_y = 10.0;
@@ -864,7 +864,7 @@ impl LaunchpadState {
                 if cell.bottom() <= max_y + 4.0 {
                     let icon = Rect::new(
                         cx + (cell_w - PINNED_ICON_SIZE) * 0.5,
-                        cy + 10.0,
+                        cy + 7.0,
                         PINNED_ICON_SIZE,
                         PINNED_ICON_SIZE,
                     );
@@ -961,40 +961,32 @@ impl LaunchpadState {
             }
         }
 
-        // Bottom bar controls (564px inner width):
-        // Left: User Account + Settings pill (132px), 4 Quick Folders (143px),
-        // Right: Quit Neux pill (92px) + 4 Power icons (154px), with 23px breathing gap.
-        let pill_h = 34.0;
-        let pill_y = bottom_bar.y + (BOTTOM_BAR_HEIGHT - pill_h) * 0.5;
-        let settings_button = Rect::new(bottom_bar.x, pill_y, 132.0, pill_h);
-
-        let folder_size = 32.0;
-        let folder_gap = 5.0;
-        let folder_y = bottom_bar.y + (BOTTOM_BAR_HEIGHT - folder_size) * 0.5;
-        let mut fx = settings_button.right() + 10.0;
-        let mut quick_folders = Vec::with_capacity(QuickFolderKind::ALL.len());
-        for folder in QuickFolderKind::ALL {
-            quick_folders.push((folder, Rect::new(fx, folder_y, folder_size, folder_size)));
-            fx += folder_size + folder_gap;
-        }
-
-        let btn_size = 34.0;
-        let power_gap = 6.0;
-        let power_actions = [
+        // Bottom bar: account pill, folder group, Quit pill and power group. The buttons of a
+        // group sit 3px inside its shared capsule.
+        let btn_size = BOTTOM_BAR_HEIGHT - 6.0;
+        let step = btn_size + 2.0;
+        let btn_y = bottom_bar.y + 3.0;
+        let settings_button = Rect::new(bottom_bar.x, bottom_bar.y, 132.0, BOTTOM_BAR_HEIGHT);
+        let folders_x = settings_button.right() + 17.0;
+        let quick_folders = QuickFolderKind::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &f)| (f, Rect::new(folders_x + i as f32 * step, btn_y, btn_size, btn_size)))
+            .collect();
+        let power_x = bottom_bar.right() - 3.0 - (step * 4.0 - 2.0);
+        let power_buttons = [
             PowerAction::Lock,
             PowerAction::Sleep,
             PowerAction::Restart,
             PowerAction::Shutdown,
-        ];
-        let total_power_w = btn_size * 4.0 + power_gap * 3.0;
-        let mut px = bottom_bar.right() - total_power_w;
-        let quit_w = 92.0;
-        let quit_neux_button = Rect::new(px - 10.0 - quit_w, pill_y, quit_w, pill_h);
-        let mut power_buttons = Vec::with_capacity(4);
-        for action in power_actions {
-            power_buttons.push((action, Rect::new(px, pill_y, btn_size, pill_h)));
-            px += btn_size + power_gap;
-        }
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| (a, Rect::new(power_x + i as f32 * step, btn_y, btn_size, btn_size)))
+        .collect();
+        let quit_w = 96.0;
+        let quit_neux_button =
+            Rect::new(power_x - 17.0 - quit_w, bottom_bar.y, quit_w, BOTTOM_BAR_HEIGHT);
 
         LaunchpadLayout {
             bounds,
@@ -1762,7 +1754,7 @@ impl LaunchpadState {
             theme.corner_radius,
         );
 
-        // 42px borderless Search pill at top with SfIconKind::Search
+        // Search capsule
         let search_hov = self.hovered == Some(LaunchpadHitTarget::SearchBox);
         dl.push_solid(
             layout.search_box,
@@ -1836,16 +1828,16 @@ impl LaunchpadState {
 
         // Section header title
         let header_title = match layout.active_view {
-            LaunchpadViewMode::Pinned => format!("Pinned ({})", self.visible_pinned().len()),
-            LaunchpadViewMode::AllApps => format!("All Apps ({})", self.visible_all_apps().len()),
+            LaunchpadViewMode::Pinned => "Pinned",
+            LaunchpadViewMode::AllApps => "All Apps",
         };
         dl.push_text(TextDrawItem::new(
             layout.section_header,
             header_title,
-            type_scale::LABEL,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
-            TextWeight::SemiBold,
+            TextWeight::Bold,
         ));
 
         // Pinned / All Apps borderless segmented pill toggle on right with smooth sliding indicator
@@ -1863,7 +1855,7 @@ impl LaunchpadState {
             layout.segment_pinned.width,
             layout.segment_pinned.height,
         );
-        dl.push_solid(active_pill, theme.accent_soft, active_pill.height * 0.5);
+        dl.push_solid(active_pill, theme.thumb(), active_pill.height * 0.5);
         for (mode, rect, label, hit_target) in [
             (
                 LaunchpadViewMode::Pinned,
@@ -1881,7 +1873,7 @@ impl LaunchpadState {
             let is_active = layout.active_view == mode;
             let is_hov = self.hovered.as_ref() == Some(&hit_target);
             if !is_active && is_hov {
-                dl.push_solid(rect, theme.card_hover_bg, rect.height * 0.5);
+                dl.push_solid(rect, theme.fill(0.07), rect.height * 0.5);
             }
             dl.push_text(TextDrawItem::new(
                 rect,
@@ -1994,13 +1986,13 @@ impl LaunchpadState {
                     || self.hovered == Some(LaunchpadHitTarget::FolderAppRemove(idx));
                 let is_rem_hov = self.hovered == Some(LaunchpadHitTarget::FolderAppRemove(idx));
                 if is_hov {
-                    dl.push_solid(cell, theme.card_hover_bg, 14.0);
+                    dl.push_solid(cell, theme.card_hover_bg, 20.0);
                 }
                 if let Some(path) = folder_app_paths.get(idx) {
                     let app_name = self.display_name_for_path(path);
-                    dl.push_app_icon(icon, path.clone(), path.clone(), 10.0);
+                    dl.push_app_icon(icon, path.clone(), path.clone(), 13.0);
                     if !Path::new(path).exists() {
-                        dl.push_solid(icon, theme.card_bg, 11.0);
+                        dl.push_solid(icon, theme.card_bg, 13.0);
                         let monogram = app_name
                             .chars()
                             .find(|c| c.is_alphanumeric())
@@ -2070,8 +2062,8 @@ impl LaunchpadState {
             // Smooth gliding hover highlight pill drawn behind cells/rows
             if let Some(hr) = self.hover_highlight_rect {
                 let radius = match layout.active_view {
-                    LaunchpadViewMode::Pinned => 14.0,
-                    LaunchpadViewMode::AllApps => 10.0,
+                    LaunchpadViewMode::Pinned => 20.0,
+                    LaunchpadViewMode::AllApps => 14.0,
                 };
                 dl.push_solid(shift_x(hr), theme.card_hover_bg, radius);
             }
@@ -2106,7 +2098,7 @@ impl LaunchpadState {
                                             theme.accent_soft,
                                             theme.accent,
                                             1.5,
-                                            14.0,
+                                            20.0,
                                         );
                                         push_launchpad_tooltip(
                                             &mut dl,
@@ -2116,9 +2108,9 @@ impl LaunchpadState {
                                             theme,
                                         );
                                     } else if is_selected {
-                                        dl.push_solid(cell, theme.accent_soft, 14.0);
+                                        dl.push_solid(cell, theme.accent_soft, 20.0);
                                     } else if is_hovered && self.hover_highlight_rect.is_none() {
-                                        dl.push_solid(cell, theme.card_hover_bg, 14.0);
+                                        dl.push_solid(cell, theme.card_hover_bg, 20.0);
                                     }
 
                                     if let Some(folder) = self.folders.get(*fi) {
@@ -2128,10 +2120,10 @@ impl LaunchpadState {
                                             theme.fill(0.11),
                                             theme.fill(0.22),
                                             1.0,
-                                            11.0,
+                                            14.0,
                                         );
-                                        let mini_size = 15.0;
-                                        let mini_gap = 2.0;
+                                        let mini_size = 19.0;
+                                        let mini_gap = 4.0;
                                         let mini_pad = (icon.width - (mini_size * 2.0 + mini_gap)) * 0.5;
                                         for (mi, app_path) in
                                             folder.app_paths.iter().take(4).enumerate()
@@ -2148,10 +2140,10 @@ impl LaunchpadState {
                                                 mr,
                                                 app_path.clone(),
                                                 app_path.clone(),
-                                                4.0,
+                                                5.0,
                                             );
                                             if !Path::new(app_path).exists() {
-                                                dl.push_solid(mr, theme.fill(0.16), 4.0);
+                                                dl.push_solid(mr, theme.fill(0.16), 5.0);
                                                 let mini_name =
                                                     self.display_name_for_path(app_path);
                                                 let monogram = mini_name
@@ -2202,7 +2194,7 @@ impl LaunchpadState {
                                             theme.accent_soft,
                                             theme.accent,
                                             1.5,
-                                            14.0,
+                                            20.0,
                                         );
                                         if is_create_folder_target {
                                             push_launchpad_tooltip(
@@ -2214,9 +2206,9 @@ impl LaunchpadState {
                                             );
                                         }
                                     } else if is_selected {
-                                        dl.push_solid(cell, theme.accent_soft, 14.0);
+                                        dl.push_solid(cell, theme.accent_soft, 20.0);
                                     } else if is_hovered && self.hover_highlight_rect.is_none() {
-                                        dl.push_solid(cell, theme.card_hover_bg, 14.0);
+                                        dl.push_solid(cell, theme.card_hover_bg, 20.0);
                                     }
 
                                     if let Some(app) = self.pinned_apps.get(*ai) {
@@ -2224,10 +2216,10 @@ impl LaunchpadState {
                                             icon,
                                             app.path.clone(),
                                             app.path.clone(),
-                                            10.0,
+                                            13.0,
                                         );
                                         if !Path::new(&app.path).exists() {
-                                            dl.push_solid(icon, theme.card_bg, 11.0);
+                                            dl.push_solid(icon, theme.card_bg, 13.0);
                                             let monogram = app
                                                 .name
                                                 .chars()
@@ -2298,11 +2290,11 @@ impl LaunchpadState {
                             let is_pin_hovered =
                                 self.hovered == Some(LaunchpadHitTarget::AllAppQuickPin(idx));
                             if is_selected {
-                                dl.push_solid(row, theme.accent_soft, 10.0);
+                                dl.push_solid(row, theme.accent_soft, 14.0);
                             } else if (is_row_hovered || is_pin_hovered)
                                 && self.hover_highlight_rect.is_none()
                             {
-                                dl.push_solid(row, theme.card_hover_bg, 10.0);
+                                dl.push_solid(row, theme.card_hover_bg, 14.0);
                             }
                             if let Some(app) = visible_all.get(idx) {
                                 let row_icon = Rect::new(
@@ -2385,17 +2377,19 @@ impl LaunchpadState {
             }
         }
 
-        // Bottom bar divider
-        dl.push_solid(
-            Rect::new(
-                PANEL_PAD,
-                layout.bottom_bar.y - 4.0,
-                LAUNCHPAD_WIDTH - PANEL_PAD * 2.0,
-                1.0,
-            ),
-            theme.divider_color,
-            0.5,
-        );
+        // Shared capsules behind the folder and power buttons
+        for group in [
+            layout.quick_folders.first().zip(layout.quick_folders.last()).map(|(a, b)| (a.1, b.1)),
+            layout.power_buttons.first().zip(layout.power_buttons.last()).map(|(a, b)| (a.1, b.1)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let (first, last) = group;
+            let capsule = Rect::new(first.x, first.y, last.right() - first.x, first.height)
+                .inset(-3.0, -3.0);
+            dl.push_solid(capsule, theme.card_bg, capsule.height * 0.5);
+        }
 
         // Windows User Account pill on bottom-left (avatar initial + username + settings gear)
         let settings_hov = self.hovered == Some(LaunchpadHitTarget::SettingsButton);
@@ -2478,15 +2472,9 @@ impl LaunchpadState {
         // 4 Quick Folder circular icon buttons in bottom bar (Explorer, Documents, Downloads, Pictures)
         for &(folder, rect) in &layout.quick_folders {
             let is_hov = self.hovered == Some(LaunchpadHitTarget::QuickFolder(folder));
-            dl.push_solid(
-                rect,
-                if is_hov {
-                    theme.card_hover_bg
-                } else {
-                    theme.card_bg
-                },
-                rect.height * 0.5,
-            );
+            if is_hov {
+                dl.push_solid(rect, theme.thumb(), rect.height * 0.5);
+            }
             dl.push_icon(
                 Rect::new(rect.center_x() - 7.5, rect.center_y() - 7.5, 15.0, 15.0),
                 folder.icon(),
@@ -2545,7 +2533,7 @@ impl LaunchpadState {
                 (theme.danger_soft, theme.danger)
             } else if is_hovered {
                 (
-                    theme.card_hover_bg,
+                    theme.thumb(),
                     if action == PowerAction::Shutdown {
                         theme.danger
                     } else {
@@ -2553,9 +2541,11 @@ impl LaunchpadState {
                     },
                 )
             } else {
-                (theme.card_bg, theme.text_secondary)
+                (theme.fill(0.0), theme.text_secondary)
             };
-            dl.push_solid(rect, bg, rect.height * 0.5);
+            if is_armed || is_hovered {
+                dl.push_solid(rect, bg, rect.height * 0.5);
+            }
             let sf_kind = match action {
                 PowerAction::Lock => SfIconKind::PowerLock,
                 PowerAction::Sleep => SfIconKind::PowerSleep,
@@ -2764,19 +2754,21 @@ mod tests {
     }
 
     #[test]
-    fn layout_enforces_600x540_42px_search_and_spacious_6x3_pinned_grid() {
+    fn layout_fits_a_large_icon_6x3_pinned_grid_in_600x540() {
         let lp = sample_launchpad();
         let layout = lp.build_layout();
         assert_eq!(layout.bounds.width, 600.0);
         assert_eq!(layout.bounds.height, 540.0);
-        assert_eq!(layout.search_box.height, 42.0);
+        assert_eq!(layout.search_box.height, SEARCH_BOX_HEIGHT);
+        // Three full rows fit without scrolling.
+        assert!(layout.pinned_cells[17].1.bottom() <= layout.all_apps_viewport.bottom());
         assert_eq!(lp.visible_pinned().len(), 20); // unlimited scrollable pinned grid
         assert_eq!(layout.pinned_cells.len(), 20);
         assert!(layout.max_scroll > 0.0);
-        assert_eq!(layout.pinned_cells[0].1.width, 88.0);
-        assert_eq!(layout.pinned_cells[0].1.height, 86.0);
-        assert_eq!(layout.pinned_cells[0].2.width, 42.0);
-        assert_eq!(layout.pinned_cells[0].2.height, 42.0);
+        assert_eq!(layout.pinned_cells[0].1.width, PINNED_CELL_WIDTH);
+        assert_eq!(layout.pinned_cells[0].1.height, PINNED_CELL_HEIGHT);
+        assert_eq!(layout.pinned_cells[0].2.width, PINNED_ICON_SIZE);
+        assert_eq!(layout.pinned_cells[0].2.height, PINNED_ICON_SIZE);
         assert_eq!(layout.power_buttons.len(), 4);
 
         let dl = lp.build_draw_list(&PopupTheme::default());

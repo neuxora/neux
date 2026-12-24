@@ -31,7 +31,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use neux_glass_wgpu::{
-    glass_mode, render_frame_to_png, set_window_exclude_from_capture, CaptureOutcome, CaptureRect,
+    render_frame_to_png, set_window_exclude_from_capture, CaptureOutcome, CaptureRect,
     DCompSurfaceHost, DesktopCapture, GenieFrame, GenieRenderer, GlassExtendedParams,
     GlassRenderer, GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };

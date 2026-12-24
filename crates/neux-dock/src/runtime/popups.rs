@@ -65,7 +65,7 @@ impl DockApp {
                     let backdrop = if themes::popup_uses_backdrop(self.config.glass.theme) {
                         prev_pw
                             .and_then(|p| p.backdrop.filter(|_| p.monitor.handle == mon.handle))
-                            .or_else(|| DesktopBackdrop::capture(mon.bounds))
+                            .or_else(|| DesktopBackdrop::capture(mon.bounds, themes::backdrop_shrink(self.config.glass.theme)))
                     } else {
                         None
                     };
@@ -394,7 +394,11 @@ impl DockApp {
                             None
                         } else {
                             crate::preview::capture_screen_region_bgra(
-                                wx, wy, ww as i32, wh as i32, 4,
+                                wx,
+                                wy,
+                                ww as i32,
+                                wh as i32,
+                                themes::backdrop_shrink(self.config.glass.theme),
                             )
                         };
                         if let Ok(window) = NativeWindow::create(
@@ -566,9 +570,10 @@ impl DockApp {
             }
             _ => (self.popups.build_draw_list(&popup_theme), None, None, None),
         };
-        let Some(dl) = draw_list else {
+        let Some(mut dl) = draw_list else {
             return;
         };
+        dl.add_glass_rims(&popup_theme);
 
         let is_media_popup =
             matches!(self.popups.active_kind(), Some(PopupKind::Widget(wid)) if wid == "media");
@@ -582,6 +587,7 @@ impl DockApp {
             [anim_rect_x, anim_rect_y],
             [anim_rect_w, anim_rect_h],
             popup_theme.corner_radius * scale * anim_scale,
+            scale,
             pw.backdrop.is_some(),
             is_media_popup.then_some(self.media_ambient_palette),
         );

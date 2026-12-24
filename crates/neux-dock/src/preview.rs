@@ -626,23 +626,24 @@ pub fn capture_screen_region_bgra(
 // that ever matters, but only while the window is excluded from capture.
 #[derive(Clone)]
 pub struct DesktopBackdrop {
+    shrink: i32,
     width: u32,
     height: u32,
     bgra: Vec<u8>,
 }
 
 impl DesktopBackdrop {
-    const SHRINK: i32 = 4;
-
-    pub fn capture(bounds: crate::shell::ScreenRect) -> Option<Self> {
+    /// `shrink` trades detail for memory: one kept pixel per `shrink` screen pixels each way.
+    pub fn capture(bounds: crate::shell::ScreenRect, shrink: i32) -> Option<Self> {
         let (width, height, bgra) = capture_screen_region_bgra(
             bounds.left,
             bounds.top,
             bounds.width(),
             bounds.height(),
-            Self::SHRINK,
+            shrink,
         )?;
         Some(Self {
+            shrink,
             width,
             height,
             bgra,
@@ -652,7 +653,7 @@ impl DesktopBackdrop {
     /// The part behind a window at `(x, y)` relative to the monitor, in physical pixels. Parts
     /// outside the monitor repeat its edge.
     pub fn crop(&self, x: i32, y: i32, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
-        let s = Self::SHRINK;
+        let s = self.shrink;
         let (cw, ch) = ((w / s as u32).max(1), (h / s as u32).max(1));
         let (x0, y0) = (x.div_euclid(s), y.div_euclid(s));
         let mut out = Vec::with_capacity((cw * ch * 4) as usize);
@@ -1063,6 +1064,7 @@ mod tests {
     fn desktop_backdrop_crop_maps_pixels_and_repeats_edges() {
         // 4x2 shrunk image (a 16x8 px monitor) whose blue channel is the pixel index.
         let bd = DesktopBackdrop {
+            shrink: 4,
             width: 4,
             height: 2,
             bgra: (0..8u8).flat_map(|i| [i, 0, 0, 255]).collect(),

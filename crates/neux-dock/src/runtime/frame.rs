@@ -448,14 +448,8 @@ impl DockApp {
                     ms.cursor_velocity[0] * mon_scale,
                     ms.cursor_velocity[1] * mon_scale,
                 ],
-                mode: if palette.is_matte {
-                    glass_mode::SOLID_MATTE
-                } else {
-                    glass_mode::LIQUID
-                },
                 ambient_strength: 0.14,
-                sheen_strength: palette.sheen,
-                ..GlassExtendedParams::default()
+                ..themes::glass_extra(self.config.glass.theme, mon_scale, false)
             };
 
             // Layer 0: Base solid quads (dividers, system squircle tiles, widget chrome)

@@ -106,6 +106,8 @@ impl QaRenderer {
         album_art: Option<(PopupRect, u32, u32, &[u8])>,
         ambient: Option<AmbientPalette>,
     ) {
+        let mut dl = dl.clone();
+        dl.add_glass_rims(&self.popup_theme);
         let pad = POPUP_SHADOW_PAD;
         let panel_w = dl.size[0].max(64.0);
         let panel_h = dl.size[1].max(64.0);
@@ -114,14 +116,27 @@ impl QaRenderer {
         let res_px = [win_w as f32, win_h as f32];
 
         let wallpaper = wallpaper_rgba(win_w, win_h);
-        self.glass
-            .upload_backdrop_bgra(&self.gpu, win_w, win_h, &rgba_to_bgra(&wallpaper));
+        // Shrunk like the real desktop backdrop.
+        let s = themes::backdrop_shrink(self.glass_cfg.theme) as u32;
+        let (sw, sh) = (win_w / s, win_h / s);
+        let mut small = Vec::with_capacity((sw * sh * 4) as usize);
+        for i in 0..sw * sh {
+            let (x, y) = (i % sw * s, i / sw * s);
+            for c in [2, 1, 0, 3] {
+                let sum: u32 = (0..s * s)
+                    .map(|k| wallpaper[(((y + k / s) * win_w + x + k % s) * 4 + c) as usize] as u32)
+                    .sum();
+                small.push((sum / (s * s)) as u8);
+            }
+        }
+        self.glass.upload_backdrop_bgra(&self.gpu, sw, sh, &small);
         let (glass_params, extra) = themes::popup_material(
             &self.glass_cfg,
             res_px,
             [pad, pad],
             [panel_w, panel_h],
             self.popup_theme.corner_radius,
+            1.0,
             true,
             ambient,
         );
@@ -322,6 +337,23 @@ fn wallpaper_rgba(w: u32, h: u32) -> Vec<u8> {
             br += 112.0 * g3;
             bg += 86.0 * g3;
             bb += 42.0 * g3;
+
+            // Hard edges, so refraction and blur are visible: ribbons and a white window with text.
+            let ribbon = ((x as f32 + y as f32 * 0.6) / 46.0) as u32 % 4;
+            if ribbon == 0 {
+                (br, bg, bb) = (br * 1.35 + 24.0, bg * 1.35 + 18.0, bb * 1.2 + 20.0);
+            }
+            let (wx, wy) = (x as i32 - w as i32 / 2, y as i32 - h as i32 * 2 / 3);
+            if wx >= 0 && wy >= 0 {
+                let line = wy % 18 > 5 && wy % 18 < 12 && wx % 90 < 70 && wx > 14;
+                (br, bg, bb) = if wy < 24 {
+                    (58.0, 120.0, 216.0)
+                } else if line {
+                    (70.0, 74.0, 84.0)
+                } else {
+                    (244.0, 245.0, 248.0)
+                };
+            }
 
             let idx = ((y * w + x) * 4) as usize;
             out[idx] = br.clamp(0.0, 255.0) as u8;

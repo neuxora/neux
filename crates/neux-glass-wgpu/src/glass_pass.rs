@@ -545,7 +545,7 @@ impl GlassRenderer {
             self.blur_dirty = false;
         }
 
-        if extra.mode == crate::glass_mode::LIQUID {
+        if matches!(extra.mode, crate::glass_mode::LIQUID | crate::glass_mode::LENS) {
             self.prepare_blur(gpu, encoder, params.frost);
         }
 

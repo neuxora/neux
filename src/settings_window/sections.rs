@@ -203,11 +203,11 @@ pub enum Ctl {
     KeyValue(&'static str),
     Version,
     Button(&'static str, Action),
-    /// Visual 13-theme swatch grid for Dock Optics.
+    /// Visual 14-theme swatch grid for Dock Optics.
     ThemeGrid(&'static str),
 }
 
-/// Visual swatch metadata for each of the 13 built-in Dock theme presets.
+/// Visual swatch metadata for each of the 14 built-in Dock theme presets.
 #[derive(Clone, Copy, Debug)]
 pub struct DockThemeSwatch {
     pub id: &'static str,
@@ -222,6 +222,7 @@ impl DockThemeSwatch {
     pub fn label_in(self, lang: Language) -> &'static str {
         let s = i18n::strings(lang);
         match self.id {
+            "liquid_glass" => s.theme_liquid_glass,
             "tahoe_clear" => s.theme_tahoe_clear,
             "tahoe_frosted" => s.theme_tahoe_frosted,
             "obsidian_glass" => s.theme_obsidian_glass,
@@ -240,7 +241,8 @@ impl DockThemeSwatch {
     }
 }
 
-pub const DOCK_THEMES: [DockThemeSwatch; 13] = [
+pub const DOCK_THEMES: [DockThemeSwatch; 14] = [
+    DockThemeSwatch { id: "liquid_glass", label: "Liquid Glass", bg_hex: 0x4A6A94, accent_hex: 0xEAF4FF, light_surface: false },
     DockThemeSwatch { id: "tahoe_clear", label: "Tahoe Clear", bg_hex: 0x1E2A3A, accent_hex: 0x5AC8FA, light_surface: false },
     DockThemeSwatch { id: "tahoe_frosted", label: "Tahoe Frosted", bg_hex: 0x2C3545, accent_hex: 0x9AD8FF, light_surface: false },
     DockThemeSwatch { id: "obsidian_glass", label: "Obsidian", bg_hex: 0x12131A, accent_hex: 0x8E8E93, light_surface: false },

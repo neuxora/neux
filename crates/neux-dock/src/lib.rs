@@ -53,11 +53,13 @@ pub enum DockMonitorMode {
     Cursor,
 }
 
-/// The 13 built-in visual theme swatches (Glass, Stone, and Solid categories).
+/// The 14 built-in visual theme swatches (Glass, Stone, and Solid categories).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DockThemePreset {
     // Glass themes
+    /// iOS-style lens glass.
+    LiquidGlass,
     #[default]
     TahoeClear,
     TahoeFrosted,
@@ -74,6 +76,13 @@ pub enum DockThemePreset {
     MidnightSolid,
     SnowSolid,
     NordSolid,
+}
+
+impl DockThemePreset {
+    /// Whether this theme bends the desktop behind it like a real lens.
+    pub const fn is_lens(self) -> bool {
+        matches!(self, Self::LiquidGlass)
+    }
 }
 
 /// Configuration backing the "Dock Glass" Settings tab.

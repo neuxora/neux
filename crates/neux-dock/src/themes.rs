@@ -1,4 +1,4 @@
-//! 13 original Neux / macOS Tahoe Glass, Stone, and Solid themes for Neux Dock.
+//! 14 original Neux / macOS Tahoe Glass, Stone, and Solid themes for Neux Dock.
 
 use crate::widgets::AmbientPalette;
 use crate::{DockGlassConfig, DockThemePreset, GlassParams};
@@ -14,7 +14,7 @@ pub enum ThemeCategory {
     Solid,
 }
 
-/// Complete optical & swatch definition for one of the 13 built-in Dock themes.
+/// Complete optical & swatch definition for one of the 14 built-in Dock themes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DockThemePalette {
     pub preset: DockThemePreset,
@@ -79,7 +79,7 @@ pub struct ThemeContrastTokens {
     pub popup_surface: [f32; 4],
 }
 
-/// Return Apple HIG contrast & legibility tokens for any of the 13 built-in Dock themes.
+/// Return Apple HIG contrast & legibility tokens for any of the 14 built-in Dock themes.
 pub const fn contrast_tokens(preset: DockThemePreset) -> ThemeContrastTokens {
     let palette = palette_for(preset);
     if palette.is_light {
@@ -117,9 +117,10 @@ pub const fn contrast_tokens(preset: DockThemePreset) -> ThemeContrastTokens {
     }
 }
 
-/// Ordered list of all 13 built-in Neux Dock themes (6 Glass, 3 Stone, 4 Solid).
-pub const ALL_THEMES: [DockThemePreset; 13] = [
-    // Glass (6)
+/// Ordered list of all 14 built-in Neux Dock themes (7 Glass, 3 Stone, 4 Solid).
+pub const ALL_THEMES: [DockThemePreset; 14] = [
+    // Glass (7)
+    DockThemePreset::LiquidGlass,
     DockThemePreset::TahoeClear,
     DockThemePreset::TahoeFrosted,
     DockThemePreset::ObsidianGlass,
@@ -141,6 +142,7 @@ pub const ALL_THEMES: [DockThemePreset; 13] = [
 /// Matches `DOCK_THEMES` in Settings and the serde representation in `settings.json`.
 pub const fn preset_id(preset: DockThemePreset) -> &'static str {
     match preset {
+        DockThemePreset::LiquidGlass => "liquid_glass",
         DockThemePreset::TahoeClear => "tahoe_clear",
         DockThemePreset::TahoeFrosted => "tahoe_frosted",
         DockThemePreset::ObsidianGlass => "obsidian_glass",
@@ -162,10 +164,28 @@ pub fn preset_from_id(id: &str) -> Option<DockThemePreset> {
     ALL_THEMES.iter().copied().find(|p| preset_id(*p) == id)
 }
 
-/// Return the optical palette for any of the 13 built-in Dock theme presets.
+/// Return the optical palette for any of the 14 built-in Dock theme presets.
 pub const fn palette_for(preset: DockThemePreset) -> DockThemePalette {
     match preset {
-        // --- Glass (6) ---
+        // --- Glass (7) ---
+        DockThemePreset::LiquidGlass => DockThemePalette {
+            preset,
+            name: "Liquid Glass",
+            category: ThemeCategory::Glass,
+            tint: [0.07, 0.07, 0.08, 0.24],
+            body: [0.07, 0.07, 0.08, 0.24],
+            refract: 0.80,
+            clarity: 0.60,
+            rim: 0.90,
+            vibrancy: 0.70,
+            sheen: 0.50,
+            frost: 0.50,
+            opacity: 1.0,
+            is_matte: false,
+            is_light: false,
+            swatch_rgba: [0.40, 0.56, 0.78, 0.62],
+            swatch_rim_rgba: [0.96, 0.98, 1.00, 0.95],
+        },
         DockThemePreset::TahoeClear => DockThemePalette {
             preset,
             name: "Tahoe Clear",
@@ -407,7 +427,7 @@ pub const fn palette_for(preset: DockThemePreset) -> DockThemePalette {
     }
 }
 
-/// Return all 13 built-in Dock theme palettes in Settings swatch order.
+/// Return all 14 built-in Dock theme palettes in Settings swatch order.
 pub fn all_palettes() -> Vec<DockThemePalette> {
     ALL_THEMES.iter().copied().map(palette_for).collect()
 }
@@ -723,6 +743,14 @@ pub fn build_glass_params(
         (palette.tint[3] * (1.0 - body_weight) + palette.body[3] * body_weight).clamp(0.0, 1.0),
     ];
 
+    // Lens glass draws the desktop itself: raw desktop showing through would double every bend.
+    let (tint_rgba, opacity) = if palette.preset.is_lens() {
+        let [r, g, b, a] = tint_rgba;
+        ([r, g, b, a * opacity], 1.0)
+    } else {
+        (tint_rgba, opacity)
+    };
+
     GlassParams {
         resolution,
         rect_origin,
@@ -767,6 +795,34 @@ pub fn build_panel_glass_params(
     p
 }
 
+/// Height of the lens theme's curved edge in logical pixels.
+const LENS_BAND: f32 = 20.0;
+/// Brightest backdrop luma the lens lets through behind icons, and behind popup text.
+const LENS_BAR_LUMA: f32 = 0.85;
+const LENS_PANEL_LUMA: f32 = 0.335;
+
+/// Shader mode and per-theme optics of a Dock surface. `scale` is the monitor scale and
+/// `carries_text` marks panels whose labels must stay readable over a white window.
+pub fn glass_extra(preset: DockThemePreset, scale: f32, carries_text: bool) -> GlassExtendedParams {
+    let palette = palette_for(preset);
+    let mut extra = GlassExtendedParams {
+        mode: if palette.is_matte {
+            glass_mode::SOLID_MATTE
+        } else {
+            glass_mode::LIQUID
+        },
+        sheen_strength: palette.sheen,
+        ..GlassExtendedParams::default()
+    };
+    if preset.is_lens() {
+        extra.mode = glass_mode::LENS;
+        extra.refraction_band = LENS_BAND * scale;
+        extra.prism_strength = 0.30;
+        extra.inner_line_strength = if carries_text { LENS_PANEL_LUMA } else { LENS_BAR_LUMA };
+    }
+    extra
+}
+
 /// Base color of every popup surface for a theme.
 pub const fn popup_surface_rgb(preset: DockThemePreset) -> [f32; 4] {
     let p = palette_for(preset);
@@ -775,6 +831,12 @@ pub const fn popup_surface_rgb(preset: DockThemePreset) -> [f32; 4] {
     } else {
         p.body
     }
+}
+
+/// How far a still backdrop is shrunk before it is frosted. The lens needs the detail; for the
+/// other glass themes the shrink is part of the blur.
+pub const fn backdrop_shrink(preset: DockThemePreset) -> i32 {
+    if preset.is_lens() { 2 } else { 4 }
 }
 
 /// Whether popups of this theme are frosted glass over a captured backdrop. Solid themes have no
@@ -794,12 +856,14 @@ const POPUP_MATTE_OPACITY: f32 = 0.95;
 /// theme's deeper surface color because popups carry small text.
 ///
 /// `frosted` says that a backdrop was uploaded; without one the panel is matte.
+#[allow(clippy::too_many_arguments)]
 pub fn popup_material(
     config: &DockGlassConfig,
     resolution: [f32; 2],
     rect_origin: [f32; 2],
     rect_size: [f32; 2],
     corner_radius: f32,
+    scale: f32,
     frosted: bool,
     ambient: Option<AmbientPalette>,
 ) -> (GlassParams, GlassExtendedParams) {
@@ -807,17 +871,14 @@ pub fn popup_material(
         build_panel_glass_params(config, resolution, rect_origin, rect_size, corner_radius);
     let surface = popup_surface_rgb(config.theme);
     let frosted = frosted && popup_uses_backdrop(config.theme);
-    p.tint_rgba = [surface[0], surface[1], surface[2], POPUP_TINT];
+    let mut extra = glass_extra(config.theme, scale, true);
+    if !(frosted && config.theme.is_lens()) {
+        p.tint_rgba = [surface[0], surface[1], surface[2], POPUP_TINT];
+    }
     p.opacity = if frosted { 1.0 } else { POPUP_MATTE_OPACITY };
-    let mut extra = GlassExtendedParams {
-        mode: if frosted {
-            glass_mode::LIQUID
-        } else {
-            glass_mode::SOLID_MATTE
-        },
-        sheen_strength: palette_for(config.theme).sheen,
-        ..GlassExtendedParams::default()
-    };
+    if !frosted {
+        extra.mode = glass_mode::SOLID_MATTE;
+    }
     if let Some(pal) = ambient {
         extra.ambient_strength = 0.24;
         extra.ambient_stop0 = pal.primary;
@@ -833,9 +894,9 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn all_13_themes_are_unique_and_normalized() {
+    fn all_14_themes_are_unique_and_normalized() {
         let palettes = all_palettes();
-        assert_eq!(palettes.len(), 13);
+        assert_eq!(palettes.len(), 14);
 
         let mut names = HashSet::new();
         let mut glass_count = 0;
@@ -868,7 +929,7 @@ mod tests {
             }
         }
 
-        assert_eq!(glass_count, 6);
+        assert_eq!(glass_count, 7);
         assert_eq!(stone_count, 3);
         assert_eq!(solid_count, 4);
     }
@@ -933,15 +994,7 @@ mod tests {
                     opacity: 0.2,
                     ..DockGlassConfig::default()
                 };
-                let extra = GlassExtendedParams {
-                    mode: if palette.is_matte {
-                        glass_mode::SOLID_MATTE
-                    } else {
-                        glass_mode::LIQUID
-                    },
-                    sheen_strength: palette.sheen,
-                    ..GlassExtendedParams::default()
-                };
+                let extra = glass_extra(theme, 1.0, false);
                 let geo = ([256.0, 256.0], [28.0, 28.0], [200.0, 200.0], 22.0);
                 let mut center = |params: GlassParams| {
                     let px = gpu
@@ -972,6 +1025,39 @@ mod tests {
         }
     }
 
+    /// The lens edge must show a different part of the desktop than the one right behind it,
+    /// while the flat middle shows what is there.
+    #[test]
+    fn lens_theme_bends_the_backdrop_only_at_its_edge() {
+        use neux_glass_wgpu::{GlassRenderer, GpuContext, SnapshotOptions, UiRenderer};
+        let Ok(gpu) = GpuContext::new() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut glass = GlassRenderer::new(&gpu, format);
+        let mut ui = UiRenderer::new(&gpu, format);
+        // Blue ramps up from left to right.
+        let ramp: Vec<u8> = (0..256 * 256).flat_map(|i| [(i % 256) as u8, 40, 40, 255]).collect();
+        glass.upload_backdrop_bgra(&gpu, 256, 256, &ramp);
+        let cfg = DockGlassConfig { theme: DockThemePreset::LiquidGlass, ..DockGlassConfig::default() };
+        let mut params =
+            build_panel_glass_params(&cfg, [256.0, 256.0], [28.0, 28.0], [200.0, 200.0], 22.0);
+        let extra = glass_extra(cfg.theme, 1.0, false);
+        let mut blue_at = |refraction: f32| {
+            params.refraction = refraction;
+            let px = gpu
+                .render_frame_to_rgba(
+                    256, 256, &mut glass, &params, &extra, &mut ui, &[],
+                    SnapshotOptions::over_color([0, 0, 0, 255]),
+                )
+                .expect("offscreen render");
+            [32, 128].map(|x| px[(128 * 256 + x) * 4 + 2] as i32)
+        };
+        let (flat, bent) = (blue_at(0.0), blue_at(0.8));
+        assert!(bent[0] > flat[0] + 8, "edge samples further in: {flat:?} -> {bent:?}");
+        assert!((bent[1] - flat[1]).abs() <= 1, "center is undistorted: {flat:?} -> {bent:?}");
+    }
+
     #[test]
     fn popup_text_is_readable_on_every_theme_and_desktop() {
         use crate::popups::{relative_luminance, PopupTheme};
@@ -998,6 +1084,7 @@ mod tests {
                         [28.0, 28.0],
                         [200.0, 200.0],
                         20.0,
+                        1.0,
                         frosted,
                         None,
                     );
@@ -1049,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn contrast_tokens_maintain_apple_hig_legibility_across_all_13_themes() {
+    fn contrast_tokens_maintain_apple_hig_legibility_across_all_14_themes() {
         let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         for preset in ALL_THEMES {
             let p = palette_for(preset);
@@ -1217,7 +1304,7 @@ mod tests {
     }
 
     #[test]
-    fn theme_file_accepts_all_13_builtin_presets() {
+    fn theme_file_accepts_all_14_builtin_presets() {
         for preset in ALL_THEMES {
             let mut v = sample_theme_value();
             v["theme"] = serde_json::json!(preset_id(preset));

@@ -77,6 +77,7 @@ impl DockApp {
             [pad_px, pad_px],
             [panel_w_px, panel_h_px],
             popup_theme.corner_radius * scale,
+            scale,
             false,
             None,
         );
@@ -248,7 +249,6 @@ impl DockApp {
 
         let layout = self.switcher.layout().clone();
         let window = layout.window_rect();
-        let palette = themes::palette_for(self.config.glass.theme);
         let contrast = themes::contrast_tokens(self.config.glass.theme);
         // Same corners, optics and sheen as the Dock bar.
         let corner = self
@@ -270,14 +270,9 @@ impl DockApp {
         glass_params.opacity *= anim;
         glass_params.shadow_strength *= anim;
         let extra = GlassExtendedParams {
-            mode: if palette.is_matte {
-                glass_mode::SOLID_MATTE
-            } else {
-                glass_mode::LIQUID
-            },
             ambient_strength: 0.14,
             sheen_strength: sheen,
-            ..GlassExtendedParams::default()
+            ..themes::glass_extra(self.config.glass.theme, scale, true)
         };
 
         let selected = self.switcher.selected_index();

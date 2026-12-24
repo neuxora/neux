@@ -178,7 +178,7 @@ pub fn seg_index_at(area: Rect, n: usize, x: f32, y: f32) -> Option<usize> {
     Some((((x - area.x) / (area.w / n as f32)) as usize).min(n - 1))
 }
 
-/// Number of columns in the visual 13-theme swatch grid.
+/// Number of columns in the visual 14-theme swatch grid.
 pub const THEME_GRID_COLS: usize = 5;
 /// Height of one theme swatch tile in logical pixels.
 pub const THEME_SWATCH_H: f32 = 54.0;
@@ -1002,7 +1002,7 @@ impl Painter<'_> {
         self.toggle(toggle, on_t, false);
     }
 
-    /// Visual theme swatch card for the 13-theme Dock Optics grid.
+    /// Visual theme swatch card for the 14-theme Dock Optics grid.
     pub fn theme_swatch(
         &self,
         r: Rect,
@@ -1156,14 +1156,14 @@ mod tests {
     #[test]
     fn theme_swatch_grid_layout_and_hit_testing() {
         let area = Rect::new(20.0, 40.0, 496.0, 180.0);
-        let rects = theme_swatch_rects(area, 13);
-        assert_eq!(rects.len(), 13);
+        let rects = theme_swatch_rects(area, 14);
+        assert_eq!(rects.len(), 14);
         assert!((rects[0].x - 20.0).abs() < 1e-3);
         assert!((rects[4].right() - area.right()).abs() < 1e-2);
         assert!(rects[5].y > rects[0].bottom());
-        assert_eq!(theme_swatch_at(area, 13, rects[7].x + 5.0, rects[7].y + 5.0), Some(7));
-        assert_eq!(theme_swatch_at(area, 13, rects[12].x + 5.0, rects[12].y + 5.0), Some(12));
-        assert_eq!(theme_swatch_at(area, 13, area.right() - 2.0, area.bottom() - 2.0), None);
+        assert_eq!(theme_swatch_at(area, 14, rects[7].x + 5.0, rects[7].y + 5.0), Some(7));
+        assert_eq!(theme_swatch_at(area, 14, rects[13].x + 5.0, rects[13].y + 5.0), Some(13));
+        assert_eq!(theme_swatch_at(area, 14, area.right() - 2.0, area.bottom() - 2.0), None);
     }
 
     #[test]

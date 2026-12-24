@@ -22,11 +22,11 @@ use super::{on_color, type_scale, with_alpha,
 pub const CONTROL_CENTER_WIDTH: f32 = 336.0;
 const PANEL_PAD: f32 = 12.0;
 const SECTION_GAP: f32 = 10.0;
-const CONNECTIVITY_ROW_H: f32 = 44.0;
-const EXTRA_ROW_HEIGHT: f32 = 36.0;
-const SLIDER_CARD_HEIGHT: f32 = 56.0;
+const CONNECTIVITY_ROW_H: f32 = 48.0;
+const EXTRA_ROW_HEIGHT: f32 = 40.0;
+const SLIDER_CARD_HEIGHT: f32 = 42.0;
 const MEDIA_CARD_HEIGHT: f32 = 58.0;
-const SEGMENT_PILL_HEIGHT: f32 = 30.0;
+const SEGMENT_PILL_HEIGHT: f32 = 34.0;
 const APP_ROW_HEIGHT: f32 = 32.0;
 const OUTPUT_ROW_HEIGHT: f32 = 28.0;
 const OUTPUT_ROW_DETAIL_HEIGHT: f32 = 38.0;
@@ -714,7 +714,7 @@ impl ControlCenterState {
         // Right: Wide Caffeine pill + 2 compact square tiles (Mute, Win Settings)
         let col_gap = 10.0;
         let col_w = (inner_w - col_gap) * 0.5; // 151.0
-        let left_h = CONNECTIVITY_ROW_H * 3.0; // 132.0
+        let left_h = CONNECTIVITY_ROW_H * 3.0;
         let connectivity_card = Rect::new(PANEL_PAD, y, col_w, left_h);
 
         let mut toggles = Vec::with_capacity(4);
@@ -737,7 +737,7 @@ impl ControlCenterState {
         ));
 
         let right_x = PANEL_PAD + col_w + col_gap;
-        let right_top_h = (left_h - col_gap) * 0.5; // 61.0
+        let right_top_h = (left_h - col_gap) * 0.5;
         toggles.push((
             QuickToggleKind::Caffeine,
             Rect::new(right_x, y, col_w, right_top_h),
@@ -763,15 +763,15 @@ impl ControlCenterState {
         );
         y += EXTRA_ROW_HEIGHT + SECTION_GAP;
 
-        // Display slider card (sleek 6px precision track inside generous 18px hit area)
+        // Display slider: one thick capsule, dragged anywhere along it
         let brightness_card = Rect::new(PANEL_PAD, y, inner_w, SLIDER_CARD_HEIGHT);
-        let brightness_track = Rect::new(PANEL_PAD + 40.0, y + 28.0, inner_w - 54.0, 18.0);
+        let brightness_track = brightness_card;
         y += SLIDER_CARD_HEIGHT + SECTION_GAP;
 
         // Sound slider card
         let master_card = Rect::new(PANEL_PAD, y, inner_w, SLIDER_CARD_HEIGHT);
-        let master_mute_btn = Rect::new(PANEL_PAD + 10.0, y + 25.0, 24.0, 24.0);
-        let master_track = Rect::new(PANEL_PAD + 40.0, y + 28.0, inner_w - 54.0, 18.0);
+        let master_mute_btn = Rect::new(PANEL_PAD, y, SLIDER_CARD_HEIGHT, SLIDER_CARD_HEIGHT);
+        let master_track = master_card;
         y += SLIDER_CARD_HEIGHT + SECTION_GAP;
 
         // Adaptive 58px Mini Media Player card with 40x40 album art slot (only shown when media.active == true)
@@ -1466,22 +1466,8 @@ impl ControlCenterState {
             return dl;
         }
 
-        // Left unified Connectivity module card (Wi-Fi, Bluetooth, Focus) with subtle row hairlines
+        // Left unified Connectivity module card (Wi-Fi, Bluetooth, Focus)
         dl.push_solid(layout.connectivity_card, theme.card_bg, theme.card_radius);
-        for row_idx in 1..=2 {
-            let sep_y = layout.connectivity_card.y + row_idx as f32 * CONNECTIVITY_ROW_H;
-            dl.push_solid(
-                Rect::new(
-                    layout.connectivity_card.x + 42.0,
-                    sep_y,
-                    layout.connectivity_card.width - 52.0,
-                    1.0,
-                ),
-                theme.fill(0.06),
-                0.0,
-            );
-        }
-
         for &(kind, rect) in &layout.toggles {
             let active = self.is_toggle_active(kind);
             let hovered = self.hovered == Some(ControlCenterHitTarget::QuickToggle(kind));
@@ -1500,7 +1486,7 @@ impl ControlCenterState {
                 };
                 dl.push_solid(rect, bg, theme.card_radius);
             } else if hovered {
-                dl.push_solid(rect.inset(4.0, 3.0), theme.card_hover_bg, 8.0);
+                dl.push_solid(rect.inset(4.0, 4.0), theme.fill(0.08), 14.0);
             }
 
             let badge_color = if active {
@@ -1510,7 +1496,7 @@ impl ControlCenterState {
             };
             let badge_cx = rect.x + 22.0;
             let badge_cy = rect.center_y();
-            dl.push_circle(badge_cx, badge_cy, 13.0, badge_color);
+            dl.push_circle(badge_cx, badge_cy, 15.0, badge_color);
             let sf_kind = match kind {
                 QuickToggleKind::Wifi => SfIconKind::Wifi,
                 QuickToggleKind::Bluetooth => SfIconKind::Bluetooth,
@@ -1523,25 +1509,21 @@ impl ControlCenterState {
                 theme.text_secondary
             };
             dl.push_icon(
-                Rect::new(badge_cx - 7.0, badge_cy - 7.0, 14.0, 14.0),
+                Rect::new(badge_cx - 8.0, badge_cy - 8.0, 16.0, 16.0),
                 sf_kind,
                 glyph_color,
             );
 
-            let title_y = if kind == QuickToggleKind::Caffeine {
-                rect.y + 13.0
-            } else {
-                rect.y + 6.0
-            };
+            let title_y = rect.center_y() - 16.0;
             let sub_y = title_y + 17.0;
             let has_chevron = matches!(kind, QuickToggleKind::Wifi | QuickToggleKind::Bluetooth);
             let text_w = if has_chevron {
-                rect.width - 62.0
+                rect.width - 65.0
             } else {
-                rect.width - 48.0
+                rect.width - 51.0
             };
             dl.push_text(TextDrawItem::new(
-                Rect::new(rect.x + 42.0, title_y, text_w, 17.0),
+                Rect::new(rect.x + 45.0, title_y, text_w, 17.0),
                 kind.title(),
                 type_scale::LABEL,
                 theme.text_primary,
@@ -1549,7 +1531,7 @@ impl ControlCenterState {
                 TextWeight::SemiBold,
             ));
             dl.push_text(TextDrawItem::new(
-                Rect::new(rect.x + 42.0, sub_y, text_w, 15.0),
+                Rect::new(rect.x + 45.0, sub_y, text_w, 15.0),
                 self.toggle_subtitle(kind),
                 type_scale::CAPTION,
                 theme.text_secondary,
@@ -1594,7 +1576,7 @@ impl ControlCenterState {
         dl.push_icon(
             Rect::new(
                 layout.quick_mute_tile.center_x() - 9.0,
-                layout.quick_mute_tile.y + 12.0,
+                layout.quick_mute_tile.center_y() - 19.0,
                 18.0,
                 18.0,
             ),
@@ -1612,7 +1594,7 @@ impl ControlCenterState {
         dl.push_text(TextDrawItem::new(
             Rect::new(
                 layout.quick_mute_tile.x + 4.0,
-                layout.quick_mute_tile.y + 36.0,
+                layout.quick_mute_tile.center_y() + 4.0,
                 layout.quick_mute_tile.width - 8.0,
                 16.0,
             ),
@@ -1636,7 +1618,7 @@ impl ControlCenterState {
         dl.push_icon(
             Rect::new(
                 layout.quick_settings_tile.center_x() - 9.0,
-                layout.quick_settings_tile.y + 12.0,
+                layout.quick_settings_tile.center_y() - 19.0,
                 18.0,
                 18.0,
             ),
@@ -1646,7 +1628,7 @@ impl ControlCenterState {
         dl.push_text(TextDrawItem::new(
             Rect::new(
                 layout.quick_settings_tile.x + 4.0,
-                layout.quick_settings_tile.y + 36.0,
+                layout.quick_settings_tile.center_y() + 4.0,
                 layout.quick_settings_tile.width - 8.0,
                 16.0,
             ),
@@ -1658,15 +1640,14 @@ impl ControlCenterState {
         ));
 
         // Compact 3-pill quick toggles row: Night Light, Airplane, Hotspot (with SF icons)
-        let extra_pills: [(&str, Rect, bool, ControlCenterHitTarget, SfIconKind, [f32; 4], [f32; 4]); 3] = [
+        let extra_pills: [(&str, Rect, bool, ControlCenterHitTarget, SfIconKind, [f32; 4]); 3] = [
             (
                 "Night",
                 layout.night_light_tile,
                 self.night_light_enabled,
                 ControlCenterHitTarget::NightLightTile,
                 SfIconKind::PrayerMoon,
-                [1.0, 0.62, 0.04, 0.28],
-                theme.warning,
+                [0.80, 0.42, 0.0, 1.0],
             ),
             (
                 "Airplane",
@@ -1674,8 +1655,7 @@ impl ControlCenterState {
                 self.airplane_mode_enabled,
                 ControlCenterHitTarget::AirplaneModeTile,
                 SfIconKind::Airplane,
-                [1.0, 0.45, 0.15, 0.28],
-                theme.hue([1.0, 0.56, 0.25, 1.0]),
+                [0.85, 0.33, 0.05, 1.0],
             ),
             (
                 "Hotspot",
@@ -1683,155 +1663,64 @@ impl ControlCenterState {
                 self.hotspot_enabled,
                 ControlCenterHitTarget::HotspotTile,
                 SfIconKind::Hotspot,
-                [0.19, 0.82, 0.35, 0.26],
-                theme.success,
+                [0.05, 0.52, 0.18, 1.0],
             ),
         ];
-        for (label, rect, active, target, icon_kind, active_bg, active_icon) in extra_pills {
+        for (label, rect, active, target, icon_kind, active_icon) in extra_pills {
             let hov = self.hovered.as_ref() == Some(&target);
+            // On, a pill turns solid white with a tinted glyph.
             let bg = if active {
-                active_bg
+                PILL_ON
             } else if hov {
                 theme.card_hover_bg
             } else {
                 theme.card_bg
             };
-            dl.push_solid(rect, bg, 10.0);
+            dl.push_solid(rect, bg, rect.height * 0.5);
             dl.push_icon(
-                Rect::new(rect.x + 9.0, rect.center_y() - 7.0, 14.0, 14.0),
+                Rect::new(rect.x + 13.0, rect.center_y() - 8.0, 16.0, 16.0),
                 icon_kind,
                 if active {
                     active_icon
                 } else {
-                    theme.text_secondary
+                    theme.text_primary
                 },
             );
             dl.push_text(TextDrawItem::new(
-                Rect::new(rect.x + 25.0, rect.y, rect.width - 31.0, rect.height),
+                Rect::new(rect.x + 34.0, rect.y, rect.width - 40.0, rect.height),
                 label,
                 type_scale::CAPTION,
-                if active {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                },
-                TextAlign::Center,
-                if active {
-                    TextWeight::SemiBold
-                } else {
-                    TextWeight::Medium
-                },
+                if active { SLIDER_INK } else { theme.text_primary },
+                TextAlign::Left,
+                TextWeight::SemiBold,
             ));
         }
 
-        // Display slider card (authentic macOS Sequoia white-capsule slider)
-        dl.push_solid(layout.brightness_card, theme.card_bg, theme.card_radius);
-        dl.push_text(TextDrawItem::new(
-            Rect::new(
-                layout.brightness_card.x + 14.0,
-                layout.brightness_card.y + 6.0,
-                160.0,
-                16.0,
-            ),
-            "Display",
-            type_scale::BODY,
-            theme.text_primary,
-            TextAlign::Left,
-            TextWeight::SemiBold,
-        ));
-        dl.push_text(TextDrawItem::new(
-            Rect::new(
-                layout.brightness_card.right() - 54.0,
-                layout.brightness_card.y + 6.0,
-                40.0,
-                16.0,
-            ),
-            format!("{}%", (self.brightness * 100.0).round() as u32),
-            type_scale::BODY,
-            theme.text_secondary,
-            TextAlign::Right,
-            TextWeight::Regular,
-        ));
-        dl.push_icon(
-            Rect::new(
-                layout.brightness_card.x + 14.0,
-                layout.brightness_card.y + 29.0,
-                16.0,
-                16.0,
-            ),
-            SfIconKind::Brightness,
-            theme.text_primary,
-        );
-        draw_slider(
+        // Display and Sound: thick capsules with the glyph inside the fill
+        draw_capsule_slider(
             &mut dl,
             theme,
             layout.brightness_track,
             self.brightness,
+            SfIconKind::Brightness,
+            format!("{}%", (self.brightness * 100.0).round() as u32),
         );
-
-        // Sound slider card (matching Display icon & macOS Sequoia white-capsule slider)
-        dl.push_solid(layout.master_card, theme.card_bg, theme.card_radius);
-        dl.push_text(TextDrawItem::new(
-            Rect::new(
-                layout.master_card.x + 14.0,
-                layout.master_card.y + 6.0,
-                160.0,
-                16.0,
-            ),
-            "Sound",
-            type_scale::BODY,
-            theme.text_primary,
-            TextAlign::Left,
-            TextWeight::SemiBold,
-        ));
-        dl.push_text(TextDrawItem::new(
-            Rect::new(
-                layout.master_card.right() - 60.0,
-                layout.master_card.y + 6.0,
-                46.0,
-                16.0,
-            ),
-            if self.master_muted {
-                "Muted".to_string()
-            } else {
-                format!("{}%", (self.master_volume * 100.0).round() as u32)
-            },
-            type_scale::BODY,
-            theme.text_secondary,
-            TextAlign::Right,
-            TextWeight::Regular,
-        ));
-        if self.master_muted {
-            dl.push_solid(layout.master_mute_btn, theme.danger_soft, 8.0);
-        }
-        dl.push_icon(
-            Rect::new(
-                layout.master_mute_btn.center_x() - 8.0,
-                layout.master_mute_btn.center_y() - 8.0,
-                16.0,
-                16.0,
-            ),
-            if self.master_muted {
-                SfIconKind::VolumeMuted
-            } else {
-                SfIconKind::VolumeHigh
-            },
-            if self.master_muted {
-                theme.danger
-            } else {
-                theme.text_primary
-            },
-        );
-        let eff_vol = if self.master_muted {
-            0.0
+        let (volume, volume_icon, volume_label) = if self.master_muted {
+            (0.0, SfIconKind::VolumeMuted, "Muted".to_string())
         } else {
-            self.master_volume
+            (
+                self.master_volume,
+                SfIconKind::VolumeHigh,
+                format!("{}%", (self.master_volume * 100.0).round() as u32),
+            )
         };
-        draw_slider(
+        draw_capsule_slider(
             &mut dl,
             theme,
             layout.master_track,
-            eff_vol,
+            volume,
+            volume_icon,
+            volume_label,
         );
 
         // Adaptive Mini Media Player card with 40x40 rounded album art slot (rendered ONLY when media.active == true)
@@ -2001,11 +1890,11 @@ impl ControlCenterState {
                     dl.push_solid(
                         tab_out,
                         if is_sel {
-                            theme.accent_soft
+                            theme.thumb()
                         } else {
-                            theme.card_hover_bg
+                            theme.fill(0.07)
                         },
-                        8.0,
+                        tab_out.height * 0.5,
                     );
                 }
                 dl.push_text(TextDrawItem::new(
@@ -2028,11 +1917,11 @@ impl ControlCenterState {
                     dl.push_solid(
                         tab_in,
                         if is_sel {
-                            theme.accent_soft
+                            theme.thumb()
                         } else {
-                            theme.card_hover_bg
+                            theme.fill(0.07)
                         },
-                        8.0,
+                        tab_in.height * 0.5,
                     );
                 }
                 dl.push_text(TextDrawItem::new(
@@ -2272,21 +2161,17 @@ impl ControlCenterState {
         }
 
         // Scenario Profile 3-option segmented pill (Normal / Work / Gaming)
-        dl.push_solid(layout.scenario_card, theme.card_bg, 10.0);
+        dl.push_solid(layout.scenario_card, theme.card_bg, layout.scenario_card.height * 0.5);
         for &(profile, rect) in &layout.scenario_pills {
             let active = self.scenario_profile == profile;
             let hov = self.hovered == Some(ControlCenterHitTarget::ScenarioProfile(profile));
             if active || hov {
                 let bg = if active {
-                    match profile {
-                        ScenarioProfile::Normal => theme.accent_soft,
-                        ScenarioProfile::Work => [0.37, 0.36, 0.90, 0.30],
-                        ScenarioProfile::Gaming => [0.19, 0.82, 0.35, 0.28],
-                    }
+                    theme.thumb()
                 } else {
-                    theme.card_hover_bg
+                    theme.fill(0.07)
                 };
-                dl.push_solid(rect, bg, 8.0);
+                dl.push_solid(rect, bg, rect.height * 0.5);
             }
             dl.push_text(TextDrawItem::new(
                 rect,
@@ -2307,21 +2192,17 @@ impl ControlCenterState {
         }
 
         // Power Plan 3-option segmented pill (Power Saver / Balanced / Performance)
-        dl.push_solid(layout.power_plan_card, theme.card_bg, 10.0);
+        dl.push_solid(layout.power_plan_card, theme.card_bg, layout.power_plan_card.height * 0.5);
         for &(plan, rect) in &layout.power_plan_pills {
             let active = self.power_plan == plan;
             let hov = self.hovered == Some(ControlCenterHitTarget::PowerPlan(plan));
             if active || hov {
                 let bg = if active {
-                    match plan {
-                        PowerPlanKind::PowerSaver => [0.19, 0.82, 0.35, 0.28],
-                        PowerPlanKind::Balanced => theme.accent_soft,
-                        PowerPlanKind::Performance => [1.0, 0.56, 0.14, 0.30],
-                    }
+                    theme.thumb()
                 } else {
-                    theme.card_hover_bg
+                    theme.fill(0.07)
                 };
-                dl.push_solid(rect, bg, 8.0);
+                dl.push_solid(rect, bg, rect.height * 0.5);
             }
             dl.push_text(TextDrawItem::new(
                 rect,
@@ -2926,6 +2807,65 @@ fn output_device_icon(name: &str, detail: Option<&str>) -> SfIconKind {
     } else {
         SfIconKind::VolumeHigh
     }
+}
+
+/// Fill of a capsule slider and of a switched-on pill, and the ink on top of it.
+const PILL_ON: [f32; 4] = [1.0, 1.0, 1.0, 0.92];
+const SLIDER_INK: [f32; 4] = [0.10, 0.11, 0.14, 1.0];
+
+/// iOS-style slider: the whole capsule is the track, and its glyph and value recolor as the
+/// fill passes under them.
+fn draw_capsule_slider(
+    dl: &mut PopupDrawList,
+    theme: &PopupTheme,
+    track: Rect,
+    value: f32,
+    icon: SfIconKind,
+    label: String,
+) {
+    let v = value.clamp(0.0, 1.0);
+    let r = track.height * 0.5;
+    dl.push_solid(track, theme.card_bg, r);
+    let fill_w = track.width * v;
+    let (fill, ink) = if theme.is_light {
+        (theme.accent, on_color(theme.accent))
+    } else {
+        (PILL_ON, SLIDER_INK)
+    };
+    // Below one capsule height the fill is a growing circle, so it never leaves the track.
+    let fill_h = fill_w.min(track.height);
+    if fill_h > 1.0 {
+        dl.push_solid(
+            Rect::new(track.x, track.center_y() - fill_h * 0.5, fill_w, fill_h),
+            fill,
+            fill_h * 0.5,
+        );
+    }
+    let covered = |x: f32| fill_w >= x - track.x;
+    let icon_rect = Rect::new(track.x + 14.0, track.center_y() - 9.0, 18.0, 18.0);
+    dl.push_icon(
+        icon_rect,
+        icon,
+        if covered(icon_rect.center_x()) { ink } else { theme.text_primary },
+    );
+    // The value stays on whichever side of the fill's edge has room for it.
+    let label_w = 44.0;
+    let end = track.right() - 14.0;
+    let (x, align, color) = if covered(end + 4.0) {
+        (end - label_w, TextAlign::Right, ink)
+    } else if covered(end - label_w - 4.0) {
+        (track.x + fill_w - 12.0 - label_w, TextAlign::Right, ink)
+    } else {
+        (end - label_w, TextAlign::Right, theme.text_primary)
+    };
+    dl.push_text(TextDrawItem::new(
+        Rect::new(x, track.y, label_w, track.height),
+        label,
+        type_scale::BODY,
+        color,
+        align,
+        TextWeight::SemiBold,
+    ));
 }
 
 fn draw_slider(dl: &mut PopupDrawList, theme: &PopupTheme, track: Rect, value: f32) {

@@ -419,6 +419,8 @@ pub mod glass_mode {
     pub const HOLLOW_HAIRLINE: u32 = 1;
     /// Opaque/translucent studio matte surface (skips backdrop capture & blur).
     pub const SOLID_MATTE: u32 = 2;
+    /// iOS-style glass whose curved edge bends the backdrop like a real lens.
+    pub const LENS: u32 = 3;
 }
 
 /// Uniform buffer payload for `liquid_glass.wgsl` (16-byte aligned, 112 bytes total).
@@ -508,6 +510,8 @@ pub mod quad_flags {
     pub const TEXTURED: u32 = 1 << 0;
     pub const GLOSSY_SHEEN: u32 = 1 << 1;
     pub const SDF_CIRCLE: u32 = 1 << 2;
+    /// The border is a glass edge lit from the upper left instead of an even stroke.
+    pub const GLASS_RIM: u32 = 1 << 3;
 }
 
 /// Instanced UI quad payload for `dock_ui.wgsl` (16-byte aligned, 80 bytes total).

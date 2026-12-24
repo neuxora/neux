@@ -283,6 +283,21 @@ impl PopupDrawList {
         });
     }
 
+    /// Gives every resting or hovered card the lens theme's lit edge. Quad 0 is the panel itself.
+    pub fn add_glass_rims(&mut self, theme: &PopupTheme) {
+        if !theme.glass_rims {
+            return;
+        }
+        let cards = [theme.card_bg, theme.card_hover_bg, theme.input_bg, theme.thumb()];
+        for q in self.quads.iter_mut().skip(1) {
+            if q.border_width == 0.0 && q.size[1] >= 18.0 && cards.contains(&q.color) {
+                q.border_width = 1.0;
+                q.border_color = [1.0, 1.0, 1.0, 0.46];
+                q.flags |= quad_flags::GLASS_RIM;
+            }
+        }
+    }
+
     pub fn push_circle(&mut self, cx: f32, cy: f32, radius: f32, color: [f32; 4]) {
         self.quads.push(UiQuad {
             pos: [cx - radius, cy - radius],
@@ -364,6 +379,8 @@ pub(crate) fn on_color(color: [f32; 4]) -> [f32; 4] {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PopupTheme {
     pub is_light: bool,
+    /// Cards and buttons catch the light on their edges like the lens glass around them.
+    pub glass_rims: bool,
     pub surface_bg: [f32; 4],
     /// Near-opaque surface for tooltips and menus floating above a popup.
     pub overlay_bg: [f32; 4],
@@ -433,9 +450,10 @@ impl PopupTheme {
         };
         Self {
             is_light,
+            glass_rims: cfg.theme.is_lens(),
             surface_bg: with_alpha(surface, 0.94),
             overlay_bg: with_alpha(surface, 0.97),
-            card_bg: wash(is_light, 0.065),
+            card_bg: wash(is_light, if cfg.theme.is_lens() { 0.09 } else { 0.065 }),
             card_hover_bg: wash(is_light, 0.12),
             card_border: wash(is_light, 0.0),
             input_bg: if is_light {
@@ -454,14 +472,23 @@ impl PopupTheme {
             danger_soft: with_alpha(danger, 0.22),
             success: hue([0.24, 0.84, 0.44, 1.0]),
             warning: hue([1.0, 0.72, 0.22, 1.0]),
-            corner_radius: 20.0,
-            card_radius: 12.0,
+            corner_radius: 26.0,
+            card_radius: 18.0,
         }
     }
 
     /// Neutral translucent fill for tracks, badges and quiet buttons.
     pub fn fill(&self, alpha: f32) -> [f32; 4] {
         wash(self.is_light, alpha)
+    }
+
+    /// Raised thumb of a segmented control or selected row.
+    pub fn thumb(&self) -> [f32; 4] {
+        if self.is_light {
+            [1.0, 1.0, 1.0, 0.85]
+        } else {
+            self.fill(0.20)
+        }
     }
 
     /// Adapt a pastel hue used for text or glyphs to this theme's surface.

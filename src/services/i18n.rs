@@ -584,6 +584,7 @@ define_strings! {
     page_default,
 
     // Dock themes
+    theme_liquid_glass,
     theme_tahoe_clear,
     theme_tahoe_frosted,
     theme_obsidian_glass,
@@ -1147,6 +1148,7 @@ pub(crate) const EN: Strings = Strings {
     page_default: "Page",
 
     // Dock themes
+    theme_liquid_glass: "Liquid Glass",
     theme_tahoe_clear: "Tahoe Clear",
     theme_tahoe_frosted: "Tahoe Frosted",
     theme_obsidian_glass: "Obsidian",
@@ -1710,6 +1712,7 @@ pub(crate) const ID: Strings = Strings {
     page_default: "Halaman",
 
     // Dock themes
+    theme_liquid_glass: "Liquid Glass",
     theme_tahoe_clear: "Tahoe Jernih",
     theme_tahoe_frosted: "Tahoe Embun",
     theme_obsidian_glass: "Obsidian",
