@@ -252,10 +252,10 @@ fn push_button(
 }
 
 // ============================================================================
-// 1. LUCENT HORIZONTAL MEDIA + LYRICS PLAYER (width 460)
+// 1. LUCENT HORIZONTAL MEDIA + LYRICS PLAYER (width 600)
 // ============================================================================
 
-/// Build the sleek 460px horizontal Lucent Media + Lyrics Player layout for the
+/// Build the sleek 600px horizontal Lucent Media + Lyrics Player layout for the
 /// floating draggable detached window (with a top-right Dock-Back button).
 pub fn build_detached_media_layout(
     model: &WidgetPopupModel,
@@ -273,33 +273,109 @@ fn build_media_bento(
     build_media_layout_inner(model, theme, cursor_local, false)
 }
 
-fn select_focus_lyrics<'a>(items: &'a [PopupItem]) -> Vec<(&'a PopupItem, bool)> {
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let is_item_active = |item: &PopupItem| -> bool {
-        item.badge.as_deref() == Some("NOW") || item.accent_rgba.is_some()
-    };
-    if let Some(active_idx) = items.iter().position(is_item_active) {
-        let mut out = Vec::with_capacity(3);
-        if active_idx > 0 {
-            out.push((&items[active_idx - 1], false));
-        }
-        out.push((&items[active_idx], true));
-        if active_idx + 1 < items.len() {
-            out.push((&items[active_idx + 1], false));
-        }
-        out
-    } else {
-        items
-            .iter()
-            .take(3)
-            .enumerate()
-            .map(|(i, item)| (item, i == 0))
-            .collect()
+/// Rough advance of a character in ems, on the wide side so a wrapped line never needs an ellipsis.
+fn char_ems(c: char) -> f32 {
+    match c {
+        ' ' => 0.30,
+        'i' | 'j' | 'l' | 'I' | 'f' | 't' | 'r' | '.' | ',' | '\'' | '’' | '!' | '|' | ':' | ';'
+        | '(' | ')' | '[' | ']' => 0.42,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' | '—' | '…' => 0.98,
+        'A'..='Z' => 0.76,
+        c if (c as u32) >= 0x1100 && !(0x2000..0x2E80).contains(&(c as u32)) => 1.04,
+        _ => 0.64,
     }
 }
 
+/// Break `text` into lines no wider than `width`: between words, or between CJK characters.
+fn wrap_to_width(text: &str, font_size: f32, width: f32) -> Vec<String> {
+    let max = width / font_size;
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0.0;
+    // Where the line may be broken: byte offset after the last space or CJK character.
+    let mut break_at = 0;
+    for c in text.trim().chars() {
+        let ems = char_ems(c);
+        if used + ems > max && c != ' ' && !line.is_empty() {
+            let rest = line.split_off(if break_at > 0 { break_at } else { line.len() });
+            lines.push(line.trim_end().to_string());
+            used = rest.chars().map(char_ems).sum();
+            line = rest;
+            break_at = 0;
+        }
+        line.push(c);
+        used += ems;
+        if c == ' ' || ems > 1.0 {
+            break_at = line.len();
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+/// A lyric with its lines, font size and whether it is being sung.
+struct LyricBlock<'a> {
+    item: &'a PopupItem,
+    lines: Vec<String>,
+    size: f32,
+    active: bool,
+}
+
+const LYRIC_GAP: f32 = 9.0;
+
+impl LyricBlock<'_> {
+    fn line_h(&self) -> f32 {
+        (self.size * 1.4).round()
+    }
+    fn height(&self) -> f32 {
+        self.line_h() * self.lines.len() as f32
+    }
+}
+
+/// The lyric being sung, always in full, with as many of its neighbours as fit in `height`.
+fn fit_lyrics(items: &[PopupItem], width: f32, height: f32) -> Vec<LyricBlock<'_>> {
+    let Some(first) = items.first() else {
+        return Vec::new();
+    };
+    let now = items
+        .iter()
+        .position(|i| i.badge.as_deref() == Some("NOW") || i.accent_rgba.is_some())
+        .unwrap_or(0);
+    fn block(item: &PopupItem, size: f32, active: bool, width: f32) -> LyricBlock<'_> {
+        LyricBlock { item, lines: wrap_to_width(&item.title, size, width), size, active }
+    }
+    let sung = items.get(now).unwrap_or(first);
+    let active = [type_scale::TITLE, type_scale::LABEL, type_scale::BODY]
+        .into_iter()
+        .map(|size| block(sung, size, true, width))
+        .find(|b| b.height() <= height)
+        .unwrap_or_else(|| block(sung, type_scale::CAPTION, true, width));
+
+    let mut left = height - active.height();
+    let mut out = vec![active];
+    let mut after = items[now + 1..].iter();
+    let mut before = items[..now].iter().rev();
+    let (mut more_after, mut more_before) = (true, true);
+    while more_after || more_before {
+        for (is_after, more) in [(true, &mut more_after), (false, &mut more_before)] {
+            if !*more {
+                continue;
+            }
+            let next = if is_after { after.next() } else { before.next() };
+            let fitting = next
+                .map(|item| block(item, type_scale::BODY, false, width))
+                .filter(|b| b.height() + LYRIC_GAP <= left);
+            match fitting {
+                Some(b) => {
+                    left -= b.height() + LYRIC_GAP;
+                    out.insert(if is_after { out.len() } else { 0 }, b);
+                }
+                None => *more = false,
+            }
+        }
+    }
+    out
+}
 fn build_media_layout_inner(
     model: &WidgetPopupModel,
     theme: &PopupTheme,
@@ -307,10 +383,9 @@ fn build_media_layout_inner(
     is_detached: bool,
 ) -> WidgetPopupLayout {
     // 1:1 Neux Dynamic Island Music Page layout:
-    // - 2-column split (460x142) when synced lyrics exist: Left player | Right 3-line lyrics
+    // - 2-column split (600x184) when synced lyrics exist: Left player | Right wrapped lyrics
     // - Single-column (320x142) when no synced lyrics exist
     const PAD: f32 = 16.0;
-    const TOTAL_H: f32 = 142.0;
     let accent = model.accent_rgba;
 
     let progress_item = model.sections.first().and_then(|s| s.items.first());
@@ -337,21 +412,17 @@ fn build_media_layout_inner(
         .map(|i| i.action.clone())
         .unwrap_or(WidgetAction::Seek(progress));
 
-    let focus_lyrics = model
-        .sections
-        .get(1)
-        .map(|s| select_focus_lyrics(&s.items))
-        .unwrap_or_default();
-    let split = !focus_lyrics.is_empty();
-    let w = if split { 460.0 } else { 320.0 };
-    let split_x = if split { w * 0.52 } else { w };
+    let lyrics = model.sections.get(1).map_or(&[][..], |s| &s.items);
+    let split = !lyrics.is_empty();
+    let (w, total_h) = if split { (600.0, 184.0) } else { (320.0, 142.0) };
+    let split_x = if split { 264.0 } else { w };
     let col_left = PAD;
     let col_right = if split { split_x - 14.0 } else { w - PAD };
     let col_w = (col_right - col_left).max(160.0);
 
-    let mut dl = PopupDrawList::new(w, TOTAL_H);
+    let mut dl = PopupDrawList::new(w, total_h);
     let mut hit_targets = Vec::new();
-    push_obsidian_shell(&mut dl, w, TOTAL_H, theme);
+    push_obsidian_shell(&mut dl, w, total_h, theme);
 
     // Top-right borderless PopOut / CloseX button
     let detach_size = 24.0;
@@ -360,13 +431,7 @@ fn build_media_layout_inner(
     if detach_hov {
         dl.push_solid(detach_rect, theme.card_hover_bg, 7.0);
     }
-    let detach_icon_color = if is_detached {
-        if detach_hov {
-            theme.hue(lift_color(accent, 0.25, 1.0))
-        } else {
-            theme.hue(accent)
-        }
-    } else if detach_hov {
+    let detach_icon_color = if detach_hov {
         theme.text_primary
     } else {
         theme.text_secondary
@@ -390,9 +455,11 @@ fn build_media_layout_inner(
         action: WidgetAction::Trigger("toggle_detach".into()),
     });
 
-    // ---- Row 1: Dynamic Island top-left 54x54 rounded album art + Bold Title & Muted Artist
-    let art_size = 54.0;
-    let art_rect = Rect::new(col_left, 14.0, art_size, art_size);
+    // ---- Row 1: rounded album art + Bold Title & Muted Artist
+    let (art_size, art_y, seek_cy, ctrl_cy) =
+        if split { (72.0, 18.0, 114.0, 150.0) } else { (54.0, 14.0, 84.0, 115.0) };
+    let art_rect = Rect::new(col_left, art_y, art_size, art_size);
+    let title_y = art_rect.center_y() - 19.0;
     dl.push_solid(art_rect, with_alpha(accent, 0.20), 10.0);
 
     let text_l = art_rect.right() + 12.0;
@@ -404,7 +471,7 @@ fn build_media_layout_inner(
         model.title.clone()
     };
     dl.push_text(TextDrawItem::new(
-        Rect::new(text_l, 22.0, text_w, 20.0),
+        Rect::new(text_l, title_y, text_w, 20.0),
         title_text,
         type_scale::TITLE,
         theme.text_primary,
@@ -413,7 +480,7 @@ fn build_media_layout_inner(
     ));
     if let Some(sub) = &model.subtitle {
         dl.push_text(TextDrawItem::new(
-            Rect::new(text_l, 43.0, text_w, 18.0),
+            Rect::new(text_l, title_y + 21.0, text_w, 18.0),
             sub.clone(),
             type_scale::BODY,
             theme.text_secondary,
@@ -423,7 +490,6 @@ fn build_media_layout_inner(
     }
 
     // ---- Row 2: Dynamic Island single-line inline seek row (`01:24 [thick 5px white pill] 03:48`)
-    let seek_cy = 84.0;
     let time_w = 34.0;
     dl.push_text(TextDrawItem::new(
         Rect::new(col_left, seek_cy - 8.0, time_w, 16.0),
@@ -487,7 +553,6 @@ fn build_media_layout_inner(
     let play_action = find_footer_action("play_pause", WidgetAction::Trigger("play_pause".into()));
     let next_action = find_footer_action("next", WidgetAction::Trigger("next".into()));
 
-    let ctrl_cy = 115.0;
     let ctrl_h = 28.0;
     let side_w = 30.0;
     let play_w = 34.0;
@@ -568,46 +633,37 @@ fn build_media_layout_inner(
         action: next_action,
     });
 
-    // ---- Right Column: Dynamic Island 2-column synced lyrics split
+    // ---- Right Column: synced lyrics, wrapped so that none is cut off
     if split {
         let rl = split_x + 12.0;
-        let rw = (w - PAD - rl).max(100.0);
-        let total_lyr_h: f32 = focus_lyrics
-            .iter()
-            .map(|&(_, active)| if active { 26.0 } else { 19.0 })
-            .sum::<f32>()
-            + (focus_lyrics.len().saturating_sub(1)) as f32 * 5.0;
-        let mut ly = ((TOTAL_H - total_lyr_h) * 0.5).max(34.0);
-        for (item, is_active) in focus_lyrics {
-            let line_h = if is_active { 26.0 } else { 19.0 };
-            let row_rect = Rect::new(rl, ly, rw, line_h);
+        let rw = detach_rect.x - 4.0 - rl;
+        let blocks = fit_lyrics(lyrics, rw - 8.0, total_h - PAD * 2.0);
+        let used = blocks.iter().map(LyricBlock::height).sum::<f32>()
+            + blocks.len().saturating_sub(1) as f32 * LYRIC_GAP;
+        let mut ly = (total_h - used) * 0.5;
+        for b in blocks {
+            let row_rect = Rect::new(rl, ly, rw, b.height());
             if is_hovered(row_rect, cursor_local) {
                 dl.push_solid(row_rect, theme.card_hover_bg, 6.0);
             }
-            dl.push_text(TextDrawItem::new(
-                row_rect.inset(4.0, 0.0),
-                item.title.clone(),
-                if is_active { type_scale::TITLE } else { type_scale::BODY },
-                if is_active {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                },
-                TextAlign::Left,
-                if is_active {
-                    TextWeight::Bold
-                } else {
-                    TextWeight::Regular
-                },
-            ));
+            let line_h = b.line_h();
+            for (i, line) in b.lines.iter().enumerate() {
+                dl.push_text(TextDrawItem::new(
+                    Rect::new(rl + 4.0, ly + i as f32 * line_h, rw - 8.0, line_h),
+                    line.clone(),
+                    b.size,
+                    if b.active { theme.text_primary } else { theme.text_muted },
+                    TextAlign::Left,
+                    if b.active { TextWeight::Bold } else { TextWeight::Regular },
+                ));
+            }
             hit_targets.push(WidgetHitTarget {
                 rect: row_rect,
-                action: item.action.clone(),
+                action: b.item.action.clone(),
             });
-            ly += line_h + 5.0;
+            ly += b.height() + LYRIC_GAP;
         }
     }
-
     WidgetPopupLayout {
         draw_list: dl,
         hit_targets,
@@ -2164,7 +2220,7 @@ mod tests {
     }
 
     #[test]
-    fn media_bento_460px_horizontal_player_and_detached_layout() {
+    fn media_bento_horizontal_player_and_detached_layout() {
         let mut mw = MediaWidget::default();
         mw.track = MediaTrack {
             title: "Midnight City".into(),
@@ -2183,10 +2239,10 @@ mod tests {
         let theme = PopupTheme::default();
         let layout = build_widget_bento_layout(&model, &theme, None);
 
-        assert_eq!(layout.draw_list.size[0], 460.0);
+        assert_eq!(layout.draw_list.size, [600.0, 184.0]);
         let art = layout.use_media_album_art_rect.expect("album art rect");
-        assert_eq!(art.width, 54.0);
-        assert_eq!(art.height, 54.0);
+        assert_eq!(art.width, 72.0);
+        assert_eq!(art.height, 72.0);
 
         // Borderless vector transport glyphs + PopOut button
         let icon_kinds: Vec<SfIconKind> = layout.draw_list.icons.iter().map(|i| i.kind).collect();
@@ -2223,14 +2279,55 @@ mod tests {
         assert!(actions.contains(&&WidgetAction::Trigger("next".into())));
         assert!(actions.contains(&&WidgetAction::Trigger("toggle_detach".into())));
 
-        // Detached floating layout shares the 460px Dynamic Island split architecture + CloseX button
+        // Detached floating layout shares the split architecture + CloseX button
         let detached = build_detached_media_layout(&model, &theme, None);
-        assert_eq!(detached.draw_list.size[0], 460.0);
+        assert_eq!(detached.draw_list.size, [600.0, 184.0]);
         assert!(detached
             .hit_targets
             .iter()
             .any(|t| t.action == WidgetAction::Trigger("toggle_detach".into())));
         assert_every_target_hits_its_action(&detached);
+    }
+
+    #[test]
+    fn lyrics_wrap_in_full_and_no_line_is_wider_than_its_column() {
+        use crate::text::{FontWeight, TextRasterizer, TextStyle};
+        let lines = [
+            "But I still remember every single word you whispered when WE WERE YOUNG, MAMMA MIA",
+            "Look and see her eyes, they glow",
+            "夢ならばどれほどよかったでしょう未だにあなたのことを夢にみる",
+            "Cinta ini membunuhku, dan aku tak pernah bisa melupakanmu sampai kapan pun juga",
+        ];
+        let items: Vec<PopupItem> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let mut item = PopupItem::new(format!("{i}"), *l, WidgetAction::Click);
+                item.badge = (i == 2).then(|| "NOW".to_string());
+                item
+            })
+            .collect();
+        let squash = |s: &str| s.replace(' ', "");
+        let mut text = TextRasterizer::new().expect("text");
+        for now in 0..lines.len() {
+            let mut items = items.clone();
+            for (i, item) in items.iter_mut().enumerate() {
+                item.badge = (i == now).then(|| "NOW".to_string());
+            }
+            let blocks = fit_lyrics(&items, 256.0, 152.0);
+            assert!(blocks.iter().any(|b| b.active && b.item.title == lines[now]));
+            let used = blocks.iter().map(LyricBlock::height).sum::<f32>()
+                + (blocks.len() - 1) as f32 * LYRIC_GAP;
+            assert!(used <= 152.0, "{used}");
+            for b in &blocks {
+                assert_eq!(squash(&b.lines.concat()), squash(&b.item.title));
+                for line in &b.lines {
+                    let weight = if b.active { FontWeight::Bold } else { FontWeight::Regular };
+                    let (w, _) = text.measure(line, &TextStyle::new(b.size).weight(weight));
+                    assert!(w <= 256.0, "{line} is {w} wide");
+                }
+            }
+        }
     }
 
     #[test]

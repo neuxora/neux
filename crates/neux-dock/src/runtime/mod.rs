@@ -196,7 +196,7 @@ struct PopupFrame {
 }
 
 /// Live floating, draggable DirectComposition Liquid Glass window hosting the
-/// detached horizontal Media + Synced Lyrics player (`460px` wide).
+/// detached horizontal Media + Synced Lyrics player.
 struct DetachedMediaSurface {
     window: NativeWindow,
     hwnd: isize,
@@ -210,6 +210,11 @@ struct DetachedMediaSurface {
     width_px: u32,
     height_px: u32,
     logical_size: [f32; 2],
+    /// What is behind the window now, and where and when it was captured.
+    backdrop: Option<DesktopBackdrop>,
+    backdrop_pos: (i32, i32),
+    backdrop_at: Instant,
+    over_light: bool,
     open_anim: f32,
     open_vel: f32,
     cursor_local_logical: Option<[f32; 2]>,

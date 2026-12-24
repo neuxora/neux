@@ -925,7 +925,8 @@ pub fn popup_material(
     if !frosted {
         extra.mode = glass_mode::SOLID_MATTE;
     }
-    if let Some(pal) = ambient {
+    // The lens stays clear: album colors would cloud it.
+    if let Some(pal) = ambient.filter(|_| !config.theme.is_lens()) {
         extra.ambient_strength = 0.24;
         extra.ambient_stop0 = pal.primary;
         extra.ambient_stop1 = pal.secondary;

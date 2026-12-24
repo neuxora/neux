@@ -615,9 +615,9 @@ pub fn capture_screen_region_bgra(
 
 /// One monitor's desktop as it looked when a popup opened, so the popup can frost whatever lies
 /// behind it even after it resizes in place, without ever capturing itself.
-// ponytail: a still image; motion behind an open popup does not show. Re-capture on a timer if
-// that ever matters, but only while the window is excluded from capture.
-#[derive(Clone)]
+// ponytail: a still image; motion behind an open popup does not show. The detached music player, which stays
+// open, re-captures on a timer instead.
+#[derive(Clone, PartialEq)]
 pub struct DesktopBackdrop {
     shrink: i32,
     width: u32,

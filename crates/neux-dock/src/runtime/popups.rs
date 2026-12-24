@@ -4,14 +4,37 @@ use super::*;
 const PREVIEW_THUMB_TEX_NAMESPACE: u64 = 0x5052_5657_0000_0000;
 const PREVIEW_REFRESH_INTERVAL_MS: u64 = 500;
 /// All of a backdrop, for `themes::backdrop_is_light`.
-const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+pub(super) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const POPUP_CLOSE_SECS: f32 = 0.16;
 
 impl DockApp {
+    /// Resize the open popup of widget `wid` when its content changed size.
+    pub(super) fn fit_widget_popup(&mut self, wid: String) {
+        let Some(model) = self.widgets.build_popup(&wid) else {
+            return;
+        };
+        let theme = PopupTheme::from_glass_config(&self.config.glass);
+        let new = build_widget_bento_layout(&model, &theme, None).draw_list.size;
+        let cur = self.popups.state().widget_size;
+        if (new[0] - cur[0]).abs() <= 1.0 && (new[1] - cur[1]).abs() <= 1.0 {
+            return;
+        }
+        self.popups.state_mut().widget_size = new;
+        if let Some((anchor, mon_rect)) = self.popup_anchor_ctx {
+            let kind = PopupKind::Widget(wid);
+            self.popups
+                .open_at(kind, self.config.edge, anchor, mon_rect, Instant::now());
+        }
+    }
+
     pub(super) fn sync_secondary_windows(&mut self) {
         let Some(gpu) = self.gpu.clone() else {
             return;
         };
+        // Lyrics can arrive, or go with the next song, while the player is open.
+        if matches!(self.popups.active_kind(), Some(PopupKind::Widget(w)) if w == "media") {
+            self.fit_widget_popup("media".to_string());
+        }
 
         // 1. Live Interactive Popup window
         if let (Some(kind), Some(placement)) = (
@@ -246,6 +269,10 @@ impl DockApp {
                                         width_px: win_w,
                                         height_px: win_h,
                                         logical_size: desired_size,
+                                        backdrop: None,
+                                        backdrop_pos: (win_x, win_y),
+                                        backdrop_at: Instant::now(),
+                                        over_light: false,
                                         open_anim: prev_open_anim,
                                         open_vel: 0.0,
                                         cursor_local_logical: None,

@@ -701,6 +701,11 @@ fn render_all_9_popups_visual_qa() {
     };
     let dl = cc.build_draw_list(&theme);
     qa.render_draw_list_to_png(&out_dir.join("02_control_center.png"), &dl, None, None, None);
+    let mut cc = cc;
+    cc.page = neux_dock::popups::control_center::ControlCenterPage::Wifi;
+    cc.wifi_needs_location_permission = true;
+    let dl = cc.build_draw_list(&theme);
+    qa.render_draw_list_to_png(&out_dir.join("02b_wifi.png"), &dl, None, None, None);
 
     // 3. Calendar (640x430 2-column month grid + agenda + quick add)
     let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
@@ -804,6 +809,13 @@ fn render_all_9_popups_visual_qa() {
         Some(media_ambient),
     );
 
+    // A long lyric wraps instead of being cut off.
+    let mut long = media_model.clone();
+    long.sections[1].items[2].title =
+        "But I still remember every single word you whispered to me when we were young".into();
+    let long_layout = build_detached_media_layout(&long, &theme, None);
+    qa.render_draw_list_to_png(&out_dir.join("06b_media_long.png"), &long_layout.draw_list, None, None, Some(media_ambient));
+
     // 7. Prayer Times (380px wide)
     let prayer_model = widgets.build_popup("prayer").expect("prayer popup");
     let prayer_layout = build_widget_bento_layout(&prayer_model, &theme, None);
@@ -872,6 +884,12 @@ fn render_all_9_popups_visual_qa() {
     spotlight.set_query("c");
     let spot_dl = spotlight.build_draw_list(&theme);
     qa.render_draw_list_to_png(&out_dir.join("12_spotlight.png"), &spot_dl, None, None, None);
+    let mut dev_model = sys_model.clone();
+    dev_model.widget_id = "dev".into();
+    dev_model.sections[0].items[0].subtitle = Some("3 modified · ↑2 ↓1".into());
+    dev_model.sections[0].items[1].subtitle = Some("At 09:00 → Open Mail".into());
+    let dev_layout = build_widget_bento_layout(&dev_model, &theme, None);
+    qa.render_draw_list_to_png(&out_dir.join("12b_arrows.png"), &dev_layout.draw_list, None, None, None);
 
     // 13. Gaming Hub 4-column visual icon grid (380px wide)
     let games_model = widgets.build_popup("games").expect("games popup");

@@ -220,32 +220,7 @@ impl DockApp {
                                     if self.popups.active_kind()
                                         == Some(&PopupKind::Widget(wid.clone()))
                                     {
-                                        if let Some(updated_model) = self.widgets.build_popup(&wid)
-                                        {
-                                            let updated_layout = build_widget_bento_layout(
-                                                &updated_model,
-                                                &popup_theme,
-                                                Some([lx, ly]),
-                                            );
-                                            let new_size = updated_layout.draw_list.size;
-                                            let cur_size = self.popups.state().widget_size;
-                                            if (new_size[0] - cur_size[0]).abs() > 1.0
-                                                || (new_size[1] - cur_size[1]).abs() > 1.0
-                                            {
-                                                self.popups.state_mut().widget_size = new_size;
-                                                if let Some((anchor, mon_rect)) =
-                                                    self.popup_anchor_ctx
-                                                {
-                                                    self.popups.open_at(
-                                                        PopupKind::Widget(wid),
-                                                        self.config.edge,
-                                                        anchor,
-                                                        mon_rect,
-                                                        Instant::now(),
-                                                    );
-                                                }
-                                            }
-                                        }
+                                        self.fit_widget_popup(wid);
                                     }
                                 }
                             }

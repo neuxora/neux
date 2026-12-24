@@ -1,5 +1,8 @@
+use super::popups::WHOLE;
 use super::*;
 
+/// How often the detached player looks at what is behind it while it stays put.
+const DETACHED_BACKDROP_INTERVAL: Duration = Duration::from_millis(100);
 const SWITCHER_FADE_SECS: f32 = 0.12;
 
 /// Windows Settings -> Accessibility -> Animation effects.
@@ -62,24 +65,59 @@ impl DockApp {
         let panel_w_px = dm.logical_size[0] * scale;
         let panel_h_px = dm.logical_size[1] * scale;
 
-        let popup_theme = PopupTheme::from_glass_config(&self.config.glass);
+        // It stays open and moves around, so it keeps looking at what is behind it. That needs the
+        // window left out of captures, or the glass would show itself.
+        if self.config.hide_from_capture && themes::popup_uses_backdrop(self.config.glass.theme) {
+            let pos = (dm.x_px, dm.y_px);
+            if dm.backdrop.is_none()
+                || dm.backdrop_pos != pos
+                || dm.backdrop_at.elapsed() >= DETACHED_BACKDROP_INTERVAL
+            {
+                dm.backdrop_pos = pos;
+                dm.backdrop_at = Instant::now();
+                let (w, h) = (dm.width_px, dm.height_px);
+                let behind = crate::shell::ScreenRect {
+                    left: pos.0,
+                    top: pos.1,
+                    right: pos.0 + w as i32,
+                    bottom: pos.1 + h as i32,
+                };
+                let shrink = themes::backdrop_shrink(self.config.glass.theme);
+                let seen = DesktopBackdrop::capture(behind, shrink);
+                if seen.is_some() && seen != dm.backdrop {
+                    if let Some(bd) = &seen {
+                        let (bw, bh, px) = bd.crop(0, 0, w, h);
+                        let ink = dm.backdrop.is_some().then_some(dm.over_light);
+                        dm.over_light = themes::backdrop_is_light(&px, bw, bh, WHOLE, ink);
+                        dm.glass.upload_backdrop_bgra(gpu, bw, bh, &px);
+                    }
+                    dm.backdrop = seen;
+                }
+            }
+        } else {
+            dm.backdrop = None;
+            dm.over_light = false;
+        }
+
+        let glass_cfg = self.config.glass.over(dm.over_light);
+        let popup_theme = PopupTheme::from_glass_config(&glass_cfg);
         let cursor_popup_local = dm
             .cursor_local_logical
             .map(|[cx, cy]| [cx - POPUP_SHADOW_PAD_LOGICAL, cy - POPUP_SHADOW_PAD_LOGICAL]);
         let layout = build_detached_media_layout(&model, &popup_theme, cursor_popup_local);
-        let dl = &layout.draw_list;
+        let mut dl = layout.draw_list.clone();
+        dl.add_glass_rims(&popup_theme);
 
-        // Stays open for hours and moves around, so a captured backdrop would go stale: matte.
         let open_alpha = dm.open_anim.clamp(0.0, 1.0);
         let (mut glass_params, extra) = themes::popup_material(
-            &self.config.glass,
+            &glass_cfg,
             res_px,
             [pad_px, pad_px],
             [panel_w_px, panel_h_px],
             popup_theme.corner_radius * scale,
             scale,
-            false,
-            None,
+            dm.backdrop.is_some(),
+            Some(self.media_ambient_palette),
         );
         glass_params.opacity *= open_alpha;
         glass_params.shadow_strength *= open_alpha;
