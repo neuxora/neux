@@ -567,10 +567,15 @@ pub fn run() -> Result<(), String> {
         let mut msg = MSG::default();
         loop {
             let animating = APP.with(|cell| {
-                cell.try_borrow()
-                    .ok()
-                    .and_then(|b| b.as_ref().map(|app| app.anim_timer_active))
-                    .unwrap_or(false)
+                let Ok(mut borrow) = cell.try_borrow_mut() else {
+                    return false;
+                };
+                let Some(app) = borrow.as_mut().filter(|app| app.anim_timer_active) else {
+                    return false;
+                };
+                // A frame follows the drain below, so TIMER_ANIM must not draw one as well.
+                app.last_render_end = Instant::now();
+                true
             });
             if animating {
                 let mut quit = false;
@@ -586,32 +591,15 @@ pub fn run() -> Result<(), String> {
                     break;
                 }
                 let t0 = Instant::now();
-                let (rendered, high_fps) = APP.with(|cell| {
-                    let Ok(mut borrow) = cell.try_borrow_mut() else {
-                        return (false, false);
-                    };
-                    let Some(app) = borrow.as_mut() else {
-                        return (false, false);
-                    };
-                    if app.anim_timer_active {
-                        app.tick_eyedropper();
-                        app.render_frame();
-                        (true, app.needs_high_fps())
-                    } else {
-                        (false, false)
-                    }
+                let interval = APP.with(|cell| {
+                    let mut borrow = cell.try_borrow_mut().ok()?;
+                    let app = borrow.as_mut().filter(|app| app.anim_timer_active)?;
+                    app.tick_eyedropper();
+                    app.render_frame();
+                    Some(app.frame_interval())
                 });
-                // Pace frames cleanly: ~120 FPS (8ms) during spring/morph motion,
-                // ~60 FPS (16ms) during steady background equalizer/lyrics (never spin at 250+ FPS).
-                if rendered {
-                    let target = if high_fps {
-                        std::time::Duration::from_millis(8)
-                    } else {
-                        std::time::Duration::from_millis(16)
-                    };
-                    if let Some(rem) = target.checked_sub(t0.elapsed()) {
-                        std::thread::sleep(rem);
-                    }
+                if let Some(rem) = interval.and_then(|i| i.checked_sub(t0.elapsed())) {
+                    std::thread::sleep(rem);
                 }
             } else {
                 if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {

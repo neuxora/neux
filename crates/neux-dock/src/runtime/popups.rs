@@ -821,16 +821,16 @@ impl DockApp {
             ];
             for app_icon in &dl.app_icons {
                 let tex_id = hash_str_u64(&app_icon.app_key);
-                let icon = if let Some(cached) = self.icon_cache.get(&app_icon.app_key) {
-                    cached
-                } else {
-                    let extracted = icons::extract_app_icon_64(&app_icon.exe_path, None)
-                        .unwrap_or_else(|| icons::generate_fallback_icon(64, accent_bgra));
-                    self.icon_cache
-                        .insert(app_icon.app_key.clone(), extracted.clone());
-                    extracted
-                };
                 if !pw.ui.has_texture(tex_id) {
+                    let icon = if let Some(cached) = self.icon_cache.get(&app_icon.app_key) {
+                        cached
+                    } else {
+                        let extracted = icons::extract_app_icon_64(&app_icon.exe_path, None)
+                            .unwrap_or_else(|| icons::generate_fallback_icon(64, accent_bgra));
+                        self.icon_cache
+                            .insert(app_icon.app_key.clone(), extracted.clone());
+                        extracted
+                    };
                     pw.ui.upload_texture_bgra(
                         gpu,
                         tex_id,

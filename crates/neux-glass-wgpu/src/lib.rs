@@ -154,7 +154,12 @@ impl GpuContext {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("neux_shared_gpu_device"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                required_limits: wgpu::Limits {
+                    // DX12 allocates this many 32-byte descriptors up front; the 1M default is a
+                    // 30 MB block. Every texture and uniform we bind takes one.
+                    max_non_sampler_bindings: 16_384,
+                    ..wgpu::Limits::default().using_resolution(adapter.limits())
+                },
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 ..Default::default()
             })

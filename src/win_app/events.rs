@@ -744,7 +744,10 @@ impl AppState {
                     if self.dock.is_some() {
                         self.push_dock_audio_level(level);
                     }
-                    need_render |= self.audio_pulse_gate.is_active();
+                    // The frame loop already picks the level up while it runs.
+                    need_render |= self.audio_pulse_gate.is_active()
+                        && !self.anim_timer_active
+                        && !self.island_hidden;
                 }
                 AppEvent::Activity(m) => {
                     self.activities.apply(m, Instant::now());

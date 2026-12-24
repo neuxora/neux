@@ -265,14 +265,42 @@ impl AppState {
     pub(super) fn needs_high_fps(&self) -> bool {
         self.eyedropper_active
             || !self.springs.is_settled()
-            || self.motion.is_animating()
+            || self.motion.is_transitioning()
             || self.ctl_motion.borrow().is_animating()
             || self.webcam_mirror.is_some()
+    }
+
+    /// Time between frames: 8 ms while something moves, 33 ms when only the compact equalizer or
+    /// mascot is alive (audio levels arrive at 30 Hz), 16 ms for everything else.
+    pub(super) fn frame_interval(&self) -> std::time::Duration {
+        let ms = if self.needs_high_fps() {
+            8
+        } else if self.overlay_state.is_expanded()
+            || self.pointer_inside
+            || self.ask.is_some()
+            || self.mode == 3
+            || self.active_hud.is_some()
+            || self.active_popup.is_some()
+            || !self.pages.peeks.is_empty()
+            || self.clip_pill.is_some()
+            || self.shot_pill.is_some()
+            || self.ocr_toast.is_some()
+            || self.music_lyrics_active()
+        {
+            16
+        } else {
+            33
+        };
+        std::time::Duration::from_millis(ms)
     }
 
     pub(super) fn needs_continuous_animation(&self) -> bool {
         if self.eyedropper_active {
             return true;
+        }
+        // Out of sight: `sync_island_visibility` starts the loop again when the Notch returns.
+        if self.island_hidden && self.motion.value("hide") >= 1.0 {
+            return false;
         }
         if !self.springs.is_settled() || self.motion.is_animating() {
             return true;
@@ -565,6 +593,7 @@ impl AppState {
             && self.media.has_session
             && self.media.playing;
         let pulse_on = (self.settings.appearance.music_pulse
+            && !self.island_hidden
             && !reduced
             && !expanded
             && self.media.has_session

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-25
+
+### Changed
+
+- **Lower memory use**: the Dock no longer reserves 30 MB of RAM and 30 MB of video memory it never used.
+- **Lower CPU use**: the Notch draws at about 30 fps while only the compact equalizer or mascot moves. The equalizer and music pulse no longer hold it at 120 fps. Transitions still run at 120 fps.
+- The Notch stops drawing while a fullscreen app hides it, even when music plays.
+- Launchpad icons and album covers are no longer copied on every frame.
+
 ## [1.4.0] - 2026-12-24
 
 ### Added
