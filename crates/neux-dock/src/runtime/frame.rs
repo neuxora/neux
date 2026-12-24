@@ -1,7 +1,61 @@
 use super::*;
 
-const AUTO_HIDE_EDGE_TRIGGER_PX: i32 = 4;
+const AUTO_HIDE_EDGE_TRIGGER_PX: i32 = 2;
+const AUTO_HIDE_DWELL: Duration = Duration::from_millis(250);
 const AUTO_HIDE_LEAVE_DELAY_MS: u64 = 350;
+
+/// The cursor resting on the screen edge under a hidden Dock.
+pub(super) struct EdgeDwell {
+    since: Instant,
+    /// The button was already down on arrival: something is being dragged to the Dock.
+    dragging: bool,
+    /// The edge was clicked, so the cursor is there for the window behind.
+    clicked: bool,
+}
+
+/// Whether a hidden Dock should come out: the cursor stays on its edge without clicking there.
+pub(super) fn dwell_reveals(
+    dwell: &mut Option<EdgeDwell>,
+    on_edge: bool,
+    (held, pressed): (bool, bool),
+    now: Instant,
+) -> bool {
+    if !on_edge {
+        *dwell = None;
+        return false;
+    }
+    let d = dwell.get_or_insert(EdgeDwell { since: now, dragging: held, clicked: false });
+    d.dragging &= held;
+    d.clicked |= pressed && !d.dragging;
+    !d.clicked && now.duration_since(d.since) >= AUTO_HIDE_DWELL
+}
+
+/// Whether the cursor touches the screen edge in front of the bar. The rest of the edge, corners
+/// included, belongs to the windows there.
+pub(super) fn on_reveal_edge(
+    (gx, gy): (i32, i32),
+    edge: DockEdge,
+    b: &ScreenRect,
+    tray: RectF,
+    scale: f32,
+) -> bool {
+    let along = |v: i32, start: i32, end: i32, pos: f32, len: f32| {
+        // No layout yet: the whole edge counts.
+        let at = (v - start) as f32 / scale;
+        v >= start && v < end && (len <= 1.0 || (at >= pos - 16.0 && at <= pos + len + 16.0))
+    };
+    let px = AUTO_HIDE_EDGE_TRIGGER_PX;
+    match edge {
+        DockEdge::Bottom => {
+            gy >= b.bottom - px && gy <= b.bottom && along(gx, b.left, b.right, tray.x, tray.w)
+        }
+        DockEdge::Top => gy >= b.top && gy < b.top + px && along(gx, b.left, b.right, tray.x, tray.w),
+        DockEdge::Left => gx >= b.left && gx < b.left + px && along(gy, b.top, b.bottom, tray.y, tray.h),
+        DockEdge::Right => {
+            gx >= b.right - px && gx <= b.right && along(gy, b.top, b.bottom, tray.y, tray.h)
+        }
+    }
+}
 
 impl DockApp {
     fn poll_snapshot_trigger(&mut self) {
@@ -86,41 +140,18 @@ impl DockApp {
         };
 
         let global_cursor_px = get_cursor_pos_px();
+        // Read every tick, so a click made elsewhere is not taken for one on the edge.
+        let button = left_button_state();
+        let edge = self.config.edge;
+        let touches_edge = |s: &MonitorSurface| {
+            global_cursor_px.is_some_and(|c| {
+                let scale = s.monitor.scale_factor.max(1.0);
+                on_reveal_edge(c, edge, &s.monitor.bounds, s.last_layout.tray_rect, scale)
+            })
+        };
         let any_edge_wake = all_hidden
             && self.config.auto_hide
-            && global_cursor_px.is_some_and(|(gx, gy)| {
-                self.surfaces.values().any(|s| {
-                    !s.fullscreen_hidden && {
-                        let b = &s.monitor.bounds;
-                        match self.config.edge {
-                            DockEdge::Bottom => {
-                                gx >= b.left
-                                    && gx < b.right
-                                    && gy >= b.bottom - AUTO_HIDE_EDGE_TRIGGER_PX
-                                    && gy <= b.bottom
-                            }
-                            DockEdge::Top => {
-                                gx >= b.left
-                                    && gx < b.right
-                                    && gy >= b.top
-                                    && gy <= b.top + AUTO_HIDE_EDGE_TRIGGER_PX
-                            }
-                            DockEdge::Left => {
-                                gy >= b.top
-                                    && gy < b.bottom
-                                    && gx >= b.left
-                                    && gx <= b.left + AUTO_HIDE_EDGE_TRIGGER_PX
-                            }
-                            DockEdge::Right => {
-                                gy >= b.top
-                                    && gy < b.bottom
-                                    && gx >= b.right - AUTO_HIDE_EDGE_TRIGGER_PX
-                                    && gx <= b.right
-                            }
-                        }
-                    }
-                })
-            });
+            && self.surfaces.values().any(|s| !s.fullscreen_hidden && touches_edge(s));
         // Zero-allocation fast path when every dock surface is hidden (fullscreen or auto-hidden)
         // and no popup/switcher/genie/edge-wake is active.
         if all_hidden
@@ -130,6 +161,9 @@ impl DockApp {
             && genie_frames.is_empty()
             && !self.pending_snapshot
         {
+            for ms in self.surfaces.values_mut() {
+                ms.edge_dwell = None;
+            }
             return;
         }
 
@@ -173,36 +207,12 @@ impl DockApp {
                     })
                 });
 
-            // Lucent / macOS Auto-Hide via global GetCursorPos edge polling (4px trigger zone)
-            // + 350ms leave grace delay so hidden docks always wake on edge touch.
+            // Auto-hide polls the global cursor: it comes out after a short rest on the edge and
+            // goes back 350 ms after the cursor leaves.
             if self.config.auto_hide && !ms.fullscreen_hidden && self.config.enabled {
-                let mon_b = &ms.monitor.bounds;
-                let on_edge = global_cursor_px.is_some_and(|(gx, gy)| match self.config.edge {
-                    DockEdge::Bottom => {
-                        gx >= mon_b.left
-                            && gx < mon_b.right
-                            && gy >= mon_b.bottom - AUTO_HIDE_EDGE_TRIGGER_PX
-                            && gy <= mon_b.bottom
-                    }
-                    DockEdge::Top => {
-                        gx >= mon_b.left
-                            && gx < mon_b.right
-                            && gy >= mon_b.top
-                            && gy <= mon_b.top + AUTO_HIDE_EDGE_TRIGGER_PX
-                    }
-                    DockEdge::Left => {
-                        gy >= mon_b.top
-                            && gy < mon_b.bottom
-                            && gx >= mon_b.left
-                            && gx <= mon_b.left + AUTO_HIDE_EDGE_TRIGGER_PX
-                    }
-                    DockEdge::Right => {
-                        gy >= mon_b.top
-                            && gy < mon_b.bottom
-                            && gx >= mon_b.right - AUTO_HIDE_EDGE_TRIGGER_PX
-                            && gx <= mon_b.right
-                    }
-                });
+                let touching = touches_edge(ms);
+                let rested = dwell_reveals(&mut ms.edge_dwell, touching, button, now);
+                let on_edge = if ms.auto_hide_revealed { touching } else { rested };
                 let in_dock_zone = ms.auto_hide_revealed
                     && (cursor_in_active_preview
                         || global_cursor_px.is_some_and(|(gx, gy)| {
@@ -398,7 +408,15 @@ impl DockApp {
                     ms.strip.width_px,
                     ms.strip.height_px,
                 );
-                if let Ok(CaptureOutcome::Updated) = ms.capture.capture_region(cap_rect) {
+                // A Dock that shows up in captures would see its own glass and feed it back every
+                // frame. It looks once, before it slides in, and keeps that until it hides.
+                // ponytail: with auto-hide off the backdrop goes stale; sample beside the bar if
+                // that matters.
+                let may_look = excluded_from_capture(self.config.hide_from_capture)
+                    || ms.capture.captured_size() == (0, 0);
+                if may_look
+                    && matches!(ms.capture.capture_region(cap_rect), Ok(CaptureOutcome::Updated))
+                {
                     let (cw, ch) = ms.capture.captured_size();
                     ms.glass
                         .upload_backdrop_bgra(&gpu, cw, ch, ms.capture.pixels_bgra());

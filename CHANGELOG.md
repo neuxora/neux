@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Notch stops drawing while a fullscreen app hides it, even when music plays.
 - Launchpad icons and album covers are no longer copied on every frame.
 
+### Fixed
+
+- Clicks along the bottom edge of the screen reach the window there. An invisible Neux tray window could cover the taskbar area and swallow them.
+- The auto-hidden Dock comes out only after the cursor rests for a moment on the edge in front of the Dock. Screen corners and clicks on the edge no longer trigger it.
+- Dock glass no longer turns neon when "Hide from screenshots" is off.
+- Lyrics in the compact Notch no longer hold it at 60 fps while music plays.
+
 ## [1.4.0] - 2026-12-24
 
 ### Added

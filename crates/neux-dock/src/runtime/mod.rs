@@ -60,7 +60,7 @@ use crate::preview::{
     PreviewRect, PreviewWindowInfo,
 };
 use crate::sf_icons::{SfIconKind, SfIconRasterizer};
-use crate::shell::{self, MonitorDescriptor, TaskbarShellGuard};
+use crate::shell::{self, MonitorDescriptor, ScreenRect, TaskbarShellGuard};
 use crate::switcher::{SwitcherAction, SwitcherHit, WindowSwitcher};
 use crate::text::{FontPreference, FontWeight, TextAlign, TextRasterizer, TextStyle};
 use crate::themes;
@@ -69,8 +69,8 @@ use crate::widgets::{
     WidgetRegistry,
 };
 use crate::win32_window::{
-    current_thread_id, get_cursor_pos_px, post_thread_wake, pump_events, wait_for_events,
-    NativeEvent, NativeMouseButton, NativeWindow,
+    current_thread_id, get_cursor_pos_px, left_button_state, post_thread_wake, pump_events,
+    wait_for_events, NativeEvent, NativeMouseButton, NativeWindow,
 };
 use preview_panel::ActiveInDockPreview;
 use crate::{DockCallbacks, DockConfig, DockEdge, DockLiveData};
@@ -116,9 +116,12 @@ fn diag_log(msg: &str) {
     }
 }
 
+fn excluded_from_capture(hide_from_capture: bool) -> bool {
+    hide_from_capture && std::env::var("NEUX_DOCK_ALLOW_CAPTURE").as_deref() != Ok("1")
+}
+
 fn apply_capture_affinity(hwnd: isize, hide_from_capture: bool) {
-    let exclude = hide_from_capture
-        && std::env::var("NEUX_DOCK_ALLOW_CAPTURE").as_deref() != Ok("1");
+    let exclude = excluded_from_capture(hide_from_capture);
     if let Err(e) = set_window_exclude_from_capture(hwnd, exclude) {
         diag_log(&format!("WDA affinity(exclude={exclude}) failed for hwnd={hwnd}: {e}"));
     }
@@ -152,6 +155,7 @@ struct MonitorSurface {
     hide_progress: f32,
     auto_hide_revealed: bool,
     auto_hide_leave_since: Option<Instant>,
+    edge_dwell: Option<frame::EdgeDwell>,
     last_layout: DockLayoutResult,
     fullscreen_hidden: bool,
     was_fully_hidden: bool,
