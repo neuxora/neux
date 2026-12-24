@@ -521,10 +521,13 @@ mod platform {
     use windows::core::{Interface, HSTRING, PCWSTR};
     use windows::Win32::Foundation::BOOL;
     use windows::Win32::Graphics::Direct2D::Common::{
-        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
+        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
+        D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
     };
     use windows::Win32::Graphics::Direct2D::{
-        D2D1CreateFactory, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+        D2D1CreateFactory, ID2D1Factory, ID2D1RenderTarget, ID2D1SolidColorBrush,
+        D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_LINE_JOIN_ROUND,
+        D2D1_STROKE_STYLE_PROPERTIES,
         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
         D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1_RENDER_TARGET_USAGE_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
@@ -534,7 +537,8 @@ mod platform {
         IDWriteFontCollection1, IDWriteInMemoryFontFileLoader, IDWriteTextFormat,
         IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
         DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL,
-        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS,
+        DWRITE_LINE_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
         DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
         DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
@@ -547,6 +551,21 @@ mod platform {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
+
+    /// Strokes of a symbol drawn as an icon, in ems around its centre.
+    fn symbol_strokes(c: char) -> Option<&'static [&'static [(f32, f32)]]> {
+        Some(match c {
+            '‹' => &[&[(0.11, -0.23), (-0.12, 0.0), (0.11, 0.23)]],
+            '›' => &[&[(-0.11, -0.23), (0.12, 0.0), (-0.11, 0.23)]],
+            '⌃' => &[&[(-0.23, 0.11), (0.0, -0.12), (0.23, 0.11)]],
+            '×' => &[&[(-0.19, -0.19), (0.19, 0.19)], &[(0.19, -0.19), (-0.19, 0.19)]],
+            '↑' => &[&[(0.0, 0.34), (0.0, -0.34)], &[(-0.25, -0.09), (0.0, -0.34), (0.25, -0.09)]],
+            '↓' => &[&[(0.0, -0.34), (0.0, 0.34)], &[(-0.25, 0.09), (0.0, 0.34), (0.25, 0.09)]],
+            '←' => &[&[(0.36, 0.0), (-0.36, 0.0)], &[(-0.11, -0.25), (-0.36, 0.0), (-0.11, 0.25)]],
+            '→' => &[&[(-0.36, 0.0), (0.36, 0.0)], &[(0.11, -0.25), (0.36, 0.0), (0.11, 0.25)]],
+            _ => return None,
+        })
+    }
 
     pub struct TextBackend {
         wic_factory: IWICImagingFactory,
@@ -723,6 +742,69 @@ mod platform {
             }
         }
 
+        /// Draw the arrows, chevrons and crosses in `text` as icons, and hide their font glyphs.
+        unsafe fn draw_symbols(
+            &self,
+            rt: &ID2D1RenderTarget,
+            layout: &IDWriteTextLayout,
+            text: &str,
+            style: &TextStyle,
+            brush: &ID2D1SolidColorBrush,
+            dx: f32,
+        ) -> Option<()> {
+            if !text.chars().any(|c| symbol_strokes(c).is_some()) {
+                return None;
+            }
+            let hidden = rt.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None).ok()?;
+            let round = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            };
+            let round = self.d2d_factory.CreateStrokeStyle(&round, None).ok()?;
+            let mut line = [DWRITE_LINE_METRICS::default()];
+            layout.GetLineMetrics(Some(&mut line), &mut 0).ok()?;
+            let em = style.font_size.clamp(6.0, 256.0);
+            let bold = style.weight.dwrite_weight() >= 600;
+            let alone = text.trim().chars().count() == 1;
+
+            let mut pos = 0u32;
+            for c in text.chars() {
+                let len = c.len_utf16() as u32;
+                let at = pos;
+                pos += len;
+                let Some(strokes) = symbol_strokes(c) else { continue };
+                let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+                layout.HitTestTextPosition(at, false, &mut x, &mut y, &mut m).ok()?;
+                if m.isTrimmed.as_bool() {
+                    continue;
+                }
+                let cx = dx + m.left + m.width * 0.5;
+                // On its own a symbol is centred in its box, beside text on the capitals.
+                let cy = if alone {
+                    m.top + m.height * 0.5
+                } else {
+                    m.top + line[0].baseline - em * 0.36
+                };
+                let pt = |p: (f32, f32)| D2D_POINT_2F { x: cx + p.0 * em, y: cy + p.1 * em };
+                let geo = self.d2d_factory.CreatePathGeometry().ok()?;
+                let sink = geo.Open().ok()?;
+                for stroke in strokes {
+                    sink.BeginFigure(pt(stroke[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+                    for p in &stroke[1..] {
+                        sink.AddLine(pt(*p));
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                }
+                sink.Close().ok()?;
+                let range = DWRITE_TEXT_RANGE { startPosition: at, length: len };
+                layout.SetDrawingEffect(&hidden, range).ok()?;
+                rt.DrawGeometry(&geo, brush, em * if bold { 0.13 } else { 0.105 }, &round);
+            }
+            Some(())
+        }
+
         pub fn rasterize(&self, tex_id: u64, text: &str, style: &TextStyle) -> Option<TextBitmap> {
             let layout = self.create_layout(text, style)?;
             let max_w = style.max_width.clamp(8.0, 2048.0);
@@ -805,6 +887,7 @@ mod platform {
                     b: 0.0,
                     a: 0.0,
                 }));
+                self.draw_symbols(&rt, &layout, text, style, &brush, draw_x);
                 rt.DrawTextLayout(
                     D2D_POINT_2F { x: draw_x, y: 0.0 },
                     &layout,
@@ -1175,6 +1258,24 @@ mod tests {
             let _ = r.rasterize(&format!("Label {i}"), &TextStyle::new(13.0));
         }
         assert_eq!(r.cache_len(), 16);
+    }
+
+    #[test]
+    fn a_lone_chevron_is_drawn_centred_in_its_button() {
+        let mut r = TextRasterizer::new().expect("TextRasterizer init");
+        let style = TextStyle::new(16.0).align(TextAlign::Center).max_size(40.0, 40.0);
+        for c in ["‹", "›"] {
+            let bmp = r.rasterize(c, &style).expect("chevron bitmap");
+            let ink: Vec<(u32, u32)> = (0..bmp.width * bmp.height)
+                .filter(|i| bmp.pixels_bgra[*i as usize * 4 + 3] > 40)
+                .map(|i| (i % bmp.width, i / bmp.width))
+                .collect();
+            let mid = |v: Vec<u32>| (v.iter().min().unwrap() + v.iter().max().unwrap() + 1) as f32 * 0.5;
+            let x = mid(ink.iter().map(|p| p.0).collect());
+            let y = mid(ink.iter().map(|p| p.1).collect());
+            assert!((x - bmp.width as f32 * 0.5).abs() <= 1.5, "{c} x {x} of {}", bmp.width);
+            assert!((y - bmp.height as f32 * 0.5).abs() <= 1.5, "{c} y {y} of {}", bmp.height);
+        }
     }
 
     #[test]

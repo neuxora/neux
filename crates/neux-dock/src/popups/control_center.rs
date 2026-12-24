@@ -2126,7 +2126,7 @@ impl ControlCenterState {
                 );
                 dl.push_text(TextDrawItem::new(
                     btn,
-                    "Windows ^",
+                    "Windows ⌃",
                     type_scale::CAPTION,
                     theme.text_primary,
                     TextAlign::Center,
