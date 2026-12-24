@@ -1,8 +1,8 @@
 //! Reminder peek pill (task start/end, water): leading icon tile, title + subtitle, round controls
 //! (hover fill springs, press scale 0.90). Same visual language as the compact island.
 
-use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
-use crate::render::motion::Motion;
+use crate::render::compositor::{rect, Align, LayerFx, NativeCompositor, PillRect};
+use crate::render::motion::{enter, spring_in, swell, Motion, CARD_SETTLED};
 use crate::render::pages::{Peek, PeekAction, PeekSource};
 use crate::render::icons::{self, Icon, SymbolEffect};
 use crate::render::tokens::{colors, compact_layout as cl, icon_size, peek_layout as kl, Rgba, TextStyle};
@@ -46,26 +46,24 @@ pub fn draw(
     let right = pill.right() - cl::INSET;
     let (icon, accent) = look(peek.source);
 
-    // Leading tile: tinted circle whose glyph moves once as the peek arrives.
+    // Leading tile: tinted circle that springs in; its glyph rings twice, then rests.
     let tile = 28.0;
-    let elapsed = peek.shown_at.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
+    let t = if comp.reduced_motion.get() {
+        CARD_SETTLED
+    } else {
+        peek.shown_at.map_or(CARD_SETTLED, |s| s.elapsed().as_secs_f32())
+    };
     let effect = match peek.source {
-        _ if elapsed > 1.0 => SymbolEffect::None,
         PeekSource::Task(..) | PeekSource::Focus | PeekSource::FocusSummary => SymbolEffect::Wiggle,
         PeekSource::Water | PeekSource::Meeting => SymbolEffect::Bounce,
     };
-    comp.fill_squircle((left, cy - tile * 0.5, left + tile, cy + tile * 0.5), tile * 0.5, accent.fade(0.20 * alpha));
-    icons::draw_animated(
-        comp,
-        icon,
-        (left + tile * 0.5, cy),
-        icon_size::COMPACT,
-        accent,
-        alpha,
-        effect,
-        elapsed,
-        comp.reduced_motion.get(),
-    );
+    let tc = (left + tile * 0.5, cy);
+    comp.draw_soft_glow(tc, tile, accent.with_alpha(0.45 * swell(t) * alpha));
+    comp.with_layer(LayerFx::new(1.0, 0.5 + 0.5 * spring_in(t, 0.0), (0.0, 0.0), 0.0, tc), |c| {
+        c.fill_squircle((left, cy - tile * 0.5, left + tile, cy + tile * 0.5), tile * 0.5, accent.fade(0.20 * alpha));
+        let ring_t = if t > 1.6 { t - 1.6 } else { t - 0.2 };
+        icons::draw_animated(c, icon, tc, icon_size::COMPACT, accent, alpha, effect, ring_t, false);
+    });
 
     // Round controls, right aligned.
     let buttons = peek.buttons();
@@ -76,8 +74,15 @@ pub fn draw(
     let text_r = x - cl::GAP;
 
     let title: String = peek.title.chars().take(kl::TITLE_MAX_CHARS).collect();
-    comp.text(&title, TextStyle::Compact, rect(text_l, cy - 17.0, text_r, cy), colors::TEXT_PRIMARY.fade(alpha), Align::Leading);
-    comp.text(&peek.subtitle, TextStyle::Caption, rect(text_l, cy, text_r, cy + 16.0), colors::TEXT_SECONDARY.fade(alpha), Align::Leading);
+    for (s, style, (top, bottom), color, delay) in [
+        (title.as_str(), TextStyle::Compact, (cy - 17.0, cy), colors::TEXT_PRIMARY, 0.08),
+        (peek.subtitle.as_str(), TextStyle::Caption, (cy, cy + 16.0), colors::TEXT_SECONDARY, 0.16),
+    ] {
+        let p = enter(t, delay, 0.45);
+        comp.with_layer(LayerFx::new(p, 1.0, (10.0 * (1.0 - p), 0.0), 0.0, tc), |c| {
+            c.text(s, style, rect(text_l, top, text_r, bottom), color.fade(alpha), Align::Leading)
+        });
+    }
 
     let mut hits = Vec::with_capacity(buttons.len());
     for (i, (label, action)) in buttons.into_iter().enumerate() {

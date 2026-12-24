@@ -399,7 +399,7 @@ pub unsafe fn draw_arc_ring(
 ) {
     let ctx = &comp.d2d_ctx;
     let ellipse = D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: r, radiusY: r };
-    if let Ok(b) = comp.create_brush(colors::TRACK_BG.with_alpha(colors::TRACK_BG.a * alpha).to_d2d()) {
+    if let Ok(b) = comp.create_brush(comp.remap_ink(colors::TRACK_BG.with_alpha(colors::TRACK_BG.a * alpha)).to_d2d()) {
         ctx.DrawEllipse(&ellipse, &b, width, None);
     }
     let frac = frac.clamp(0.0, 1.0);

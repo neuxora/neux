@@ -316,7 +316,9 @@ fn visual_qa_notch() {
         let charging = system_hud::preview_charging_card(82);
         let buds = popup("bluetooth", "AirPods Pro", "Connected", Some(64), "connected");
         let wifi = popup("wifi", "Wi-Fi", "Rumah 5G", None, "connected");
-        for (name, geom, playing, active_hud, active_popup) in [
+        let noon = system_hud::prayer_card_payload("Dzuhur", "11:50", false);
+        let bell = popup("notification", "Mail", "Rapat dipindah", None, "mail");
+        let states = [
             ("compact_idle", tokens::PILL_COMPACT_IDLE, false, None, None),
             ("compact_music", tokens::PILL_COMPACT_MEDIA, true, None, None),
             ("compact_volume", tokens::PILL_HUD, false, Some(&hud), None),
@@ -324,26 +326,42 @@ fn visual_qa_notch() {
             ("popup_charging", tokens::PILL_POPUP_CARD, false, None, Some(&charging)),
             ("popup_bluetooth", tokens::PILL_POPUP_CARD, false, None, Some(&buds)),
             ("popup_wifi", tokens::PILL_POPUP, false, None, Some(&wifi)),
-        ] {
+            ("popup_noon", tokens::PILL_POPUP_CARD, false, None, Some(&noon)),
+            ("popup_bell", tokens::PILL_POPUP, false, None, Some(&bell)),
+        ];
+        // Every state at rest, then the alert cards at a few moments of their animation.
+        let moments: &[f32] =
+            if std::env::var_os("NEUX_VISUAL_QA_STILL").is_some() { &[] } else { &[0.1, 0.25, 0.45, 0.8, 1.3, 2.5] };
+        let moving = states.iter().filter(|s| s.4.is_some());
+        let frames = states
+            .iter()
+            .map(|s| (*s, None))
+            .chain(moving.flat_map(|s| moments.iter().map(|m| (*s, Some(*m)))));
+        let mut clock = 0.0;
+        for ((name, geom, playing, active_hud, active_popup), moment) in frames {
+            comp.reduced_motion.set(moment.is_none());
+            clock += 10.0;
             let media = MediaState { playing, has_session: playing, ..media.clone() };
             let mut motion = Motion::new();
-            motion.configure(true, false);
-            let fx = CompactFx::compute(
-                &mut motion,
-                &FxInput {
-                    hud: active_hud.is_some(),
-                    popup: active_popup.is_some(),
-                    music: playing,
-                    minimal: false,
-                    playing,
-                    display: "",
-                    t: 1.0,
-                    art_accent: Some(theme.accent),
-                    pulse: None,
-                },
-            );
-            let pill = shell(geom);
-            let vm = CompactViewModel {
+            motion.configure(moment.is_none(), false);
+            let input = |popup| FxInput {
+                hud: active_hud.is_some(),
+                popup,
+                music: playing,
+                minimal: false,
+                playing,
+                display: "",
+                t: 1.0,
+                art_accent: Some(theme.accent),
+                pulse: None,
+            };
+            let mut fx = CompactFx::compute(&mut motion, &input(active_popup.is_some() && moment.is_none()));
+            if let Some(m) = moment {
+                CompactFx::compute(&mut motion, &input(true));
+                (0..(m * 100.0) as u32).for_each(|_| motion.step(0.01));
+                fx = CompactFx::compute(&mut motion, &input(true));
+            }
+            let mut vm = CompactViewModel {
                 settings: &settings,
                 media: &media,
                 battery: &battery,
@@ -353,7 +371,7 @@ fn visual_qa_notch() {
                 synced_lyric_line: Some(&media.title),
                 clock_text: "17:20",
                 date_text: "Rab 16 Des",
-                anim_time_secs: 1.0,
+                anim_time_secs: clock,
                 opacity: 1.0,
                 ring_progress: None,
                 focus_label: None,
@@ -367,10 +385,21 @@ fn visual_qa_notch() {
                 mascot_reaction: None,
                 fx: &fx,
             };
-            draw_compact_pill(&comp, &pill, &vm, None);
+            // Frames up to the moment keep the card's clock running; only the last one is kept.
+            let end = clock + moment.unwrap_or(0.0);
+            while vm.anim_time_secs < end - 0.01 {
+                draw_compact_pill(&comp, &shell(geom), &vm, None);
+                comp.end_frame().expect("frame");
+                vm.anim_time_secs = (vm.anim_time_secs + 0.2).min(end);
+            }
+            draw_compact_pill(&comp, &shell(geom), &vm, None);
             comp.end_frame().expect("frame");
-            save(&format!("notch_{theme_name}_{name}"));
+            save(&match moment {
+                Some(m) => format!("anim_{theme_name}_{name}_{:03}", (m * 100.0) as u32),
+                None => format!("notch_{theme_name}_{name}"),
+            });
         }
+        comp.reduced_motion.set(true);
 
         {
             let peek = Peek {
@@ -386,6 +415,16 @@ fn visual_qa_notch() {
             comp.with_light_ink_remap(theme.is_light, || peek::draw(&comp, &mut motion, &pill, &peek, None, 1.0));
             comp.end_frame().expect("frame");
             save(&format!("notch_{theme_name}_peek"));
+            comp.reduced_motion.set(false);
+            for &m in moments {
+                let shown_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs_f32(m));
+                let peek = Peek { shown_at, ..peek.clone() };
+                shell(tokens::PILL_PEEK);
+                comp.with_light_ink_remap(theme.is_light, || peek::draw(&comp, &mut motion, &pill, &peek, None, 1.0));
+                comp.end_frame().expect("frame");
+                save(&format!("anim_{theme_name}_peek_{:03}", (m * 100.0) as u32));
+            }
+            comp.reduced_motion.set(true);
         }
         for (name, translate, text, status) in [
             ("ask", false, "", Status::Idle),

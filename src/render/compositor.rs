@@ -1794,6 +1794,36 @@ mod win_impl {
             }
         }
 
+        /// Soft round glow: `color` at the center, fading to nothing at radius `r`.
+        pub fn draw_soft_glow(&self, c: (f32, f32), r: f32, color: Rgba) {
+            if color.a <= 0.004 || r <= 0.5 {
+                return;
+            }
+            let stop = |position, a| D2D1_GRADIENT_STOP { position, color: color.with_alpha(color.a * a).to_d2d() };
+            let stops = [stop(0.0, 1.0), stop(0.45, 0.45), stop(0.75, 0.12), stop(1.0, 0.0)];
+            let center = D2D_POINT_2F { x: c.0, y: c.1 };
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center,
+                gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                radiusX: r,
+                radiusY: r,
+            };
+            unsafe {
+                let Ok(stops) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) else {
+                    return;
+                };
+                if let Ok(brush) = self.d2d_ctx.CreateRadialGradientBrush(&props, None, &stops) {
+                    let rc = D2D_RECT_F { left: c.0 - r, top: c.1 - r, right: c.0 + r, bottom: c.1 + r };
+                    self.d2d_ctx.FillRectangle(&rc, &brush);
+                }
+            }
+        }
+
         /// Stroke a subtle 1 px context-aware rim around the island squircle outline.
         pub fn draw_pill_rim_glow(&self, pill: &PillRect, color: Rgba) {
             if color.a <= 0.004 {

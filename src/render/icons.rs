@@ -364,7 +364,7 @@ fn sparkle_star_cmds(cx: f32, cy: f32, r: f32) -> Vec<PathCmd> {
     ]
 }
 
-fn push_battery_ops(ops: &mut Vec<VectorOp>, level: u8, charging: bool) {
+fn push_battery_ops(ops: &mut Vec<VectorOp>, level: u8, charging: bool, draw: f32) {
     let lvl = level.min(10) as f32 / 10.0;
     // Outer rounded battery shell.
     ops.push(VectorOp::RoundRect {
@@ -385,9 +385,9 @@ fn push_battery_ops(ops: &mut Vec<VectorOp>, level: u8, charging: bool) {
         alpha_mul: 0.85,
     });
     // Proportional inner charge bar.
-    if lvl > 0.01 {
+    if lvl * draw > 0.01 {
         let max_w = 1.24;
-        let fill_w = (max_w * lvl).max(0.14);
+        let fill_w = (max_w * lvl * draw).max(0.14);
         let fill_alpha = if charging { 0.45 } else { 1.0 };
         ops.push(VectorOp::RoundRect {
             rect: (-0.72, -0.30, -0.72 + fill_w, 0.30),
@@ -565,15 +565,21 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
                 width_mul: 1.0,
                 alpha_mul: wa[0],
             });
+            // `DrawOn` opens the arcs one after another, from the dot outwards.
             for (i, r) in [0.42f32, 0.74, 1.06].iter().enumerate() {
+                let start = 0.1 + 0.25 * i as f32;
+                let p = subpath_progress(frame.draw_progress, start, start + 0.4);
+                if p <= 0.0 {
+                    break;
+                }
                 ops.push(VectorOp::Arc {
                     cx: 0.0,
                     cy: 0.58,
                     r: *r,
-                    start_deg: 224.0,
-                    end_deg: 316.0,
+                    start_deg: 270.0 - 46.0 * p,
+                    end_deg: 270.0 + 46.0 * p,
                     width_mul: 1.0,
-                    alpha_mul: wa[i],
+                    alpha_mul: wa[i] * p,
                 });
             }
         }
@@ -604,19 +610,15 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
 
         Icon::Bluetooth => {
             // Classic B-rune polyline with rounded joins.
-            ops.push(poly_stroke(
-                &[
-                    (-0.44, -0.34),
-                    (0.42, 0.34),
-                    (0.0, 0.76),
-                    (0.0, -0.76),
-                    (0.42, -0.34),
-                    (-0.44, 0.34),
-                ],
-                false,
-                1.0,
-                wa[0],
-            ));
+            let rune = [
+                (-0.44, -0.34),
+                (0.42, 0.34),
+                (0.0, 0.76),
+                (0.0, -0.76),
+                (0.42, -0.34),
+                (-0.44, 0.34),
+            ];
+            ops.push(poly_stroke(&trim_polyline(&rune, frame.draw_progress), false, 1.0, wa[0]));
             // Subtle side pulse wave when VariableWave is active.
             if (wa[1] - 1.0).abs() > 0.01 || (wa[2] - 1.0).abs() > 0.01 {
                 ops.push(VectorOp::Arc {
@@ -640,8 +642,8 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
             }
         }
 
-        Icon::Battery(level) => push_battery_ops(&mut ops, level, false),
-        Icon::BatteryCharging(level) => push_battery_ops(&mut ops, level, true),
+        Icon::Battery(level) => push_battery_ops(&mut ops, level, false, frame.draw_progress),
+        Icon::BatteryCharging(level) => push_battery_ops(&mut ops, level, true, frame.draw_progress),
 
         Icon::CapsLock => {
             // Upward arrow outline + bottom indicator bar (SF Symbols `capslock`).
@@ -1956,16 +1958,19 @@ pub fn waveform(
 
 /// Polyline (unit space -1..1) of a check mark drawn on up to `progress` (0..1) of its length.
 pub fn check_points(progress: f32) -> Vec<(f32, f32)> {
-    let p = progress.clamp(0.0, 1.0);
-    let pts = [(-0.6f32, 0.05f32), (-0.2, 0.45), (0.6, -0.4)];
-    let l1 = ((pts[1].0 - pts[0].0).powi(2) + (pts[1].1 - pts[0].1).powi(2)).sqrt();
-    let l2 = ((pts[2].0 - pts[1].0).powi(2) + (pts[2].1 - pts[1].1).powi(2)).sqrt();
-    let mut left = p * (l1 + l2);
+    trim_polyline(&[(-0.6, 0.05), (-0.2, 0.45), (0.6, -0.4)], progress)
+}
+
+/// The first `progress` (0..=1) of a polyline, measured along its length.
+fn trim_polyline(pts: &[(f32, f32)], progress: f32) -> Vec<(f32, f32)> {
+    let len = |s: &[(f32, f32)]| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1);
+    let mut left = progress.clamp(0.0, 1.0) * pts.windows(2).map(len).sum::<f32>();
     let mut out = vec![pts[0]];
-    for (a, b, l) in [(pts[0], pts[1], l1), (pts[1], pts[2], l2)] {
+    for s in pts.windows(2) {
         if left <= 0.0 {
             break;
         }
+        let (a, b, l) = (s[0], s[1], len(s));
         let f = (left / l).min(1.0);
         out.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
         left -= l;

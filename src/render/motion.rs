@@ -258,9 +258,43 @@ pub fn liquid_offsets(p: f32) -> (f32, f32) {
     (LIQUID_DW * b, LIQUID_DH * b)
 }
 
+// ---- Alert card choreography: progress from the seconds a card has been on screen ----
+
+/// Card time that stands for "everything settled" (used under reduced motion).
+pub const CARD_SETTLED: f32 = 60.0;
+
+/// Ease-out progress 0 -> 1 that starts after `delay` and takes `dur` seconds.
+pub fn enter(t: f32, delay: f32, dur: f32) -> f32 {
+    let x = ((t - delay) / dur).clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+/// Springy progress 0 -> 1 with one ~11% overshoot, at rest about a second after `delay`.
+pub fn spring_in(t: f32, delay: f32) -> f32 {
+    let x = (t - delay).max(0.0);
+    1.0 - (-5.5 * x).exp() * (8.0 * x).cos()
+}
+
+/// Soft swell (0..=1) that repeats every 1.8 s and dies out while the card is up.
+pub fn swell(t: f32) -> f32 {
+    let t = t.max(0.0);
+    (0.5 - 0.5 * (t * std::f32::consts::TAU / 1.8).cos()) * (-0.35 * t).exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_choreography_starts_hidden_and_settles() {
+        for f in [|t| enter(t, 0.1, 0.5), |t| spring_in(t, 0.1)] as [fn(f32) -> f32; 2] {
+            assert!(f(0.0).abs() < 1e-5 && f(0.1).abs() < 1e-5);
+            assert!((f(CARD_SETTLED) - 1.0).abs() < 1e-3);
+        }
+        let peak = (0..200).map(|i| spring_in(i as f32 / 100.0, 0.0)).fold(0.0, f32::max);
+        assert!(peak > 1.05 && peak < 1.2, "peak={peak}");
+        assert!(swell(0.9) > 0.6 && swell(0.0) < 1e-5 && swell(CARD_SETTLED) < 1e-3);
+    }
 
     #[test]
     fn liquid_zero_at_ends_and_bounded_peak() {

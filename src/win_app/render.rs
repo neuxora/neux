@@ -633,7 +633,9 @@ impl AppState {
                 });
             }
         } else if compact_opacity > 0.02 && self.mode == 4 && !self.pages.peeks.is_empty() {
-            if let Some(p) = self.pages.peeks.front() {
+            if let Some(p) = self.pages.peeks.front_mut() {
+                // Its entrance starts with the first frame that shows it.
+                p.shown_at.get_or_insert_with(Instant::now);
                 let comp = &self.compositor;
                 let motion = &mut self.motion;
                 let hover = self.hover_logical;
