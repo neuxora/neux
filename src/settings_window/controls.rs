@@ -178,7 +178,7 @@ pub fn seg_index_at(area: Rect, n: usize, x: f32, y: f32) -> Option<usize> {
     Some((((x - area.x) / (area.w / n as f32)) as usize).min(n - 1))
 }
 
-/// Number of columns in the visual 13-theme swatch grid.
+/// Number of columns in the visual 14-theme swatch grid.
 pub const THEME_GRID_COLS: usize = 5;
 /// Height of one theme swatch tile in logical pixels.
 pub const THEME_SWATCH_H: f32 = 54.0;
@@ -275,6 +275,9 @@ pub struct SettingsPalette {
     pub popup_border: Rgba,
 }
 
+/// Groups and controls are told apart by fill alone. Only Windows High Contrast draws their lines.
+const NO_LINE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.0);
+
 impl SettingsPalette {
     pub const fn dark() -> Self {
         Self {
@@ -283,14 +286,14 @@ impl SettingsPalette {
             canvas_glass_bg: Rgba::hex(0x0A0B10, 0.54),
             sidebar_bg: Rgba::hex(0x18181E, 0.96),
             sidebar_glass_bg: D4::SIDEBAR_GLASS_FILL,
-            sidebar_sel_fill: Rgba::hex(0xFFFFFF, 0.15),
-            sidebar_sel_rim: Rgba::hex(0xFFFFFF, 0.14),
+            sidebar_sel_fill: Rgba::hex(0xFFFFFF, 0.12),
+            sidebar_sel_rim: NO_LINE,
             sidebar_hover: Rgba::hex(0xFFFFFF, 0.07),
             sidebar_fade_glass: Rgba::hex(0x13141A, 0.84),
             card_bg: D4::CARD_FILL,
-            card_glass_bg: Rgba::hex(0x1C1E26, 0.62),
-            card_divider: Rgba::hex(0xFFFFFF, 0.06),
-            card_border: Rgba::hex(0xFFFFFF, 0.08),
+            card_glass_bg: D4::CARD_FILL,
+            card_divider: NO_LINE,
+            card_border: NO_LINE,
             text_primary: Rgba::hex(0xFFFFFF, 0.96),
             text_secondary: Rgba::hex(0xD1D1D6, 1.0),
             text_dim: Rgba::hex(0x98989F, 1.0),
@@ -298,9 +301,9 @@ impl SettingsPalette {
             toggle_off: Rgba::hex(0x39393D, 1.0),
             ctl_bg: Rgba::hex(0xFFFFFF, 0.08),
             ctl_hover: Rgba::hex(0xFFFFFF, 0.14),
-            ctl_border: Rgba::hex(0xFFFFFF, 0.11),
+            ctl_border: NO_LINE,
             seg_thumb: Rgba::hex(0xFFFFFF, 0.21),
-            seg_thumb_rim: Rgba::hex(0xFFFFFF, 0.16),
+            seg_thumb_rim: NO_LINE,
             popup_bg: L::POPUP_BG,
             popup_border: Rgba::hex(0xFFFFFF, 0.20),
         }
@@ -314,13 +317,13 @@ impl SettingsPalette {
             sidebar_bg: Rgba::hex(0xE5E5EA, 0.96),
             sidebar_glass_bg: Rgba::hex(0xE5E5EA, 0.80),
             sidebar_sel_fill: Rgba::hex(0xFFFFFF, 0.88),
-            sidebar_sel_rim: Rgba::hex(0x000000, 0.08),
+            sidebar_sel_rim: NO_LINE,
             sidebar_hover: Rgba::hex(0x000000, 0.05),
             sidebar_fade_glass: Rgba::hex(0xE5E5EA, 0.90),
             card_bg: Rgba::hex(0xFFFFFF, 1.0),
             card_glass_bg: Rgba::hex(0xFFFFFF, 0.90),
-            card_divider: Rgba::hex(0x000000, 0.08),
-            card_border: Rgba::hex(0x000000, 0.08),
+            card_divider: NO_LINE,
+            card_border: NO_LINE,
             text_primary: Rgba::hex(0x1C1C1E, 1.0),
             text_secondary: Rgba::hex(0x3A3A3C, 1.0),
             text_dim: Rgba::hex(0x636366, 1.0),
@@ -328,9 +331,9 @@ impl SettingsPalette {
             toggle_off: Rgba::hex(0xD1D1D6, 1.0),
             ctl_bg: Rgba::hex(0x000000, 0.055),
             ctl_hover: Rgba::hex(0x000000, 0.10),
-            ctl_border: Rgba::hex(0x000000, 0.10),
+            ctl_border: NO_LINE,
             seg_thumb: Rgba::hex(0xFFFFFF, 1.0),
-            seg_thumb_rim: Rgba::hex(0x000000, 0.08),
+            seg_thumb_rim: NO_LINE,
             popup_bg: Rgba::hex(0xFFFFFF, 0.98),
             popup_border: Rgba::hex(0x000000, 0.12),
         }
@@ -459,6 +462,9 @@ impl Painter<'_> {
     }
 
     pub fn stroke_rr(&self, r: Rect, radius: f32, c: Rgba, width: f32) {
+        if c.a <= 0.0 {
+            return;
+        }
         self.color(c);
         let half = width * 0.5;
         let rr = D2D1_ROUNDED_RECT {
@@ -485,19 +491,7 @@ impl Painter<'_> {
         unsafe { self.ctx.FillGeometry(&geom, self.brush, None) };
     }
 
-    /// Continuous-corner (squircle) outline stroke (e.g. specular Liquid Glass rim).
-    pub fn stroke_squircle(&self, rect: (f32, f32, f32, f32), radii: [f32; 4], ears: f32, c: Rgba, width: f32) {
-        let segs = squircle_path(rect, radii, ears);
-        let Some(geom) = self.path(&segs) else { return };
-        self.color(c);
-        unsafe {
-            self.ctx
-                .DrawGeometry(&geom, self.brush, width, None::<&ID2D1StrokeStyle>)
-        };
-    }
-
     /// iOS Settings colored squircle badge (24x24 px, radius 6.5 px) with crisp SF-style Direct2D vector icon.
-    #[allow(dead_code)]
     pub fn ios_badge(&self, r: Rect, bg: Rgba, ic: Icon) {
         self.ios_badge_animated(r, bg, ic, SymbolEffect::None, 0.0, false);
     }
@@ -517,7 +511,6 @@ impl Painter<'_> {
         let radii = [rad; 4];
         let bounds = (r.x, r.y, r.right(), r.bottom());
         self.squircle(bounds, radii, 0.0, bg);
-        self.stroke_squircle(bounds, radii, 0.0, Rgba::hex(0xFFFFFF, 0.24), 0.75);
         self.icon_animated(
             ic,
             (r.x + r.w * 0.5, r.y + r.h * 0.5),
@@ -572,6 +565,9 @@ impl Painter<'_> {
     }
 
     pub fn line(&self, x1: f32, y1: f32, x2: f32, y2: f32, c: Rgba, w: f32) {
+        if c.a <= 0.0 {
+            return;
+        }
         self.color(c);
         unsafe {
             self.ctx.DrawLine(
@@ -723,9 +719,9 @@ impl Painter<'_> {
 
         // Soft drop shadow beneath the thumb.
         self.fill_rr(
-            Rect::new(thumb.x - 0.5, thumb.y + 1.5, thumb.w + 1.0, thumb.h + 0.5),
+            Rect::new(thumb.x - 0.5, thumb.y + 1.5, thumb.w + 1.0, thumb.h),
             thumb_d * 0.5,
-            Rgba::hex(0x000000, 0.34),
+            Rgba::hex(0x000000, 0.16),
         );
         // During active spring motion, shift toward a glossy translucent glass pill with bright rim.
         let glass_alpha = lerp(1.0, 0.86, mid_motion);
@@ -802,7 +798,6 @@ impl Painter<'_> {
     ) {
         let track_r = area.h * 0.5;
         self.fill_rr(area, track_r, Rgba::hex(0x000000, 0.44));
-        self.stroke_rr(area, track_r, Rgba::hex(0xFFFFFF, 0.16), 1.0);
         let segs = seg_rects(area, labels.len());
         let pad = 2.0;
         let pill_r = ((area.h - pad * 2.0) * 0.5).max(4.0);
@@ -824,7 +819,6 @@ impl Painter<'_> {
                 first.h - pad * 2.0,
             );
             self.fill_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.24));
-            self.stroke_rr(cap, pill_r, Rgba::hex(0xFFFFFF, 0.28), 0.75);
         }
         for (i, r) in segs.iter().enumerate() {
             let inset = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad * 2.0);
@@ -958,10 +952,10 @@ impl Painter<'_> {
         let rad = r.h * 0.5;
         let (bg, border, col) = if primary {
             let bg = if hover { Rgba::hex(0x2693FF, 1.0) } else { L::ACCENT };
-            (bg, Rgba::hex(0xFFFFFF, 0.12), Rgba::hex(0xFFFFFF, 1.0))
+            (bg, NO_LINE, Rgba::hex(0xFFFFFF, 1.0))
         } else if danger {
             let bg = if hover { Rgba::hex(0xFF453A, 0.24) } else { Rgba::hex(0xFF453A, 0.15) };
-            (bg, Rgba::hex(0xFF453A, 0.24), L::DANGER)
+            (bg, NO_LINE, L::DANGER)
         } else {
             let bg = if hover { self.pal.ctl_hover } else { self.pal.ctl_bg };
             (bg, self.pal.ctl_border, self.pal.text_primary)
@@ -1002,7 +996,7 @@ impl Painter<'_> {
         self.toggle(toggle, on_t, false);
     }
 
-    /// Visual theme swatch card for the 13-theme Dock Optics grid.
+    /// Visual theme swatch card for the 14-theme Dock Optics grid.
     pub fn theme_swatch(
         &self,
         r: Rect,
@@ -1053,8 +1047,6 @@ impl Painter<'_> {
 
         if selected {
             self.stroke_rr(r, rad, L::ACCENT, 2.0);
-        } else {
-            self.stroke_rr(r, rad, Rgba::hex(0xFFFFFF, 0.14), 1.0);
         }
     }
 }
@@ -1156,14 +1148,14 @@ mod tests {
     #[test]
     fn theme_swatch_grid_layout_and_hit_testing() {
         let area = Rect::new(20.0, 40.0, 496.0, 180.0);
-        let rects = theme_swatch_rects(area, 13);
-        assert_eq!(rects.len(), 13);
+        let rects = theme_swatch_rects(area, 14);
+        assert_eq!(rects.len(), 14);
         assert!((rects[0].x - 20.0).abs() < 1e-3);
         assert!((rects[4].right() - area.right()).abs() < 1e-2);
         assert!(rects[5].y > rects[0].bottom());
-        assert_eq!(theme_swatch_at(area, 13, rects[7].x + 5.0, rects[7].y + 5.0), Some(7));
-        assert_eq!(theme_swatch_at(area, 13, rects[12].x + 5.0, rects[12].y + 5.0), Some(12));
-        assert_eq!(theme_swatch_at(area, 13, area.right() - 2.0, area.bottom() - 2.0), None);
+        assert_eq!(theme_swatch_at(area, 14, rects[7].x + 5.0, rects[7].y + 5.0), Some(7));
+        assert_eq!(theme_swatch_at(area, 14, rects[13].x + 5.0, rects[13].y + 5.0), Some(13));
+        assert_eq!(theme_swatch_at(area, 14, area.right() - 2.0, area.bottom() - 2.0), None);
     }
 
     #[test]
@@ -1174,6 +1166,8 @@ mod tests {
         // Dark mode: dark canvas + light text; Light mode: light canvas + dark text.
         assert!(dark.canvas_bg.r < 0.2 && dark.text_primary.r > 0.9);
         assert!(light.canvas_bg.r > 0.9 && light.text_primary.r < 0.2);
-        assert!(light.card_bg.r > 0.98 && dark.card_bg.r < 0.2);
+        // The dark card is a faint white fill, so judge it as seen over the canvas.
+        let dark_card = mix(dark.canvas_bg, dark.card_bg.with_alpha(1.0), dark.card_bg.a);
+        assert!(light.card_bg.r > 0.98 && dark_card.r < 0.2 && dark_card.r > dark.canvas_bg.r);
     }
 }

@@ -3,11 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
+use crate::render::compositor::{Align, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
 use crate::render::motion::Motion;
 use crate::render::tokens::{colors, compact_layout as cl, icon_size, Rgba, TextStyle};
-use crate::render::ui_compact::{control_button, Face};
+use crate::render::ui_compact::{control_button, put};
 use crate::render::ui_expanded::{truncate_chars, HitRect};
 use crate::services::smart_clip::ClipSuggestion;
 
@@ -77,6 +77,15 @@ fn look(s: &ClipSuggestion) -> (Icon, Rgba) {
     }
 }
 
+/// What the button does with the answer: copy, open or add.
+fn chip_icon(s: &ClipSuggestion) -> Icon {
+    match s {
+        ClipSuggestion::Currency { .. } | ClipSuggestion::Math { .. } => Icon::Copy,
+        ClipSuggestion::Url(_) => Icon::External,
+        ClipSuggestion::Todo(_) => Icon::Add,
+    }
+}
+
 pub fn draw(
     comp: &NativeCompositor,
     motion: &mut Motion,
@@ -106,10 +115,9 @@ pub fn draw(
     );
 
     let b = cl::BTN;
-    let chip_w = 56.0;
-    let chip = HitRect::new(right - chip_w, cy - b * 0.5, right, cy + b * 0.5);
+    let chip = HitRect::new(right - b, cy - b * 0.5, right, cy + b * 0.5);
     let ready = p.answer.is_some();
-    control_button(comp, motion, "clip.chip", chip, Face::Text(p.sugg.chip()), hover, if ready { alpha } else { alpha * 0.4 }, Some(accent));
+    control_button(comp, motion, "clip.chip", chip, chip_icon(&p.sugg), elapsed - 0.15, hover, if ready { alpha } else { alpha * 0.4 }, Some(accent));
     p.chip = chip;
 
     let text_l = left + tile + cl::GAP + 2.0;
@@ -122,13 +130,7 @@ pub fn draw(
         _ => (p.answer.clone().unwrap_or_default(), colors::TEXT_PRIMARY),
     };
     let max_chars = (((text_r - text_l) / 6.6) as usize).max(8);
-    comp.text(
-        &truncate_chars(&text, max_chars),
-        TextStyle::Body,
-        rect(text_l, cy - 9.0, text_r, cy + 9.0),
-        color.fade(alpha),
-        Align::Leading,
-    );
+    put(comp, &truncate_chars(&text, max_chars), TextStyle::Body, (text_l, text_r), cy, color, alpha, Align::Leading, false);
 }
 
 #[cfg(test)]

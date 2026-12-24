@@ -8,7 +8,7 @@
 
 use crate::sf_icons::SfIconKind;
 
-use super::{
+use super::{on_color, type_scale,
     PopupAction, PopupDrawList, PopupKey, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
 };
 
@@ -17,8 +17,8 @@ const MENU_PAD_X: f32 = 6.0;
 const MENU_PAD_Y: f32 = 6.0;
 const ROW_HEIGHT: f32 = 30.0;
 const SEPARATOR_HEIGHT: f32 = 9.0;
-const MENU_CORNER_RADIUS: f32 = 13.0;
-const ROW_CORNER_RADIUS: f32 = 7.0;
+const MENU_CORNER_RADIUS: f32 = 16.0;
+const ROW_CORNER_RADIUS: f32 = 10.0;
 
 /// What the user right-clicked on the Dock to open the context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,33 +272,28 @@ impl ContextMenuState {
                 continue;
             };
             let is_highlighted = item.enabled && active_idx == Some(idx);
-            if is_highlighted {
-                let bg = if item.destructive {
-                    theme.danger_soft
-                } else {
-                    theme.accent_soft
-                };
-                dl.push_solid(rect, bg, ROW_CORNER_RADIUS);
-            }
-
+            // Red marks a destructive row through its icon and highlight; red words on clear
+            // glass are hard to read.
+            let tint = if item.destructive {
+                theme.danger
+            } else {
+                theme.accent
+            };
             let fg = if !item.enabled {
                 theme.text_muted
-            } else if item.destructive {
-                theme.danger
             } else if is_highlighted {
-                [1.0, 1.0, 1.0, 1.0]
+                dl.push_solid(rect, tint, ROW_CORNER_RADIUS);
+                on_color(tint)
             } else {
                 theme.text_primary
             };
 
             let text_x = if let Some(icon) = item.icon {
                 let icon_rect = Rect::new(rect.x + 10.0, rect.center_y() - 7.0, 14.0, 14.0);
-                let icon_color = if !item.enabled {
-                    theme.text_muted
+                let icon_color = if is_highlighted || !item.enabled {
+                    fg
                 } else if item.destructive {
                     theme.danger
-                } else if is_highlighted {
-                    [1.0, 1.0, 1.0, 1.0]
                 } else {
                     theme.text_secondary
                 };
@@ -313,14 +308,15 @@ impl ContextMenuState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(text_x, rect.y, text_w, rect.height),
                 item.label.clone(),
-                12.5,
+                type_scale::LABEL,
                 fg,
                 TextAlign::Left,
                 TextWeight::Medium,
             ));
 
             if item.checked {
-                dl.push_circle(rect.right() - 12.0, rect.center_y(), 3.2, theme.accent);
+                let dot = if is_highlighted { fg } else { theme.accent };
+                dl.push_circle(rect.right() - 12.0, rect.center_y(), 3.2, dot);
             }
         }
 

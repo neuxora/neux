@@ -136,7 +136,7 @@ impl DockWidget for WorkspaceWidget {
                 );
                 item.subtitle = Some(format!("{} windows", ws.window_count));
                 if idx == self.active_index {
-                    item.badge = Some("ACTIVE".into());
+                    item.badge = Some("Active".into());
                     item.accent_rgba = Some([0.46, 0.68, 1.0, 1.0]);
                 }
                 item
@@ -145,7 +145,7 @@ impl DockWidget for WorkspaceWidget {
 
         model.sections = vec![PopupSection::new(Some("Virtual Desktops"), items)];
         model.footer_actions = vec![PopupButton::primary(
-            "+ New Desktop",
+            "New Desktop",
             WidgetAction::Trigger("new_desktop".into()),
         )];
         Some(model)

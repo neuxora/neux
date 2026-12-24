@@ -95,6 +95,13 @@ pub enum Icon {
     Lyrics,
     /// Quick Notes page (Edit/Note glyph).
     Notes,
+    /// Remind me later: a clock face with this many minutes filled in.
+    Snooze(u8),
+    /// Join a call.
+    Video,
+    ArrowUp,
+    ArrowDown,
+    ArrowRight,
 }
 
 impl Icon {
@@ -109,7 +116,7 @@ impl Icon {
     }
 
     /// One of every variant (batteries at a few levels) - used by tests and icon galleries.
-    pub const SAMPLES: [Icon; 60] = [
+    pub const SAMPLES: [Icon; 65] = [
         Icon::Play, Icon::Pause, Icon::Previous, Icon::Next, Icon::Volume, Icon::VolumeMute,
         Icon::Brightness, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth, Icon::Battery(0),
         Icon::Battery(5), Icon::Battery(10), Icon::BatteryCharging(0), Icon::BatteryCharging(4),
@@ -120,7 +127,8 @@ impl Icon {
         Icon::Rain, Icon::Snow, Icon::Storm, Icon::Fog, Icon::Night, Icon::Bell, Icon::Sparkle,
         Icon::Search, Icon::Settings, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown,
         Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Mic, Icon::Scan, Icon::Copy, Icon::External,
-        Icon::Battery(7), Icon::Grid, Icon::Lyrics, Icon::Notes,
+        Icon::Battery(7), Icon::Grid, Icon::Lyrics, Icon::Notes, Icon::Snooze(10), Icon::Video,
+        Icon::ArrowUp, Icon::ArrowDown, Icon::ArrowRight,
     ];
 
     /// Legacy `(Segoe Fluent Icons, Segoe MDL2 Assets)` code points retained for API compatibility.
@@ -185,6 +193,11 @@ impl Icon {
             Icon::Grid => (0xE80A, 0xE80A),
             Icon::Lyrics => (0xE90A, 0xE90A),
             Icon::Notes => (0xE70B, 0xE70B),
+            Icon::Snooze(_) => (0xE917, 0xE917),
+            Icon::Video => (0xE714, 0xE714),
+            Icon::ArrowUp => (0xE74A, 0xE74A),
+            Icon::ArrowDown => (0xE74B, 0xE74B),
+            Icon::ArrowRight => (0xE72A, 0xE72A),
         }
     }
 
@@ -364,7 +377,7 @@ fn sparkle_star_cmds(cx: f32, cy: f32, r: f32) -> Vec<PathCmd> {
     ]
 }
 
-fn push_battery_ops(ops: &mut Vec<VectorOp>, level: u8, charging: bool) {
+fn push_battery_ops(ops: &mut Vec<VectorOp>, level: u8, charging: bool, draw: f32) {
     let lvl = level.min(10) as f32 / 10.0;
     // Outer rounded battery shell.
     ops.push(VectorOp::RoundRect {
@@ -385,9 +398,9 @@ fn push_battery_ops(ops: &mut Vec<VectorOp>, level: u8, charging: bool) {
         alpha_mul: 0.85,
     });
     // Proportional inner charge bar.
-    if lvl > 0.01 {
+    if lvl * draw > 0.01 {
         let max_w = 1.24;
-        let fill_w = (max_w * lvl).max(0.14);
+        let fill_w = (max_w * lvl * draw).max(0.14);
         let fill_alpha = if charging { 0.45 } else { 1.0 };
         ops.push(VectorOp::RoundRect {
             rect: (-0.72, -0.30, -0.72 + fill_w, 0.30),
@@ -565,15 +578,21 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
                 width_mul: 1.0,
                 alpha_mul: wa[0],
             });
+            // `DrawOn` opens the arcs one after another, from the dot outwards.
             for (i, r) in [0.42f32, 0.74, 1.06].iter().enumerate() {
+                let start = 0.1 + 0.25 * i as f32;
+                let p = subpath_progress(frame.draw_progress, start, start + 0.4);
+                if p <= 0.0 {
+                    break;
+                }
                 ops.push(VectorOp::Arc {
                     cx: 0.0,
                     cy: 0.58,
                     r: *r,
-                    start_deg: 224.0,
-                    end_deg: 316.0,
+                    start_deg: 270.0 - 46.0 * p,
+                    end_deg: 270.0 + 46.0 * p,
                     width_mul: 1.0,
-                    alpha_mul: wa[i],
+                    alpha_mul: wa[i] * p,
                 });
             }
         }
@@ -604,19 +623,15 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
 
         Icon::Bluetooth => {
             // Classic B-rune polyline with rounded joins.
-            ops.push(poly_stroke(
-                &[
-                    (-0.44, -0.34),
-                    (0.42, 0.34),
-                    (0.0, 0.76),
-                    (0.0, -0.76),
-                    (0.42, -0.34),
-                    (-0.44, 0.34),
-                ],
-                false,
-                1.0,
-                wa[0],
-            ));
+            let rune = [
+                (-0.44, -0.34),
+                (0.42, 0.34),
+                (0.0, 0.76),
+                (0.0, -0.76),
+                (0.42, -0.34),
+                (-0.44, 0.34),
+            ];
+            ops.push(poly_stroke(&trim_polyline(&rune, frame.draw_progress), false, 1.0, wa[0]));
             // Subtle side pulse wave when VariableWave is active.
             if (wa[1] - 1.0).abs() > 0.01 || (wa[2] - 1.0).abs() > 0.01 {
                 ops.push(VectorOp::Arc {
@@ -640,8 +655,8 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
             }
         }
 
-        Icon::Battery(level) => push_battery_ops(&mut ops, level, false),
-        Icon::BatteryCharging(level) => push_battery_ops(&mut ops, level, true),
+        Icon::Battery(level) => push_battery_ops(&mut ops, level, false, frame.draw_progress),
+        Icon::BatteryCharging(level) => push_battery_ops(&mut ops, level, true, frame.draw_progress),
 
         Icon::CapsLock => {
             // Upward arrow outline + bottom indicator bar (SF Symbols `capslock`).
@@ -985,6 +1000,51 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
                 alpha_mul: 1.0,
             });
             ops.push(poly_stroke(&[(0.0, -0.44), (0.0, 0.0), (0.36, 0.20)], false, 1.0, 1.0));
+        }
+
+        Icon::Snooze(minutes) => {
+            ops.push(VectorOp::Circle {
+                cx: 0.0,
+                cy: 0.0,
+                r: 0.80,
+                fill: false,
+                stroke: true,
+                width_mul: 1.0,
+                alpha_mul: 1.0,
+            });
+            // The minutes sweep in from 12 o'clock.
+            let sweep = minutes.min(59) as f32 * 6.0 * frame.draw_progress;
+            if sweep > 0.5 {
+                let mut cmds = vec![PathCmd::Move((0.0, 0.0))];
+                cmds.extend(arc_to_path_cmds(0.0, 0.0, 0.56, -90.0, sweep - 90.0).into_iter().map(|c| match c {
+                    PathCmd::Move(p) => PathCmd::Line(p),
+                    c => c,
+                }));
+                cmds.push(PathCmd::Close);
+                ops.push(VectorOp::Path { cmds, fill: true, stroke: false, width_mul: 1.0, alpha_mul: 1.0 });
+            }
+        }
+
+        Icon::Video => {
+            ops.push(VectorOp::RoundRect {
+                rect: (-0.86, -0.50, 0.32, 0.50),
+                radius: 0.20,
+                fill: true,
+                stroke: false,
+                width_mul: 1.0,
+                alpha_mul: 1.0,
+            });
+            ops.push(poly_fill(&[(0.46, -0.06), (0.82, -0.36), (0.82, 0.36), (0.46, 0.06)], 0.55, 1.0));
+        }
+
+        Icon::ArrowUp | Icon::ArrowDown | Icon::ArrowRight => {
+            let turn = |(x, y): (f32, f32)| match icon {
+                Icon::ArrowUp => (y, -x),
+                Icon::ArrowDown => (y, x),
+                _ => (x, y),
+            };
+            ops.push(line_op(turn((-0.70, 0.0)), turn((0.70, 0.0)), 1.1, 1.0));
+            ops.push(poly_stroke(&[(0.14, -0.56), (0.70, 0.0), (0.14, 0.56)].map(turn), false, 1.1, 1.0));
         }
 
         Icon::WaterDrop => {
@@ -1825,7 +1885,7 @@ pub fn draw_animated(
         icon,
         center,
         size,
-        color,
+        comp.remap_ink(color),
         alpha,
         effect,
         t,
@@ -1956,16 +2016,19 @@ pub fn waveform(
 
 /// Polyline (unit space -1..1) of a check mark drawn on up to `progress` (0..1) of its length.
 pub fn check_points(progress: f32) -> Vec<(f32, f32)> {
-    let p = progress.clamp(0.0, 1.0);
-    let pts = [(-0.6f32, 0.05f32), (-0.2, 0.45), (0.6, -0.4)];
-    let l1 = ((pts[1].0 - pts[0].0).powi(2) + (pts[1].1 - pts[0].1).powi(2)).sqrt();
-    let l2 = ((pts[2].0 - pts[1].0).powi(2) + (pts[2].1 - pts[1].1).powi(2)).sqrt();
-    let mut left = p * (l1 + l2);
+    trim_polyline(&[(-0.6, 0.05), (-0.2, 0.45), (0.6, -0.4)], progress)
+}
+
+/// The first `progress` (0..=1) of a polyline, measured along its length.
+fn trim_polyline(pts: &[(f32, f32)], progress: f32) -> Vec<(f32, f32)> {
+    let len = |s: &[(f32, f32)]| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1);
+    let mut left = progress.clamp(0.0, 1.0) * pts.windows(2).map(len).sum::<f32>();
     let mut out = vec![pts[0]];
-    for (a, b, l) in [(pts[0], pts[1], l1), (pts[1], pts[2], l2)] {
+    for s in pts.windows(2) {
         if left <= 0.0 {
             break;
         }
+        let (a, b, l) = (s[0], s[1], len(s));
         let f = (left / l).min(1.0);
         out.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
         left -= l;
@@ -2045,7 +2108,7 @@ mod tests {
     #[test]
     fn every_sample_icon_builds_valid_vector_ops() {
         let id = EffectFrame::identity();
-        assert_eq!(Icon::SAMPLES.len(), 60);
+        assert_eq!(Icon::SAMPLES.len(), 65);
         for ic in Icon::SAMPLES {
             let ops = build_icon_ops(ic, &id);
             assert!(!ops.is_empty(), "{ic:?} produced no vector ops");

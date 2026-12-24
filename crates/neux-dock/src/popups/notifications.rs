@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{
+use super::{type_scale,
     PopupAction, PopupDrawList, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
 };
 
@@ -298,11 +298,11 @@ impl NotificationsState {
             theme.corner_radius,
         );
 
-        // Header title + Clear All pill
+        // Header title + Clear all pill
         dl.push_text(TextDrawItem::new(
             layout.title_rect,
             "Notifications",
-            15.0,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -320,8 +320,8 @@ impl NotificationsState {
             );
             dl.push_text(TextDrawItem::new(
                 btn,
-                "Clear All",
-                11.0,
+                "Clear all",
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
@@ -331,8 +331,8 @@ impl NotificationsState {
         if self.items.is_empty() {
             dl.push_text(TextDrawItem::new(
                 layout.viewport,
-                "No Notifications",
-                13.0,
+                "No notifications",
+                type_scale::LABEL,
                 theme.text_muted,
                 TextAlign::Center,
                 TextWeight::Medium,
@@ -347,7 +347,7 @@ impl NotificationsState {
                 dl.push_text(TextDrawItem::new(
                     group.header_rect,
                     group.app_name.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_secondary,
                     TextAlign::Left,
                     TextWeight::SemiBold,
@@ -358,15 +358,13 @@ impl NotificationsState {
                 let item = self.items.iter().find(|n| n.id == card.id);
                 let is_hovered =
                     self.hovered.as_ref() == Some(&NotificationsHitTarget::Card(card.id.clone()));
-                dl.push_bordered(
+                dl.push_solid(
                     card.card_rect,
                     if is_hovered {
                         theme.card_hover_bg
                     } else {
                         theme.card_bg
                     },
-                    theme.border_color,
-                    1.0,
                     theme.card_radius,
                 );
 
@@ -376,20 +374,17 @@ impl NotificationsState {
                 dl.push_solid(
                     card.dismiss_btn,
                     if dismiss_hovered {
-                        theme.danger_soft
+                        theme.fill(0.20)
                     } else {
-                        [1.0, 1.0, 1.0, 0.10]
+                        theme.fill(0.10)
                     },
                     9.0,
                 );
-                dl.push_text(TextDrawItem::new(
-                    card.dismiss_btn,
-                    "x",
-                    10.0,
+                dl.push_icon(
+                    Rect::new(card.dismiss_btn.center_x() - 4.5, card.dismiss_btn.center_y() - 4.5, 9.0, 9.0),
+                    crate::sf_icons::SfIconKind::CloseX,
                     theme.text_secondary,
-                    TextAlign::Center,
-                    TextWeight::Bold,
-                ));
+                );
 
                 if let Some(item) = item {
                     if item.unread {
@@ -409,7 +404,7 @@ impl NotificationsState {
                     dl.push_text(TextDrawItem::new(
                         Rect::new(title_x, card.card_rect.y + CARD_PAD - 2.0, title_w, 18.0),
                         item.title.clone(),
-                        12.5,
+                        type_scale::LABEL,
                         theme.text_primary,
                         TextAlign::Left,
                         TextWeight::SemiBold,
@@ -422,7 +417,7 @@ impl NotificationsState {
                             16.0,
                         ),
                         item.timestamp_label.clone(),
-                        10.0,
+                        type_scale::CAPTION,
                         theme.text_muted,
                         TextAlign::Right,
                         TextWeight::Regular,
@@ -440,7 +435,7 @@ impl NotificationsState {
                             BODY_LINE_HEIGHT,
                         ),
                         line.clone(),
-                        11.5,
+                        type_scale::BODY,
                         theme.text_secondary,
                         TextAlign::Left,
                         TextWeight::Regular,

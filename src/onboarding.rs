@@ -14,15 +14,14 @@ use serde_json::json;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    ID2D1SolidColorBrush, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_INTERPOLATION_MODE_LINEAR,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -74,6 +73,7 @@ use crate::platform::events::{AppEvent, EventBus};
 use crate::platform::notifications::{
     NotificationService, ACCESS_ALLOWED, ACCESS_DENIED, ACCESS_UNKNOWN,
 };
+use crate::render::icons::Icon;
 use crate::render::fonts::{self, ResolvedFonts};
 use crate::render::tokens::settings_d4 as D4;
 use crate::render::tokens::settings_layout as L;
@@ -381,8 +381,6 @@ struct OnboardingGfx {
     text_cache: std::cell::RefCell<crate::settings_window::controls::SettingsTextCache>,
     _fonts: ResolvedFonts,
     fmts: Fmts,
-    hero_title: IDWriteTextFormat,
-    hero_sub: IDWriteTextFormat,
     body: IDWriteTextFormat,
     small_wrap: IDWriteTextFormat,
     logo: Option<ID2D1Bitmap>,
@@ -537,10 +535,6 @@ impl OnboardingGfx {
                 group_header: fonts.create_text_format(&dw, 10.5, 600, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 title: fonts.create_text_format(&dw, 17.5, 700, DWRITE_TEXT_ALIGNMENT_LEADING)?,
             };
-            let hero_title =
-                fonts.create_text_format(&dw, 19.0, 700, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            let hero_sub =
-                fonts.create_text_format(&dw, 12.0, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             let body = wrapped_format(&fonts, &dw, 13.5, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             let small_wrap = wrapped_format(&fonts, &dw, 11.5, 400, DWRITE_TEXT_ALIGNMENT_LEADING)?;
 
@@ -571,8 +565,6 @@ impl OnboardingGfx {
                 text_cache: std::cell::RefCell::new(crate::settings_window::controls::SettingsTextCache::new()),
                 _fonts: fonts,
                 fmts,
-                hero_title,
-                hero_sub,
                 body,
                 small_wrap,
                 logo,
@@ -792,7 +784,7 @@ impl OnboardingWin {
         };
         p.fill_rr(Rect::new(0.0, 0.0, WIN_W, WIN_H), 0.0, canvas_bg);
 
-        self.draw_hero(&p, t);
+        self.draw_hero(&p);
 
         match self.step {
             Step::Welcome => self.render_welcome(&p, t, pal),
@@ -803,76 +795,14 @@ impl OnboardingWin {
 
         unsafe {
             let _ = p.ctx.EndDraw(None, None);
+            #[cfg(test)]
+            crate::render::snapshot::grab(&p.ctx);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
         }
     }
 
-    fn draw_hero(&self, p: &Painter, t: &Strings) {
-        let area = Rect::new(0.0, 0.0, WIN_W, HERO_H);
-        unsafe {
-            let stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: Rgba::hex(0x0F172A, 1.0).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.45,
-                    color: Rgba::hex(0x312E81, 1.0).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: Rgba::hex(0x1D4ED8, 1.0).to_d2d(),
-                },
-            ];
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                    endPoint: D2D_POINT_2F {
-                        x: area.w,
-                        y: area.h,
-                    },
-                };
-                if let Ok(grad) = p.ctx.CreateLinearGradientBrush(&props, None, &coll) {
-                    p.ctx.FillRectangle(&area.to_d2d(), &grad);
-                }
-            }
-            let orb_stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: Rgba::hex(0x38BDF8, 0.45).to_d2d(),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: Rgba::hex(0x38BDF8, 0.0).to_d2d(),
-                },
-            ];
-            if let Ok(coll) = ID2D1RenderTarget::CreateGradientStopCollection(
-                p.ctx,
-                &orb_stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
-                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: D2D_POINT_2F {
-                        x: area.w * 0.82,
-                        y: area.h * 0.25,
-                    },
-                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                    radiusX: 180.0,
-                    radiusY: 90.0,
-                };
-                if let Ok(rad) = p.ctx.CreateRadialGradientBrush(&props, None, &coll) {
-                    p.ctx.FillRectangle(&area.to_d2d(), &rad);
-                }
-            }
-        }
-
+    fn draw_hero(&self, p: &Painter) {
         let cr = close_btn_rect();
         let (cx, cy) = (cr.x + cr.w * 0.5, cr.y + cr.h * 0.5);
         p.fill_circle(cx, cy, 6.0, D4::TRAFFIC_CLOSE);
@@ -883,7 +813,7 @@ impl OnboardingWin {
             p.line(cx - 2.5, cy + 2.5, cx + 2.5, cy - 2.5, g, 1.3);
         }
 
-        let logo_r = Rect::new(32.0, 26.0, 42.0, 42.0);
+        let logo_r = Rect::new(28.0, 44.0, 52.0, 52.0);
         if let Some(bmp) = self.gfx.logo.as_ref() {
             unsafe {
                 p.ctx.DrawBitmap(
@@ -899,24 +829,6 @@ impl OnboardingWin {
             p.fill_rr(logo_r, 11.0, Rgba::hex(0x0A84FF, 0.92));
         }
 
-        let (title, sub) = match self.step {
-            Step::Welcome => (t.onboarding_step_welcome, t.onboarding_step_welcome_sub),
-            Step::QuickSetup => (t.onboarding_step_setup, t.onboarding_step_setup_sub),
-            Step::Done => (t.onboarding_step_done, t.onboarding_step_done_sub),
-        };
-        p.text(
-            title,
-            Rect::new(88.0, 22.0, WIN_W - 110.0, 28.0),
-            &self.gfx.hero_title,
-            Rgba::hex(0xFFFFFF, 0.98),
-        );
-        p.text(
-            sub,
-            Rect::new(88.0, 50.0, WIN_W - 110.0, 20.0),
-            &self.gfx.hero_sub,
-            Rgba::hex(0xFFFFFF, 0.82),
-        );
-
         let start_x = WIN_W - 28.0 - 80.0;
         let y = HERO_H - 18.0;
         let active_idx = self.step.index();
@@ -927,18 +839,10 @@ impl OnboardingWin {
             p.fill_rr(
                 Rect::new(x, y, w, 4.0),
                 2.0,
-                Rgba::hex(0xFFFFFF, if active { 0.95 } else { 0.35 }),
+                p.pal.text_primary.with_alpha(if active { 0.90 } else { 0.22 }),
             );
         }
 
-        p.line(
-            0.0,
-            HERO_H - 0.5,
-            WIN_W,
-            HERO_H - 0.5,
-            Rgba::hex(0xFFFFFF, 0.14),
-            1.0,
-        );
     }
 
     fn render_welcome(&self, p: &Painter, t: &Strings, pal: SettingsPalette) {
@@ -963,29 +867,23 @@ impl OnboardingWin {
         let cards = [
             (
                 28.0,
-                Rgba::hex(0x0A84FF, 1.0),
+                (Icon::Sparkle, Rgba::hex(0xBF5AF2, 1.0)),
                 t.onboarding_feature_island_title,
                 t.onboarding_feature_island_body,
             ),
             (
                 288.0,
-                Rgba::hex(0x5E5CE6, 1.0),
+                (Icon::Grid, Rgba::hex(0x0A84FF, 1.0)),
                 t.onboarding_feature_dock_title,
                 t.onboarding_feature_dock_body,
             ),
         ];
-        for (x, accent, title, body) in cards {
+        for (x, (icon, color), title, body) in cards {
             let card = Rect::new(x, 206.0, 244.0, 132.0);
             p.fill_rr(card, 14.0, card_fill);
             p.stroke_rr(card, 14.0, pal.card_border, 1.0);
             let badge = Rect::new(card.x + 16.0, card.y + 16.0, 30.0, 30.0);
-            p.fill_rr(badge, 9.0, accent);
-            p.fill_circle(
-                badge.x + badge.w * 0.5,
-                badge.y + badge.h * 0.5,
-                5.0,
-                Rgba::hex(0xFFFFFF, 0.92),
-            );
+            p.ios_badge(badge, color, icon);
             p.text(
                 title,
                 Rect::new(card.x + 56.0, card.y + 16.0, card.w - 72.0, 30.0),
@@ -1010,13 +908,13 @@ impl OnboardingWin {
     ) {
         p.text(
             t.onboarding_setup_title,
-            Rect::new(28.0, 112.0, WIN_W - 56.0, 26.0),
+            Rect::new(28.0, 104.0, WIN_W - 56.0, 26.0),
             &p.f.title,
             pal.text_primary,
         );
         p.text(
             t.onboarding_setup_body,
-            Rect::new(28.0, 140.0, WIN_W - 56.0, 18.0),
+            Rect::new(28.0, 131.0, WIN_W - 56.0, 18.0),
             &p.f.small,
             pal.text_dim,
         );
@@ -1411,11 +1309,31 @@ pub fn open(
         HWND_RAW.with(|c| c.set(hwnd.0 as isize));
 
         let _ = SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        if cfg!(not(test)) {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+        }
         let _ = InvalidateRect(hwnd, None, BOOL(0));
     }
     Ok(())
+}
+
+/// Draw every step once, calling `each(name)` after each one.
+#[cfg(test)]
+pub(crate) fn render_steps_for_test(mut each: impl FnMut(&str)) {
+    for (step, name) in [
+        (Step::Welcome, "welcome"),
+        (Step::QuickSetup, "setup"),
+        (Step::Done, "done"),
+    ] {
+        WIN.with(|c| {
+            let mut win = c.borrow_mut();
+            let w = win.as_mut().expect("onboarding window is open");
+            w.step = step;
+            w.render();
+        });
+        each(name);
+    }
 }
 
 unsafe extern "system" fn wnd_proc(

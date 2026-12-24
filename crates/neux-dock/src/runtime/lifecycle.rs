@@ -158,6 +158,7 @@ fn run_dock_thread(
     );
 
     app.reload_config_if_dirty();
+    let _disarm = crate::alt_tab::DisarmOnDrop;
 
     while running.load(Ordering::SeqCst) {
         for ev in pump_events() {
@@ -165,6 +166,7 @@ fn run_dock_thread(
         }
         app.reload_config_if_dirty();
         app.drain_live_data();
+        app.poll_alt_tab();
         if app.config.enabled && !app.surfaces.is_empty() {
             app.sync_secondary_windows();
             app.tick_and_render_all();
@@ -286,6 +288,7 @@ impl DockApp {
             icon_rasterizer,
             surfaces: HashMap::new(),
             popup_window: None,
+            closing_popup: None,
             detached_media: None,
             detached_media_open: false,
             detached_media_pos_px: None,
@@ -295,6 +298,7 @@ impl DockApp {
             widget_drag: None,
             current_workspace_index: 0,
             active_preview: None,
+            preview_drawn_on: None,
             preview_hover_target: None,
             preview_hysteresis: HoverHysteresis::new(220, 300),
             switcher_window: None,
@@ -312,6 +316,10 @@ impl DockApp {
             weather_condition: WeatherCondition::PartlyCloudy,
             popups: PopupHost::new(),
             switcher: WindowSwitcher::new(),
+            switcher_monitor: None,
+            switcher_shown_at: Instant::now(),
+            switcher_pid_cache: PidExeCache::default(),
+            window_mru: Vec::new(),
             genie: GenieAnimator::new(genie_enabled),
             bounces: BounceTracker::default(),
             start_menu_indexed: false,
@@ -351,6 +359,7 @@ impl DockApp {
         self.genie_window = None;
         self.popups.close_at(Instant::now());
         self.popup_window = None;
+        self.closing_popup = None;
         self.detached_media_open = false;
         self.detached_media = None;
         for ms in self.surfaces.values_mut() {
@@ -402,6 +411,7 @@ impl DockApp {
         self.needs_rebuild_windows = false;
         self.surfaces.clear();
         self.popup_window = None;
+        self.closing_popup = None;
         self.preview_hysteresis.reset();
         self.active_preview = None;
         self.preview_hover_target = None;
@@ -516,6 +526,7 @@ impl DockApp {
                     fullscreen_hidden: false,
                     was_fully_hidden: false,
                     needs_redraw: true,
+                    over_light: None,
                 },
             );
         }

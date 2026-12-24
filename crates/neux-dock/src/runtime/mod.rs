@@ -9,12 +9,14 @@
 //! SF-Symbol vector icons.
 
 mod actions;
+mod alt_tab_input;
 mod dock_items;
 mod frame;
 mod input;
 mod lifecycle;
 mod overlays;
 mod popups;
+mod preview_panel;
 mod widgets;
 
 #[cfg(test)]
@@ -30,12 +32,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use neux_glass_wgpu::{
-    glass_mode, render_frame_to_png, set_window_exclude_from_capture, CaptureOutcome, CaptureRect,
+    render_frame_to_png, set_window_exclude_from_capture, CaptureOutcome, CaptureRect,
     DCompSurfaceHost, DesktopCapture, GenieFrame, GenieRenderer, GlassExtendedParams,
     GlassRenderer, GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
 
-use crate::apps::{AppClickAction, AppTracker};
+use crate::apps::{AppClickAction, AppTracker, PidExeCache};
 use crate::audio;
 use crate::dnd::{DockDropEvent, DockDropRegistration, DockDropSink, DropZone};
 use crate::genie::GenieAnimator;
@@ -53,8 +55,8 @@ use crate::popups::{
     TextAlign as PopupTextAlign, TextWeight as PopupTextWeight,
 };
 use crate::preview::{
-    capture_window_preview_bgra, compute_flyout_layout, fit_thumbnail_rect,
-    is_cursor_in_preview_corridor, HoverHysteresis, PreviewFlyout, PreviewFlyoutLayout, PreviewHit,
+    capture_window_preview_bgra, compute_flyout_layout,
+    is_cursor_in_preview_corridor, DesktopBackdrop, HoverHysteresis, PreviewFlyout, PreviewFlyoutLayout, PreviewHit,
     PreviewRect, PreviewWindowInfo,
 };
 use crate::sf_icons::{SfIconKind, SfIconRasterizer};
@@ -70,11 +72,29 @@ use crate::win32_window::{
     current_thread_id, get_cursor_pos_px, post_thread_wake, pump_events, wait_for_events,
     NativeEvent, NativeMouseButton, NativeWindow,
 };
+use preview_panel::ActiveInDockPreview;
 use crate::{DockCallbacks, DockConfig, DockEdge, DockLiveData};
 
 pub use lifecycle::DockRuntime;
 
 const POPUP_SHADOW_PAD_LOGICAL: f32 = 18.0;
+
+/// Advance the spring every popup opens with. Returns whether it is still moving.
+fn step_open_spring(anim: &mut f32, vel: &mut f32, dt: f32) -> bool {
+    if (1.0 - *anim).abs() <= 0.002 && vel.abs() <= 0.01 {
+        *anim = 1.0;
+        *vel = 0.0;
+        return false;
+    }
+    let mut rem = dt.clamp(0.0, 0.05);
+    while rem > 0.0 {
+        let step = rem.min(0.004);
+        *vel += (320.0 * (1.0 - *anim) - 25.0 * *vel) * step;
+        *anim += *vel * step;
+        rem -= step;
+    }
+    true
+}
 
 fn diag_log_path() -> PathBuf {
     std::env::temp_dir().join("neux-dock-diag.log")
@@ -136,6 +156,8 @@ struct MonitorSurface {
     fullscreen_hidden: bool,
     was_fully_hidden: bool,
     needs_redraw: bool,
+    /// Ink in use over the live backdrop behind the bar.
+    over_light: Option<bool>,
 }
 
 /// Live DirectComposition Liquid Glass window hosting the active Popup panel.
@@ -149,6 +171,10 @@ struct PopupWindowSurface {
     ui: UiRenderer,
     kind: PopupKind,
     monitor: MonitorDescriptor,
+    /// Desktop behind the popup; `None` on themes whose popups are matte.
+    backdrop: Option<DesktopBackdrop>,
+    /// The backdrop is bright, so lens glass carries dark ink.
+    over_light: bool,
     x_px: i32,
     y_px: i32,
     width_px: u32,
@@ -158,10 +184,19 @@ struct PopupWindowSurface {
     open_anim: f32,
     open_vel: f32,
     cursor_local_logical: Option<[f32; 2]>,
+    /// What was last presented, replayed while the popup fades out.
+    last_frame: Option<PopupFrame>,
+}
+
+struct PopupFrame {
+    glass: neux_glass_wgpu::GlassParams,
+    extra: neux_glass_wgpu::GlassExtendedParams,
+    batches: Vec<UiDrawBatch>,
+    pivot: [f32; 2],
 }
 
 /// Live floating, draggable DirectComposition Liquid Glass window hosting the
-/// detached horizontal Media + Synced Lyrics player (`460px` wide).
+/// detached horizontal Media + Synced Lyrics player.
 struct DetachedMediaSurface {
     window: NativeWindow,
     hwnd: isize,
@@ -175,6 +210,11 @@ struct DetachedMediaSurface {
     width_px: u32,
     height_px: u32,
     logical_size: [f32; 2],
+    /// What is behind the window now, and where and when it was captured.
+    backdrop: Option<DesktopBackdrop>,
+    backdrop_pos: (i32, i32),
+    backdrop_at: Instant,
+    over_light: bool,
     open_anim: f32,
     open_vel: f32,
     cursor_local_logical: Option<[f32; 2]>,
@@ -182,17 +222,6 @@ struct DetachedMediaSurface {
     drag_moved: bool,
     drag_start_cursor_px: (i32, i32),
     drag_start_win_px: (i32, i32),
-}
-
-/// Active in-dock `PrintWindow` hover preview rendered directly inside the unified tall Dock window.
-struct ActiveInDockPreview {
-    app_id: String,
-    monitor_hwnd: isize,
-    anchor_rect: PreviewRect,
-    layout: PreviewFlyoutLayout,
-    /// Captured `PrintWindow` thumbnails keyed by source HWND: `(tex_id, w, h, bgra, needs_upload)`.
-    thumbs: HashMap<isize, (u64, u32, u32, Vec<u8>, bool)>,
-    last_refresh: Instant,
 }
 
 /// Live DirectComposition Liquid Glass window hosting the opt-in Alt+Tab Window Switcher.
@@ -203,6 +232,7 @@ struct SwitcherWindowSurface {
     surface_cfg: wgpu::SurfaceConfiguration,
     glass: GlassRenderer,
     ui: UiRenderer,
+    over_light: bool,
     scale: f32,
     width_px: u32,
     height_px: u32,
@@ -233,6 +263,8 @@ struct DockApp {
     icon_rasterizer: Option<SfIconRasterizer>,
     surfaces: HashMap<isize, MonitorSurface>,
     popup_window: Option<PopupWindowSurface>,
+    /// A dismissed popup finishing its fade-out.
+    closing_popup: Option<(PopupWindowSurface, Instant)>,
     detached_media: Option<DetachedMediaSurface>,
     detached_media_open: bool,
     detached_media_pos_px: Option<(i32, i32)>,
@@ -242,6 +274,7 @@ struct DockApp {
     widget_drag: Option<(isize, String, [f32; 2], bool)>,
     current_workspace_index: usize,
     active_preview: Option<ActiveInDockPreview>,
+    preview_drawn_on: Option<isize>,
     preview_hover_target: Option<(String, isize, RectF)>,
     preview_hysteresis: HoverHysteresis,
     switcher_window: Option<SwitcherWindowSurface>,
@@ -259,6 +292,11 @@ struct DockApp {
     weather_condition: WeatherCondition,
     popups: PopupHost,
     switcher: WindowSwitcher,
+    switcher_monitor: Option<MonitorDescriptor>,
+    switcher_shown_at: Instant,
+    switcher_pid_cache: PidExeCache,
+    /// Foreground history, most recent first (`EnumWindows` order puts always-on-top first).
+    window_mru: Vec<isize>,
     genie: GenieAnimator,
     bounces: BounceTracker,
     start_menu_indexed: bool,

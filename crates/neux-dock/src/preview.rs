@@ -62,6 +62,8 @@ pub struct PreviewCardLayout {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PreviewFlyoutLayout {
     pub flyout_rect: PreviewRect,
+    /// App icon, app name and window count.
+    pub header_rect: PreviewRect,
     pub cards: Vec<PreviewCardLayout>,
 }
 
@@ -205,57 +207,59 @@ pub fn compute_flyout_layout(
     }
 
     const OUTER_PAD: f32 = 10.0;
-    const CARD_GAP: f32 = 10.0;
+    const HEADER_H: f32 = 28.0;
+    const CARD_GAP: f32 = 4.0;
+    const CARD_PAD: f32 = 6.0;
     const TITLE_H: f32 = 26.0;
-    const CARD_PAD: f32 = 8.0;
-    const CLOSE_SIZE: f32 = 18.0;
+    const THUMB_H: f32 = 128.0;
+    const MIN_THUMB_W: f32 = 120.0;
+    const MAX_THUMB_W: f32 = 228.0;
+    const CLOSE_SIZE: f32 = 20.0;
     const EDGE_MARGIN: f32 = 12.0;
     const DOCK_GAP: f32 = 10.0;
 
-    let base_card_w = 232.0_f32;
-    let base_card_h = 166.0_f32;
     let horizontal_strip = matches!(edge, DockEdge::Bottom | DockEdge::Top);
     let count = windows.len() as f32;
+    let gaps = (count - 1.0) * CARD_GAP;
 
-    let (card_w, card_h) = if horizontal_strip {
-        let max_flyout_w = (monitor.w - EDGE_MARGIN * 2.0).max(160.0);
-        let raw_w = OUTER_PAD * 2.0 + count * base_card_w + (count - 1.0).max(0.0) * CARD_GAP;
-        let scale = if raw_w > max_flyout_w {
-            ((max_flyout_w - OUTER_PAD * 2.0 - (count - 1.0).max(0.0) * CARD_GAP)
-                / (count * base_card_w))
-                .clamp(0.45, 1.0)
+    // Thumbnails share one height and take the shape of their window, so nothing is letterboxed.
+    let natural_w = windows.iter().map(|w| {
+        let aspect = if w.aspect_ratio.is_finite() && w.aspect_ratio > 0.0 {
+            w.aspect_ratio
         } else {
-            1.0
+            16.0 / 9.0
         };
+        (THUMB_H * aspect).clamp(MIN_THUMB_W, MAX_THUMB_W)
+    });
+    let widest = natural_w.clone().fold(MIN_THUMB_W, f32::max);
+    // Shrink everything together once the row (or column) no longer fits.
+    let k = if horizontal_strip {
+        let room = monitor.w - EDGE_MARGIN * 2.0 - OUTER_PAD * 2.0 - gaps - count * CARD_PAD * 2.0;
+        room / natural_w.clone().sum::<f32>()
+    } else {
+        let room = monitor.h
+            - EDGE_MARGIN * 2.0
+            - OUTER_PAD * 2.0
+            - HEADER_H
+            - gaps
+            - count * (CARD_PAD + TITLE_H);
+        room / (count * THUMB_H)
+    }
+    .clamp(0.25, 1.0);
+
+    let thumb_h = THUMB_H * k;
+    let card_h = CARD_PAD + thumb_h + TITLE_H;
+    let card_w = |w: f32| w * k + CARD_PAD * 2.0;
+    let (flyout_w, flyout_h) = if horizontal_strip {
         (
-            (base_card_w * scale).max(110.0),
-            (base_card_h * scale.max(0.72)).max(112.0),
+            OUTER_PAD * 2.0 + natural_w.clone().map(card_w).sum::<f32>() + gaps,
+            OUTER_PAD * 2.0 + HEADER_H + card_h,
         )
     } else {
-        let max_flyout_h = (monitor.h - EDGE_MARGIN * 2.0).max(160.0);
-        let raw_h = OUTER_PAD * 2.0 + count * base_card_h + (count - 1.0).max(0.0) * CARD_GAP;
-        let scale = if raw_h > max_flyout_h {
-            ((max_flyout_h - OUTER_PAD * 2.0 - (count - 1.0).max(0.0) * CARD_GAP)
-                / (count * base_card_h))
-                .clamp(0.45, 1.0)
-        } else {
-            1.0
-        };
         (
-            (base_card_w * scale.max(0.75)).max(160.0),
-            (base_card_h * scale).max(96.0),
+            OUTER_PAD * 2.0 + card_w(widest),
+            OUTER_PAD * 2.0 + HEADER_H + count * card_h + gaps,
         )
-    };
-
-    let flyout_w = if horizontal_strip {
-        OUTER_PAD * 2.0 + count * card_w + (count - 1.0).max(0.0) * CARD_GAP
-    } else {
-        OUTER_PAD * 2.0 + card_w
-    };
-    let flyout_h = if horizontal_strip {
-        OUTER_PAD * 2.0 + card_h
-    } else {
-        OUTER_PAD * 2.0 + count * card_h + (count - 1.0).max(0.0) * CARD_GAP
     };
 
     let anchor_cx = anchor.x + anchor.w * 0.5;
@@ -286,51 +290,40 @@ pub fn compute_flyout_layout(
     };
 
     let flyout_rect = PreviewRect::new(fx, fy, flyout_w, flyout_h);
+    let header_rect = PreviewRect::new(
+        fx + OUTER_PAD + CARD_PAD,
+        fy + OUTER_PAD - 2.0,
+        flyout_w - (OUTER_PAD + CARD_PAD) * 2.0,
+        HEADER_H - 2.0,
+    );
     let mut cards = Vec::with_capacity(windows.len());
-
-    for (idx, win) in windows.iter().enumerate() {
-        let (cx, cy) = if horizontal_strip {
-            (fx + OUTER_PAD + idx as f32 * (card_w + CARD_GAP), fy + OUTER_PAD)
-        } else {
-            (fx + OUTER_PAD, fy + OUTER_PAD + idx as f32 * (card_h + CARD_GAP))
-        };
-        let card_rect = PreviewRect::new(cx, cy, card_w, card_h);
-        let close_rect = PreviewRect::new(
-            card_rect.right() - CARD_PAD - CLOSE_SIZE,
-            card_rect.y + (TITLE_H - CLOSE_SIZE) * 0.5,
-            CLOSE_SIZE,
-            CLOSE_SIZE,
-        );
-        let title_rect = PreviewRect::new(
-            card_rect.x + CARD_PAD,
-            card_rect.y,
-            (close_rect.x - (card_rect.x + CARD_PAD) - 4.0).max(20.0),
-            TITLE_H,
-        );
-        let thumb_box = PreviewRect::new(
-            card_rect.x + CARD_PAD,
-            card_rect.y + TITLE_H + 2.0,
-            (card_rect.w - CARD_PAD * 2.0).max(16.0),
-            (card_rect.h - TITLE_H - CARD_PAD - 2.0).max(16.0),
-        );
-        let aspect = if win.aspect_ratio.is_finite() && win.aspect_ratio > 0.0 {
-            win.aspect_ratio.clamp(0.4, 3.0)
-        } else {
-            16.0 / 9.0
-        };
-        let thumb_rect = fit_thumbnail_rect(thumb_box, aspect, 1.0);
+    let (mut cx, mut cy) = (fx + OUTER_PAD, fy + OUTER_PAD + HEADER_H);
+    for (win, w) in windows.iter().zip(natural_w) {
+        let w = card_w(if horizontal_strip { w } else { widest });
+        let thumb_rect =
+            PreviewRect::new(cx + CARD_PAD, cy + CARD_PAD, w - CARD_PAD * 2.0, thumb_h);
         cards.push(PreviewCardLayout {
             hwnd: win.hwnd,
             title: win.title.clone(),
-            card_rect,
-            title_rect,
+            card_rect: PreviewRect::new(cx, cy, w, card_h),
+            title_rect: PreviewRect::new(thumb_rect.x, thumb_rect.bottom(), thumb_rect.w, TITLE_H),
             thumb_rect,
-            close_rect,
+            close_rect: PreviewRect::new(
+                thumb_rect.x + 6.0,
+                thumb_rect.y + 6.0,
+                CLOSE_SIZE,
+                CLOSE_SIZE,
+            ),
             minimized: win.minimized,
         });
+        if horizontal_strip {
+            cx += w + CARD_GAP;
+        } else {
+            cy += card_h + CARD_GAP;
+        }
     }
 
-    PreviewFlyoutLayout { flyout_rect, cards }
+    PreviewFlyoutLayout { flyout_rect, header_rect, cards }
 }
 
 /// Hit-test a logical point inside the preview flyout. Close buttons take precedence over cards.
@@ -543,6 +536,130 @@ fn downscale_crop_bgra_premul(
     }
 
     Some((dst_w, dst_h, out))
+}
+
+/// One-shot copy of a desktop region (physical virtual-desktop pixels) shrunk to `1 / shrink`,
+/// as opaque-ignored BGRA8. Shrinking doubles as a cheap wide blur for frosted backdrops.
+///
+/// GDI rather than Desktop Duplication: a process may duplicate an output only once, and the
+/// Dock already does.
+#[cfg(windows)]
+pub fn capture_screen_region_bgra(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    shrink: i32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
+        SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, HALFTONE, HGDIOBJ, SRCCOPY,
+    };
+
+    if w <= 0 || h <= 0 || shrink <= 0 {
+        return None;
+    }
+    let (dw, dh) = ((w / shrink).max(1), (h / shrink).max(1));
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: dw,
+            biHeight: -dh, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    unsafe {
+        let screen = GetDC(HWND::default());
+        if screen.is_invalid() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(screen);
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut out = None;
+        if let Ok(bmp) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem, HGDIOBJ(bmp.0));
+            SetStretchBltMode(mem, HALFTONE);
+            if !bits.is_null()
+                && StretchBlt(mem, 0, 0, dw, dh, screen, x, y, w, h, SRCCOPY).as_bool()
+            {
+                let _ = GdiFlush();
+                let len = dw as usize * dh as usize * 4;
+                let px = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+                out = Some((dw as u32, dh as u32, px));
+            }
+            SelectObject(mem, old);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(HWND::default(), screen);
+        out
+    }
+}
+
+#[cfg(not(windows))]
+pub fn capture_screen_region_bgra(
+    _x: i32,
+    _y: i32,
+    _w: i32,
+    _h: i32,
+    _shrink: i32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    None
+}
+
+/// One monitor's desktop as it looked when a popup opened, so the popup can frost whatever lies
+/// behind it even after it resizes in place, without ever capturing itself.
+// ponytail: a still image; motion behind an open popup does not show. The detached music player, which stays
+// open, re-captures on a timer instead.
+#[derive(Clone, PartialEq)]
+pub struct DesktopBackdrop {
+    shrink: i32,
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+impl DesktopBackdrop {
+    /// `shrink` trades detail for memory: one kept pixel per `shrink` screen pixels each way.
+    pub fn capture(bounds: crate::shell::ScreenRect, shrink: i32) -> Option<Self> {
+        let (width, height, bgra) = capture_screen_region_bgra(
+            bounds.left,
+            bounds.top,
+            bounds.width(),
+            bounds.height(),
+            shrink,
+        )?;
+        Some(Self {
+            shrink,
+            width,
+            height,
+            bgra,
+        })
+    }
+
+    /// The part behind a window at `(x, y)` relative to the monitor, in physical pixels. Parts
+    /// outside the monitor repeat its edge.
+    pub fn crop(&self, x: i32, y: i32, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+        let s = self.shrink;
+        let (cw, ch) = ((w / s as u32).max(1), (h / s as u32).max(1));
+        let (x0, y0) = (x.div_euclid(s), y.div_euclid(s));
+        let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+        for row in 0..ch as i32 {
+            let sy = (y0 + row).clamp(0, self.height as i32 - 1) as usize;
+            for col in 0..cw as i32 {
+                let sx = (x0 + col).clamp(0, self.width as i32 - 1) as usize;
+                let i = (sy * self.width as usize + sx) * 4;
+                out.extend_from_slice(&self.bgra[i..i + 4]);
+            }
+        }
+        (cw, ch, out)
+    }
 }
 
 /// Captures a live window thumbnail using Win32 `PrintWindow(..., PW_RENDERFULLCONTENT)`
@@ -934,6 +1051,23 @@ mod tests {
                 aspect_ratio: 16.0 / 9.0,
             })
             .collect()
+    }
+
+    #[test]
+    fn desktop_backdrop_crop_maps_pixels_and_repeats_edges() {
+        // 4x2 shrunk image (a 16x8 px monitor) whose blue channel is the pixel index.
+        let bd = DesktopBackdrop {
+            shrink: 4,
+            width: 4,
+            height: 2,
+            bgra: (0..8u8).flat_map(|i| [i, 0, 0, 255]).collect(),
+        };
+        let blue = |(w, h, px): (u32, u32, Vec<u8>)| {
+            (w, h, px.chunks(4).map(|p| p[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(blue(bd.crop(4, 0, 8, 8)), (2, 2, vec![1, 2, 5, 6]));
+        assert_eq!(blue(bd.crop(-4, 4, 12, 4)), (3, 1, vec![4, 4, 5]));
+        assert_eq!(blue(bd.crop(12, 4, 8, 8)), (2, 2, vec![7, 7, 7, 7]));
     }
 
     #[test]

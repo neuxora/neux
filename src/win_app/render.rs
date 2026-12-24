@@ -385,7 +385,12 @@ impl AppState {
         }
     }
 
+    /// The pill as it is drawn now, including a slide in or out of sight.
     pub(super) fn current_pill_rect(&self) -> PillRect {
+        self.resting_pill_rect().tucked(self.motion.value("hide"))
+    }
+
+    fn resting_pill_rect(&self) -> PillRect {
         // Hover "bump" (design-spec §7): +BUMP_DW width, +BUMP_DH height while hovering compact.
         let bump = self.motion.value("bump");
         // F6: liquid squash-and-stretch between compact layouts (zero when expanded / reduced).
@@ -405,6 +410,43 @@ impl AppState {
         );
         pill.left += self.motion.value("gesture_nx"); // F7 rubber-band nudge (0 when idle)
         pill
+    }
+
+    fn wants_glass(&self) -> bool {
+        self.settings.appearance.glass && self.win_transparency && !self.battery.battery_saver
+    }
+
+    /// Look at the desktop behind the Notch and pick light or dark ink for the glass, by the
+    /// Dock's own rule. Returns whether the ink changed.
+    pub(super) fn sample_glass_backdrop(&mut self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        if !self.wants_glass() || self.overlay_state.fullscreen_hidden.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut wr = windows::Win32::Foundation::RECT::default();
+        if unsafe { GetWindowRect(self.hwnd, &mut wr) }.is_err() {
+            return false;
+        }
+        let pill = self.resting_pill_rect();
+        let px = |v: f32| (v * self.compositor.effective_scale) as i32;
+        // The Notch is left out of captures. When the user lets it be captured it would see
+        // itself, so look at the strip just below it instead.
+        let top = if self.settings.general.hide_from_capture { pill.top } else { pill.bottom() + 4.0 };
+        let seen = neux_dock::preview::capture_screen_region_bgra(
+            wr.left + px(pill.left),
+            wr.top + px(top),
+            px(pill.width),
+            px(pill.height),
+            4,
+        );
+        let before = self.glass_over_light;
+        self.glass_over_light = Some(match seen {
+            Some((w, h, bgra)) => {
+                neux_dock::themes::backdrop_is_light(&bgra, w, h, [0.0, 0.0, 1.0, 1.0], before)
+            }
+            None => before.unwrap_or(self.settings.appearance.theme_id == "frost"),
+        });
+        self.glass_over_light != before
     }
 
     pub(super) fn render_frame(&mut self) {
@@ -457,6 +499,7 @@ impl AppState {
         };
         self.motion.spring("gesture_nx", nudge, MotionPreset::Bump);
 
+        let hide = self.motion.value("hide");
         let pill = self.current_pill_rect();
         let target_pill = PillRect::centered(
             self.springs.width.target,
@@ -468,16 +511,24 @@ impl AppState {
         self.compositor.update_hit_region_smooth(
             &pill,
             &target_pill,
-            self.springs.is_settled(),
+            self.springs.is_settled() && (hide == 0.0 || hide == 1.0),
         );
 
-        let want_glass = self.settings.appearance.glass
-            && self.win_transparency
-            && !self.battery.battery_saver;
+        let want_glass = self.wants_glass();
+        if want_glass && self.glass_over_light.is_none() {
+            self.sample_glass_backdrop();
+        }
+        self.compositor.glass_over_light.set(self.glass_over_light.filter(|_| want_glass));
         let glass_style = crate::render::tokens::GlassStyle::parse(&self.settings.appearance.glass_style);
+        let mut notch_theme = self.compositor.notch_theme(&self.settings.appearance);
         let glass_active = self
             .compositor
-            .update_glass_backdrop(&pill, want_glass, glass_style);
+            .update_glass_backdrop(&pill, want_glass, glass_style, notch_theme.is_light);
+        if !glass_active {
+            // A solid shell keeps the ink of its own theme.
+            self.compositor.glass_over_light.set(None);
+            notch_theme = self.compositor.notch_theme(&self.settings.appearance);
+        }
 
         // Resolve cached album art GPU bitmap if SMTC provided an art hash.
         let art_bytes = self
@@ -489,10 +540,6 @@ impl AppState {
         let album_bmp = self
             .compositor
             .resolve_album_art(self.media.art_hash.as_deref(), art_bytes.as_deref());
-        let notch_theme = crate::render::tokens::NotchTheme::resolve(
-            &self.settings.appearance.theme_id,
-            &self.settings.appearance.accent_color,
-        );
         // Album accent: one sampler, cached per art hash (fallback to user theme accent).
         let art_accent = crate::render::ui_compact::album_accent(
             &self.compositor,
@@ -506,8 +553,10 @@ impl AppState {
         };
 
         let expand_t = self.springs.expand_t();
-        let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0);
-        let expanded_opacity = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0);
+        // The content blurs away while the Notch slides out.
+        let present = (1.0 - hide).clamp(0.0, 1.0);
+        let compact_opacity = (1.0 - expand_t * 1.8).clamp(0.0, 1.0) * present;
+        let expanded_opacity = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0) * present;
         let anim_secs = self.start_time.elapsed().as_secs_f32();
 
         // F4 music pulse: thread captures while compact island pulse or Dock audio wave is active.
@@ -633,7 +682,9 @@ impl AppState {
                 });
             }
         } else if compact_opacity > 0.02 && self.mode == 4 && !self.pages.peeks.is_empty() {
-            if let Some(p) = self.pages.peeks.front() {
+            if let Some(p) = self.pages.peeks.front_mut() {
+                // Its entrance starts with the first frame that shows it.
+                p.shown_at.get_or_insert_with(Instant::now);
                 let comp = &self.compositor;
                 let motion = &mut self.motion;
                 let hover = self.hover_logical;
@@ -961,13 +1012,18 @@ impl AppState {
                     mirror_active: self.webcam_mirror.is_some(),
                 },
             };
-            // Expanded content enters after the shell: opacity 0->1, scale 0.94->1,
-            // blur 8->0, y -6->0 (`expanded_opacity` already lags the shell spring).
+            // Expanded content grows out of the notch: opacity 0->1, scale 0.88->1 about the top
+            // edge, blur 10->0 (`expanded_opacity` already lags the shell spring).
             let e = expanded_opacity;
-            let fx = LayerFx::new(e, 0.94 + 0.06 * e, (0.0, -6.0 * (1.0 - e)), 8.0 * (1.0 - e), pill_center(&pill));
-            self.expanded_hits = self.compositor.with_layer(fx, |c| {
-                draw_expanded_notch(c, &pill, &vm, album_bmp.as_ref())
-            });
+            let fx = LayerFx::new(e, 0.88 + 0.12 * e, (0.0, 0.0), 10.0 * (1.0 - e), (pill_center(&pill).0, pill.top));
+            // Ask Neux takes the page's place on the same glass.
+            self.expanded_hits = if self.ask.is_some() {
+                ExpandedHitTargets::default()
+            } else {
+                self.compositor.with_layer(fx, |c| {
+                    draw_expanded_notch(c, &pill, &vm, album_bmp.as_ref())
+                })
+            };
             if let Some(a) = self.ask.as_mut() {
                 let focused = self.overlay_state.is_input_focused();
                 let ui = crate::render::pages::common::Ui {
@@ -999,6 +1055,11 @@ impl AppState {
         }
 
         let _ = self.compositor.end_frame();
+        if self.island_hidden && hide >= 1.0 {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
         self.last_render_end = Instant::now();
         if self.motion.is_animating() {
             self.ensure_anim_timer();

@@ -46,7 +46,7 @@ fn run_win32_input_hook(
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
         GetWindowThreadProcessId, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-        HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+        HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
         WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
@@ -113,6 +113,27 @@ fn run_win32_input_hook(
             let msg = wparam.0 as u32;
             let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let vk = kb.vkCode as u16;
+
+            // Neux Alt+Tab switcher (no-op unless the Dock has armed it).
+            let is_key_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let swallow = neux_dock::alt_tab::on_key(
+                vk,
+                is_key_down,
+                neux_dock::alt_tab::KeyMods {
+                    alt: (kb.flags & LLKHF_ALTDOWN).0 != 0,
+                    shift: is_down(VK_SHIFT.0),
+                    ctrl_or_win: is_down(VK_CONTROL.0)
+                        || is_down(VK_LWIN.0)
+                        || is_down(VK_RWIN.0),
+                },
+            );
+            if swallow {
+                return LRESULT(1);
+            }
+            if neux_dock::alt_tab::session_active() {
+                // Shift+Tab inside the switcher is not a keyboard-layout chord.
+                return CallNextHookEx(HHOOK::default(), n_code, wparam, lparam);
+            }
 
             // Swallow matching key-up for intercepted hardware volume keys so Windows/apps never see an orphan keyup.
             if (msg == WM_KEYUP || msg == WM_SYSKEYUP)

@@ -220,32 +220,7 @@ impl DockApp {
                                     if self.popups.active_kind()
                                         == Some(&PopupKind::Widget(wid.clone()))
                                     {
-                                        if let Some(updated_model) = self.widgets.build_popup(&wid)
-                                        {
-                                            let updated_layout = build_widget_bento_layout(
-                                                &updated_model,
-                                                &popup_theme,
-                                                Some([lx, ly]),
-                                            );
-                                            let new_size = updated_layout.draw_list.size;
-                                            let cur_size = self.popups.state().widget_size;
-                                            if (new_size[0] - cur_size[0]).abs() > 1.0
-                                                || (new_size[1] - cur_size[1]).abs() > 1.0
-                                            {
-                                                self.popups.state_mut().widget_size = new_size;
-                                                if let Some((anchor, mon_rect)) =
-                                                    self.popup_anchor_ctx
-                                                {
-                                                    self.popups.open_at(
-                                                        PopupKind::Widget(wid),
-                                                        self.config.edge,
-                                                        anchor,
-                                                        mon_rect,
-                                                        Instant::now(),
-                                                    );
-                                                }
-                                            }
-                                        }
+                                        self.fit_widget_popup(wid);
                                     }
                                 }
                             }
@@ -263,9 +238,9 @@ impl DockApp {
             if sw.hwnd == hwnd {
                 if button == NativeMouseButton::Left {
                     if let Some([cx, cy]) = sw.cursor_local_logical {
-                        let panel = self.switcher.layout().panel_rect;
-                        let sx = panel.x + cx;
-                        let sy = panel.y + cy;
+                        let win = self.switcher.layout().window_rect();
+                        let sx = win.x + cx;
+                        let sy = win.y + cy;
                         if let Some(hit) = crate::switcher::hit_test(
                             self.switcher.layout(),
                             sx,
@@ -325,7 +300,7 @@ impl DockApp {
                                 let target_hwnd = card.hwnd;
                                 diag_log(&format!("CLICK item=preview_card:{}", ap.app_id));
                                 PreviewFlyout::focus_window(target_hwnd);
-                                self.active_preview = None;
+                                ActiveInDockPreview::dismiss(&mut self.active_preview);
                                 self.preview_hysteresis.reset();
                             }
                         }
@@ -334,7 +309,7 @@ impl DockApp {
                                 let target_hwnd = card.hwnd;
                                 diag_log(&format!("CLICK item=preview_close:{}", ap.app_id));
                                 PreviewFlyout::close_window(target_hwnd);
-                                self.active_preview = None;
+                                ActiveInDockPreview::dismiss(&mut self.active_preview);
                                 self.preview_hysteresis.reset();
                             }
                         }
@@ -366,7 +341,7 @@ impl DockApp {
         match button {
             NativeMouseButton::Left => {
                 diag_log(&format!("CLICK item={}", hit.id));
-                self.active_preview = None;
+                ActiveInDockPreview::dismiss(&mut self.active_preview);
                 self.preview_hysteresis.reset();
                 match &hit.kind {
                     DockItemKind::Launchpad => {
@@ -687,27 +662,6 @@ impl DockApp {
                 return;
             }
         }
-        if let Some(sw) = &self.switcher_window {
-            if sw.hwnd == hwnd {
-                match key {
-                    PopupKey::Escape => {
-                        let action = self.switcher.cancel();
-                        self.execute_switcher_action(action);
-                    }
-                    PopupKey::Enter => {
-                        let action = self.switcher.release_alt(Instant::now());
-                        self.execute_switcher_action(action);
-                    }
-                    PopupKey::Tab | PopupKey::Right => {
-                        self.switcher.step_tab(false);
-                    }
-                    PopupKey::Left => {
-                        self.switcher.step_tab(true);
-                    }
-                    _ => {}
-                }
-            }
-        }
     }
 
     pub(super) fn handle_native_event(&mut self, event: NativeEvent) {
@@ -761,7 +715,19 @@ impl DockApp {
                 if let Some(sw) = self.switcher_window.as_mut() {
                     if sw.hwnd == hwnd {
                         let scale = sw.scale.max(1.0);
-                        sw.cursor_local_logical = Some([x_px / scale, y_px / scale]);
+                        let [cx, cy] = [x_px / scale, y_px / scale];
+                        sw.cursor_local_logical = Some([cx, cy]);
+                        let win = self.switcher.layout().window_rect();
+                        let hit = crate::switcher::hit_test(
+                            self.switcher.layout(),
+                            win.x + cx,
+                            win.y + cy,
+                            None,
+                        );
+                        self.switcher.set_hovered(match hit {
+                            Some(SwitcherHit::Tile(i) | SwitcherHit::Close(i)) => Some(i),
+                            None => None,
+                        });
                         return;
                     }
                 }
@@ -840,6 +806,7 @@ impl DockApp {
                 if let Some(sw) = self.switcher_window.as_mut() {
                     if sw.hwnd == hwnd {
                         sw.cursor_local_logical = None;
+                        self.switcher.set_hovered(None);
                         return;
                     }
                 }

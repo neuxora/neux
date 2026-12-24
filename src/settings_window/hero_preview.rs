@@ -124,13 +124,6 @@ pub fn draw_hero_card(p: &Painter, area: Rect, section: Section, ctx: &HeroCtx<'
         radiusY: sections::CARD_RADIUS,
     };
 
-    // Subtle elevation shadow beneath the sticky hero card.
-    p.fill_rr(
-        Rect::new(area.x, area.y + 3.0, area.w, area.h),
-        sections::CARD_RADIUS,
-        Rgba::hex(0x000000, if p.pal.is_light { 0.14 } else { 0.34 }),
-    );
-
     let mut clipped = false;
     unsafe {
         if let Ok(clip_geom) = p.factory.CreateRoundedRectangleGeometry(&rr) {
@@ -166,11 +159,9 @@ pub fn draw_hero_card(p: &Painter, area: Rect, section: Section, ctx: &HeroCtx<'
     let sw_rect = switcher_rect(area, section);
     let pill_w = (sw_rect.x - area.x - 20.0).clamp(112.0, 230.0);
     let pill_badge = Rect::new(area.x + 12.0, sw_rect.y, pill_w, sw_rect.h);
-    p.fill_rr(pill_badge, pill_badge.h * 0.5, Rgba::hex(0x000000, 0.44));
-    p.stroke_rr(pill_badge, pill_badge.h * 0.5, Rgba::hex(0xFFFFFF, 0.14), 0.75);
     p.text(
         &caption,
-        Rect::new(pill_badge.x + 9.0, pill_badge.y, pill_badge.w - 18.0, pill_badge.h),
+        Rect::new(pill_badge.x + 4.0, pill_badge.y, pill_badge.w - 18.0, pill_badge.h),
         &p.f.small,
         Rgba::hex(0xFFFFFF, 0.94),
     );
@@ -184,7 +175,6 @@ pub fn draw_hero_card(p: &Painter, area: Rect, section: Section, ctx: &HeroCtx<'
             Rgba::hex(0x000000, 0.44)
         };
         p.fill_rr(sw_rect, sw_rect.h * 0.5, bg);
-        p.stroke_rr(sw_rect, sw_rect.h * 0.5, Rgba::hex(0xFFFFFF, 0.24), 0.75);
         p.text(labels[0], sw_rect, &p.f.small_center, Rgba::hex(0xFFFFFF, 0.98));
     } else {
         p.preview_mode_switcher(
@@ -199,12 +189,6 @@ pub fn draw_hero_card(p: &Painter, area: Rect, section: Section, ctx: &HeroCtx<'
     if clipped {
         unsafe { p.ctx.PopLayer() };
     }
-    let rim_col = if p.pal.is_light {
-        Rgba::hex(0x000000, 0.12)
-    } else {
-        Rgba::hex(0xFFFFFF, 0.14)
-    };
-    p.stroke_rr(area, sections::CARD_RADIUS, rim_col, 1.0);
 }
 
 fn draw_mesh_wallpaper(p: &Painter, area: Rect, section: Section) {
@@ -282,7 +266,6 @@ fn draw_general_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     // Frosted profile card floating in the upper-left.
     let card = Rect::new(area.x + 14.0, area.y + 14.0, area.w - 28.0, 58.0);
     p.fill_rr(card, 13.0, Rgba::hex(0x0B1020, 0.42));
-    p.stroke_rr(card, 13.0, Rgba::hex(0xFFFFFF, 0.20), 0.85);
 
     // Avatar badge (logo or crisp initial circle).
     let av = Rect::new(card.x + 10.0, card.y + 9.0, 40.0, 40.0);
@@ -329,8 +312,7 @@ fn draw_general_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         _ => ("Normal", Rgba::hex(0x0A84FF, 0.88)),
     };
     let st = Rect::new(card.right() - 114.0, card.y + 17.0, 102.0, 24.0);
-    p.fill_rr(st, 12.0, badge_col.with_alpha(0.28));
-    p.stroke_rr(st, 12.0, badge_col, 1.0);
+    p.fill_rr(st, 12.0, badge_col.with_alpha(0.45));
     p.text(badge_txt, st, &p.f.small_center, Rgba::hex(0xFFFFFF, 0.96));
 
     format!("Profile \u{00B7} {}", match profile { "work" => "Work", "gaming" => "Gaming", _ => "Normal" })
@@ -372,7 +354,6 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     let bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
     let rad = bar.h * 0.44;
     let popup_bg = Rgba::hex(swatch.bg_hex, (opacity * 0.94).clamp(0.58, 0.96));
-    let popup_rim = Rgba::hex(0xFFFFFF, if swatch.light_surface { 0.45 } else { 0.24 });
 
     // Miniature Control Center (2) or Launchpad Start (3) popup above the Dock bar.
     if ctx.mode_idx == 2 {
@@ -380,7 +361,6 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         p.fill_rr(Rect::new(cc.x, cc.y + 2.0, cc.w, cc.h), 11.0, Rgba::hex(0x000000, 0.28));
         p.fill_rr(cc, 11.0, popup_bg);
         p.fill_rr(cc, 11.0, Rgba::hex(0xFFFFFF, frost * 0.10));
-        p.stroke_rr(cc, 11.0, popup_rim, 0.85);
 
         // Left 2x2 connectivity circles (Wi-Fi, Bluetooth, Focus, Caffeine).
         let tiles = [
@@ -417,12 +397,10 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         p.fill_rr(Rect::new(lp.x, lp.y + 2.0, lp.w, lp.h), 11.0, Rgba::hex(0x000000, 0.28));
         p.fill_rr(lp, 11.0, popup_bg);
         p.fill_rr(lp, 11.0, Rgba::hex(0xFFFFFF, frost * 0.10));
-        p.stroke_rr(lp, 11.0, popup_rim, 0.85);
 
         // Tiny dark search pill at top.
         let sp = Rect::new(lp.x + 28.0, lp.y + 4.0, lp.w - 56.0, 10.0);
         p.fill_rr(sp, 5.0, Rgba::hex(0x000000, 0.36));
-        p.stroke_rr(sp, 5.0, Rgba::hex(0xFFFFFF, 0.16), 0.6);
         p.icon(Icon::Search, (sp.x + 6.5, sp.y + 5.0), 6.2, Rgba::hex(0xFFFFFF, 0.78), 1.0);
         p.fill_rr(Rect::new(sp.x + 13.0, sp.y + 4.0, 44.0, 2.0), 1.0, Rgba::hex(0xFFFFFF, 0.32));
 
@@ -458,19 +436,10 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         p.fill_circle(lp.right() - 10.0, fy, 1.8, Rgba::hex(0xFF453A, 0.92));
     }
 
-    // Mini Liquid Glass Dock shell + top specular glass highlight line.
+    // Mini Liquid Glass Dock shell.
     p.fill_rr(Rect::new(bar.x, bar.y + 3.0, bar.w, bar.h), rad, Rgba::hex(0x000000, 0.32));
     p.fill_rr(bar, rad, Rgba::hex(swatch.bg_hex, opacity));
     p.fill_rr(bar, rad, Rgba::hex(0xFFFFFF, frost * 0.15));
-    p.stroke_rr(bar, rad, accent.with_alpha(0.72), 1.0);
-    p.line(
-        bar.x + rad,
-        bar.y + 1.0,
-        bar.right() - rad,
-        bar.y + 1.0,
-        Rgba::hex(0xFFFFFF, if swatch.light_surface { 0.65 } else { 0.36 }),
-        1.0,
-    );
 
     // 7 crisp squircle Dock icons (Left Launchpad/Spotlight | Center Apps | Right Control) + Clock pill.
     let dock_items: [(u32, Icon, bool); 7] = [
@@ -502,7 +471,6 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         let ir = Rect::new(cx - sz * 0.5, cy - sz * 0.5, sz, sz);
         p.fill_rr(Rect::new(ir.x, ir.y + 1.5, ir.w, ir.h), sz * 0.28, Rgba::hex(0x000000, 0.26));
         p.fill_rr(ir, sz * 0.28, Rgba::hex(*col, 0.96));
-        p.stroke_rr(ir, sz * 0.28, Rgba::hex(0xFFFFFF, 0.30), 0.75);
         p.icon(*ic, (cx, cy), sz * 0.54, Rgba::hex(0xFFFFFF, 1.0), 1.0);
         if *running {
             let dot_col = if swatch.light_surface {
@@ -521,7 +489,6 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     if let Some((px, py)) = peak_pos {
         let tip = Rect::new(px - 26.0, (py - 18.0).max(area.y + 5.0), 52.0, 15.0);
         p.fill_rr(tip, 7.5, Rgba::hex(0x0B0C12, 0.78));
-        p.stroke_rr(tip, 7.5, Rgba::hex(0xFFFFFF, 0.24), 0.75);
         p.text("Music", tip, &p.f.small_center, Rgba::hex(0xFFFFFF, 0.96));
     }
 
@@ -573,51 +540,31 @@ fn draw_notch_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         p.squircle(shadow, radii, ears, Rgba::hex(0x000000, 0.32 * ctx.notch_t));
     }
 
-    let is_frost = theme_id == "frost";
-    let (base_col, rim_col, fg_col, fg_dim, accent_col) = match theme_id {
-        "frost" => (
-            Rgba::hex(0xF2F4F8, if glass { glass_style.base_alpha(tint_u8).max(0.74) } else { 0.96 }),
-            Rgba::hex(0xFFFFFF, 0.72),
-            Rgba::hex(0x111318, 0.96),
-            Rgba::hex(0x111318, 0.62),
+    // Like the real Notch: neutral glass takes its ink from what is behind it, and this wallpaper is
+    // dark, so Frost only looks light with the glass off.
+    let alpha = |solid: f32| if glass { glass_style.base_alpha(tint_u8) } else { solid };
+    let white = (Rgba::hex(0xFFFFFF, 0.96), Rgba::hex(0xFFFFFF, 0.66));
+    let (base_col, (fg_col, fg_dim), accent_col) = match theme_id {
+        "frost" if !glass => (
+            Rgba::hex(0xF2F4F8, 0.96),
+            (Rgba::hex(0x111318, 0.96), Rgba::hex(0x111318, 0.62)),
             Rgba::hex(0x0A84FF, 1.0),
         ),
-        "midnight" => (
-            Rgba::hex(0x0B1530, if glass { glass_style.base_alpha(tint_u8) } else { 1.0 }),
-            Rgba::hex(0x60A5FA, 0.45),
-            Rgba::hex(0xFFFFFF, 0.96),
-            Rgba::hex(0xFFFFFF, 0.66),
-            Rgba::hex(0x60A5FA, 1.0),
-        ),
+        "midnight" => (Rgba::hex(0x0B1530, alpha(1.0)), white, Rgba::hex(0x60A5FA, 1.0)),
         "custom" => (
             Rgba::new(
                 0.04 + custom_accent.r * 0.16,
                 0.04 + custom_accent.g * 0.16,
                 0.06 + custom_accent.b * 0.16,
-                if glass { glass_style.base_alpha(tint_u8) } else { 1.0 },
+                alpha(1.0),
             ),
-            custom_accent.with_alpha(0.75),
-            Rgba::hex(0xFFFFFF, 0.96),
-            Rgba::hex(0xFFFFFF, 0.66),
+            white,
             custom_accent,
         ),
-        _ => (
-            Rgba::hex(0x0A0A0D, if glass { glass_style.base_alpha(tint_u8) } else { 1.0 }),
-            Rgba::hex(0xFFFFFF, if glass { glass_style.rim_alphas().0 } else { 0.12 }),
-            Rgba::hex(0xFFFFFF, 0.96),
-            Rgba::hex(0xFFFFFF, 0.64),
-            Rgba::hex(0xFF375F, 1.0),
-        ),
+        _ => (Rgba::hex(0x0A0A0D, alpha(1.0)), white, Rgba::hex(0xFF375F, 1.0)),
     };
 
     p.squircle(rect, radii, ears, base_col);
-    if glass {
-        let frost = (glass_style.gloss_top_alpha() * (1.15 - (tint_u8 as f32 / 100.0) * 0.45))
-            .clamp(0.04, 0.24);
-        p.squircle(rect, radii, ears, Rgba::hex(0xFFFFFF, if is_frost { frost * 0.6 } else { frost }));
-    }
-    p.stroke_squircle(rect, radii, ears, rim_col, 1.0);
-
     let mode = PreviewMode::from_index(ctx.mode_idx).unwrap_or(PreviewMode::Idle);
     let cy = (rect.1 + rect.3) * 0.5;
     let sh = rect.3 - rect.1;
@@ -847,14 +794,12 @@ fn draw_media_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
 
     let card = Rect::new(area.x + 14.0, area.y + 14.0, area.w - 28.0, 58.0);
     p.fill_rr(card, 14.0, Rgba::hex(0x0C0914, 0.54));
-    p.stroke_rr(card, 14.0, Rgba::hex(0xFFFFFF, 0.22), 0.85);
 
     match ctx.mode_idx {
         1 => {
             // Compact pill preview.
             let pill = Rect::new(area.x + (area.w - 250.0) * 0.5, area.y + 28.0, 250.0, 30.0);
             p.fill_rr(pill, 15.0, Rgba::hex(0x0A0A0E, 0.90));
-            p.stroke_rr(pill, 15.0, Rgba::hex(0xFF375F, 0.65), 1.0);
             p.fill_rr(Rect::new(pill.x + 8.0, pill.y + 6.0, 18.0, 18.0), 5.0, Rgba::hex(0xFF375F, 0.95));
             let line = if show_lyrics && compact_lyrics {
                 "Waiting in a car, waiting for a ride..."
@@ -874,7 +819,7 @@ fn draw_media_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
             } else {
                 "Lyrics hidden (enable Show lyrics below)"
             };
-            p.text("NOW PLAYING \u{00B7} LYRICS", Rect::new(card.x + 14.0, card.y + 8.0, card.w - 28.0, 14.0), &p.f.small, Rgba::hex(0xFF375F, 0.95));
+            p.text("Now playing", Rect::new(card.x + 14.0, card.y + 8.0, card.w - 28.0, 14.0), &p.f.small, Rgba::hex(0xFFFFFF, 0.72));
             p.text(lyr, Rect::new(card.x + 14.0, card.y + 24.0, card.w - 28.0, 24.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.96));
         }
         _ => {
@@ -898,7 +843,6 @@ fn draw_media_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
 fn draw_productivity_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     let card = Rect::new(area.x + 14.0, area.y + 14.0, area.w - 28.0, 58.0);
     p.fill_rr(card, 14.0, Rgba::hex(0x09161D, 0.50));
-    p.stroke_rr(card, 14.0, Rgba::hex(0xFFFFFF, 0.20), 0.85);
 
     match ctx.mode_idx {
         1 => {
@@ -933,8 +877,7 @@ fn draw_productivity_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String 
                 p.icon(Icon::Document, (tr.x + 27.0, tr.y + 19.0), 14.0, Rgba::hex(0xFFFFFF, 0.92), 1.0);
             }
             let qr = Rect::new(card.right() - 84.0, card.y + 17.0, 72.0, 24.0);
-            p.fill_rr(qr, 12.0, Rgba::hex(0x0A84FF, 0.45));
-            p.stroke_rr(qr, 12.0, Rgba::hex(0x0A84FF, 0.92), 1.0);
+            p.fill_rr(qr, 12.0, Rgba::hex(0x0A84FF, 0.92));
             p.text("QR Share", qr, &p.f.small_center, Rgba::hex(0xFFFFFF, 0.98));
             "File Shelf \u{00B7} QR Share".to_string()
         }
@@ -953,7 +896,6 @@ fn draw_productivity_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String 
             for (i, (c, ic)) in tiles.iter().enumerate() {
                 let r = Rect::new(card.x + 12.0 + i as f32 * step + 4.0, card.y + 13.0, (step - 8.0).max(20.0), 32.0);
                 p.fill_rr(r, 8.0, Rgba::hex(*c, 0.88));
-                p.stroke_rr(r, 8.0, Rgba::hex(0xFFFFFF, 0.26), 0.75);
                 p.icon(*ic, (r.x + r.w * 0.5, r.y + r.h * 0.5), 14.0, Rgba::hex(0xFFFFFF, 1.0), 1.0);
             }
             "8 Quick Shortcuts".to_string()
@@ -971,7 +913,6 @@ fn draw_widgets_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     match ctx.mode_idx {
         1 => {
             p.fill_rr(card, 14.0, Rgba::hex(0x140E24, 0.56));
-            p.stroke_rr(card, 14.0, Rgba::hex(0xFFD60A, 0.50), 1.0);
             p.icon(Icon::Moon, (card.x + 28.0, card.y + 29.0), 18.0, Rgba::hex(0xFFD60A, 1.0), 1.0);
             p.text(&format!("Prayer Times \u{00B7} {city}"), Rect::new(card.x + 50.0, card.y + 10.0, card.w - 70.0, 18.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.98));
             let st = if prayer_on { "Next: Maghrib 17:58" } else { "Prayer schedule paused" };
@@ -980,7 +921,6 @@ fn draw_widgets_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
         }
         2 => {
             p.fill_rr(card, 14.0, Rgba::hex(0x130E24, 0.56));
-            p.stroke_rr(card, 14.0, Rgba::hex(0xBF5AF2, 0.65), 1.0);
             p.icon(Icon::Sparkle, (card.x + 26.0, card.y + 29.0), 16.0, Rgba::hex(0xBF5AF2, 1.0), 1.0);
             p.text("Ask Neux anything...", Rect::new(card.x + 48.0, card.y + 11.0, card.w - 130.0, 18.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.94));
             p.text("Ctrl + Alt + Space \u{00B7} DPAPI Encrypted", Rect::new(card.x + 48.0, card.y + 31.0, card.w - 130.0, 16.0), &p.f.small, Rgba::hex(0xFFFFFF, 0.66));
@@ -991,19 +931,17 @@ fn draw_widgets_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
             let lbox = Rect::new(card.x, card.y, half, card.h);
             let rbox = Rect::new(card.x + half + 10.0, card.y, half, card.h);
             for (b, title, sub, ic, col) in [
-                (lbox, "LEFT WIDGET", left_w.replace('_', " "), Icon::Calendar, 0xFBBF24u32),
-                (rbox, "RIGHT WIDGET", right_w.replace('_', " "), Icon::Cloud, 0x60A5FAu32),
+                (lbox, "Left widget", left_w.replace('_', " "), Icon::Calendar, 0xFBBF24u32),
+                (rbox, "Right widget", right_w.replace('_', " "), Icon::Cloud, 0x60A5FAu32),
             ] {
                 p.fill_rr(b, 12.0, Rgba::hex(0x120E20, 0.50));
-                p.stroke_rr(b, 12.0, Rgba::hex(0xFFFFFF, 0.20), 0.85);
                 let ib = Rect::new(b.x + 10.0, b.y + 15.0, 28.0, 28.0);
                 p.fill_rr(ib, 8.0, Rgba::hex(col, 0.24));
-                p.stroke_rr(ib, 8.0, Rgba::hex(col, 0.65), 0.8);
                 p.icon(ic, (ib.x + 14.0, ib.y + 14.0), 13.5, Rgba::hex(col, 1.0), 1.0);
-                p.text(title, Rect::new(ib.right() + 10.0, b.y + 11.0, b.w - 56.0, 14.0), &p.f.small, Rgba::hex(col, 0.94));
+                p.text(title, Rect::new(ib.right() + 10.0, b.y + 11.0, b.w - 56.0, 14.0), &p.f.small, Rgba::hex(0xFFFFFF, 0.72));
                 p.text(&sub, Rect::new(ib.right() + 10.0, b.y + 26.0, b.w - 56.0, 20.0), &p.f.label_bold, Rgba::hex(0xFFFFFF, 0.96));
             }
-            format!("Bento \u{00B7} {left_w} + {right_w}")
+            format!("Bento \u{00B7} {left_w} + {right_w}").replace('_', " ")
         }
     }
 }
@@ -1011,7 +949,6 @@ fn draw_widgets_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
 fn draw_about_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     let card = Rect::new(area.x + 14.0, area.y + 14.0, area.w - 28.0, 58.0);
     p.fill_rr(card, 14.0, Rgba::hex(0x0B1020, 0.44));
-    p.stroke_rr(card, 14.0, Rgba::hex(0xFFFFFF, 0.20), 0.85);
 
     let logo_r = Rect::new(card.x + 12.0, card.y + 9.0, 40.0, 40.0);
     if let Some(bmp) = ctx.logo {

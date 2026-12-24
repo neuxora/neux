@@ -135,7 +135,6 @@ impl DockApp {
 
         let items = self.build_dock_items();
         let palette = themes::palette_for(self.config.glass.theme);
-        let contrast = themes::contrast_tokens(self.config.glass.theme);
         let accent = themes::parse_hex_rgba(&self.config.glass.accent_hex, 0.92);
         let accent_bgra = [
             (accent[2] * 255.0).round() as u8,
@@ -143,8 +142,6 @@ impl DockApp {
             (accent[0] * 255.0).round() as u8,
             255u8,
         ];
-        let fg_text = contrast.text_primary;
-        let fg_icon = contrast.icon_primary;
         let elapsed_secs = self.start_time.elapsed().as_secs_f32();
 
         // Track currently hovered running app across all monitors for unified in-dock preview
@@ -406,6 +403,28 @@ impl DockApp {
                     ms.glass
                         .upload_backdrop_bgra(&gpu, cw, ch, ms.capture.pixels_bgra());
                     backdrop_updated = true;
+                    if self.config.glass.theme.is_lens() {
+                        // Ink follows what is behind the bar, and behind the preview above it.
+                        let light_under = |r: [f32; 4], current| {
+                            let (w, h) = (
+                                ms.strip.width_px as f32 / mon_scale,
+                                ms.strip.height_px as f32 / mon_scale,
+                            );
+                            let part = [r[0] / w, r[1] / h, r[2] / w, r[3] / h];
+                            themes::backdrop_is_light(ms.capture.pixels_bgra(), cw, ch, part, current)
+                        };
+                        let t = local_tray;
+                        ms.over_light = Some(light_under([t.x, t.y, t.w, t.h], ms.over_light));
+                        if let Some(ap) = self
+                            .active_preview
+                            .as_mut()
+                            .filter(|ap| ap.monitor_hwnd == ms.hwnd)
+                        {
+                            let r = ap.layout.flyout_rect;
+                            ap.over_light =
+                                Some(light_under([r.x - ox, r.y - oy, r.w, r.h], ap.over_light));
+                        }
+                    }
                 }
             }
 
@@ -430,8 +449,10 @@ impl DockApp {
             ms.needs_redraw = false;
 
             let res_px = [ms.strip.width_px as f32, ms.strip.height_px as f32];
+            let glass_cfg = self.config.glass.over(ms.over_light == Some(true));
+            let contrast = themes::contrast_tokens(&glass_cfg);
             let mut glass_params = themes::build_glass_params(
-                &self.config.glass,
+                &glass_cfg,
                 res_px,
                 [local_tray.x * mon_scale, local_tray.y * mon_scale],
                 [local_tray.w * mon_scale, local_tray.h * mon_scale],
@@ -448,14 +469,8 @@ impl DockApp {
                     ms.cursor_velocity[0] * mon_scale,
                     ms.cursor_velocity[1] * mon_scale,
                 ],
-                mode: if palette.is_matte {
-                    glass_mode::SOLID_MATTE
-                } else {
-                    glass_mode::LIQUID
-                },
                 ambient_strength: 0.14,
-                sheen_strength: palette.sheen,
-                ..GlassExtendedParams::default()
+                ..themes::glass_extra(&glass_cfg, mon_scale, false)
             };
 
             // Layer 0: Base solid quads (dividers, system squircle tiles, widget chrome)
@@ -785,225 +800,32 @@ impl DockApp {
 
             // Floating hover tooltips above dock items are intentionally disabled for a clean bar.
 
-            // Layer 4: Unified In-Dock Liquid Glass PrintWindow Hover Preview Card
-            let mut preview_solid_quads: Vec<UiQuad> = Vec::new();
+            // Layer 4: window preview on its own glass panel
             let mut preview_batches: Vec<UiDrawBatch> = Vec::new();
+            let mut preview_glass = None;
             if let Some(ap) = self
                 .active_preview
                 .as_mut()
                 .filter(|ap| ap.monitor_hwnd == ms.hwnd)
             {
-                let fr = ap.layout.flyout_rect;
-                let fx = (fr.x - ox) * mon_scale;
-                let fy = (fr.y - oy) * mon_scale;
-                let fw = fr.w * mon_scale;
-                let fh = fr.h * mon_scale;
-                let rad = 16.0 * mon_scale;
-
-                // Soft 2-layer elevation shadow behind the floating preview card
-                preview_solid_quads.push(UiQuad::solid(
-                    [fx - 4.0 * mon_scale, fy + 6.0 * mon_scale],
-                    [fw + 8.0 * mon_scale, fh + 8.0 * mon_scale],
-                    [0.0, 0.0, 0.0, 0.24],
-                    rad + 4.0 * mon_scale,
-                ));
-                preview_solid_quads.push(UiQuad::solid(
-                    [fx - 1.0 * mon_scale, fy + 2.0 * mon_scale],
-                    [fw + 2.0 * mon_scale, fh + 2.0 * mon_scale],
-                    [0.0, 0.0, 0.0, 0.30],
-                    rad + 1.0 * mon_scale,
-                ));
-
-                // Frosted Liquid Glass flyout container with top specular rim
-                let container_bg = [
-                    palette.tint[0] * 0.55 + 0.06,
-                    palette.tint[1] * 0.55 + 0.07,
-                    palette.tint[2] * 0.55 + 0.10,
-                    0.90,
-                ];
-                preview_solid_quads.push(
-                    UiQuad::solid([fx, fy], [fw, fh], container_bg, rad)
-                        .with_glossy_sheen()
-                        .with_border(1.0 * mon_scale, [1.0, 1.0, 1.0, 0.24]),
+                ap.step(dt);
+                let over_light = ap.over_light.or(ms.over_light) == Some(true);
+                let glass_cfg = self.config.glass.over(over_light);
+                let origin = [ox, oy];
+                let frosted = !should_suspend_capture;
+                preview_glass = Some(ap.glass(&glass_cfg, res_px, origin, mon_scale, frosted));
+                let app_icon = self.icon_cache.get(&ap.app_id);
+                preview_batches = ap.draw(
+                    &gpu,
+                    &mut ms.ui,
+                    self.text_rasterizer.as_mut(),
+                    self.icon_rasterizer.as_mut(),
+                    app_icon.as_ref(),
+                    &PopupTheme::from_glass_config(&glass_cfg),
+                    origin,
+                    mon_scale,
+                    cursor_mon_log,
                 );
-
-                let hovered_hit = cursor_mon_log
-                    .and_then(|[mx, my]| crate::preview::hit_test(&ap.layout, mx, my));
-                let cached_app_icon = self.icon_cache.get(&ap.app_id);
-
-                for (idx, card) in ap.layout.cards.iter().enumerate() {
-                    let cx = (card.card_rect.x - ox) * mon_scale;
-                    let cy = (card.card_rect.y - oy) * mon_scale;
-                    let cw = card.card_rect.w * mon_scale;
-                    let ch = card.card_rect.h * mon_scale;
-                    let card_hovered = matches!(
-                        hovered_hit,
-                        Some(PreviewHit::Card(i) | PreviewHit::Close(i)) if i == idx
-                    );
-                    let close_hovered = matches!(hovered_hit, Some(PreviewHit::Close(i)) if i == idx);
-
-                    preview_solid_quads.push(
-                        UiQuad::solid(
-                            [cx, cy],
-                            [cw, ch],
-                            if card_hovered {
-                                [1.0, 1.0, 1.0, 0.14]
-                            } else {
-                                [1.0, 1.0, 1.0, 0.07]
-                            },
-                            10.0 * mon_scale,
-                        )
-                        .with_border(
-                            1.0 * mon_scale,
-                            if card_hovered {
-                                [1.0, 1.0, 1.0, 0.34]
-                            } else {
-                                [1.0, 1.0, 1.0, 0.16]
-                            },
-                        ),
-                    );
-
-                    // Thumbnail area: crisp PrintWindow capture or minimized 128px app icon placeholder
-                    let rx = (card.thumb_rect.x - ox) * mon_scale;
-                    let ry = (card.thumb_rect.y - oy) * mon_scale;
-                    let rw = card.thumb_rect.w * mon_scale;
-                    let rh = card.thumb_rect.h * mon_scale;
-
-                    if let Some((tex_id, tw, th, bgra, needs_upload)) = ap.thumbs.get_mut(&card.hwnd)
-                    {
-                        if *needs_upload || !ms.ui.has_texture(*tex_id) {
-                            ms.ui.upload_texture_bgra(&gpu, *tex_id, *tw, *th, bgra);
-                            *needs_upload = false;
-                        }
-                        let fitted = fit_thumbnail_rect(
-                            PreviewRect::new(rx, ry, rw, rh),
-                            *tw as f32,
-                            *th as f32,
-                        );
-                        preview_batches.push(UiDrawBatch::textured(
-                            *tex_id,
-                            vec![UiQuad::textured(
-                                [fitted.x, fitted.y],
-                                [fitted.w, fitted.h],
-                                [0.0, 0.0],
-                                [1.0, 1.0],
-                                7.0 * mon_scale,
-                            )],
-                        ));
-                    } else {
-                        preview_solid_quads.push(
-                            UiQuad::solid(
-                                [rx, ry],
-                                [rw, rh],
-                                [0.06, 0.08, 0.12, 0.38],
-                                8.0 * mon_scale,
-                            )
-                            .with_border(1.0 * mon_scale, [1.0, 1.0, 1.0, 0.12]),
-                        );
-                        if let Some(icon) = &cached_app_icon {
-                            let tex_id = hash_str_u64(&ap.app_id);
-                            if !ms.ui.has_texture(tex_id) {
-                                ms.ui.upload_texture_bgra(
-                                    &gpu,
-                                    tex_id,
-                                    icon.width,
-                                    icon.height,
-                                    &icon.pixels,
-                                );
-                            }
-                            let icon_sz = (rw.min(rh) * 0.44).clamp(28.0, 56.0 * mon_scale);
-                            let ix = rx + (rw - icon_sz) * 0.5;
-                            let iy = ry + (rh - icon_sz) * 0.40;
-                            preview_batches.push(UiDrawBatch::textured(
-                                tex_id,
-                                vec![UiQuad::textured(
-                                    [ix, iy],
-                                    [icon_sz, icon_sz],
-                                    [0.0, 0.0],
-                                    [1.0, 1.0],
-                                    8.0 * mon_scale,
-                                )],
-                            ));
-                        }
-                        let status_label = if card.minimized {
-                            "Minimized"
-                        } else {
-                            "Window"
-                        };
-                        let min_style = TextStyle::new(10.5 * mon_scale)
-                            .weight(FontWeight::Medium)
-                            .align(TextAlign::Center)
-                            .color([fg_text[0], fg_text[1], fg_text[2], 0.72])
-                            .max_size((rw - 8.0).max(20.0), 18.0 * mon_scale);
-                        push_rasterized_text(
-                            &gpu,
-                            &mut ms.ui,
-                            self.text_rasterizer.as_mut(),
-                            status_label,
-                            &min_style,
-                            [
-                                rx + 4.0,
-                                ry + rh - 22.0 * mon_scale,
-                                (rw - 8.0).max(20.0),
-                                18.0 * mon_scale,
-                            ],
-                            TextAlign::Center,
-                            &mut preview_batches,
-                        );
-                    }
-
-                    // Close X button (red highlight on hover)
-                    let clx = (card.close_rect.x - ox) * mon_scale;
-                    let cly = (card.close_rect.y - oy) * mon_scale;
-                    let clw = card.close_rect.w * mon_scale;
-                    let clh = card.close_rect.h * mon_scale;
-                    preview_solid_quads.push(UiQuad::solid(
-                        [clx, cly],
-                        [clw, clh],
-                        if close_hovered {
-                            [0.95, 0.28, 0.28, 0.94]
-                        } else {
-                            [1.0, 0.34, 0.34, 0.26]
-                        },
-                        clw * 0.5,
-                    ));
-                    push_sf_icon_centered(
-                        &gpu,
-                        &mut ms.ui,
-                        self.icon_rasterizer.as_mut(),
-                        SfIconKind::CloseX,
-                        (clw * 0.6).round().clamp(12.0, 24.0) as u32,
-                        if close_hovered {
-                            [1.0, 1.0, 1.0, 1.0]
-                        } else {
-                            fg_icon
-                        },
-                        [clx, cly, clw, clh],
-                        &mut preview_batches,
-                    );
-
-                    // Window title
-                    let tx = (card.title_rect.x - ox) * mon_scale;
-                    let ty = (card.title_rect.y - oy) * mon_scale;
-                    let tw = (card.title_rect.w * mon_scale).max(20.0);
-                    let th = (card.title_rect.h * mon_scale).max(14.0);
-                    let title_style = TextStyle::new(11.5 * mon_scale)
-                        .weight(FontWeight::Medium)
-                        .align(TextAlign::Left)
-                        .color(fg_text)
-                        .max_size(tw, th)
-                        .ellipsis(true);
-                    push_rasterized_text(
-                        &gpu,
-                        &mut ms.ui,
-                        self.text_rasterizer.as_mut(),
-                        &card.title,
-                        &title_style,
-                        [tx, ty, tw, th],
-                        TextAlign::Left,
-                        &mut preview_batches,
-                    );
-                }
             }
 
             // Assemble ordered z-layers
@@ -1015,9 +837,6 @@ impl DockApp {
             batches.extend(icon_text_batches);
             if !overlay_solid_quads.is_empty() {
                 batches.push(UiDrawBatch::solid(overlay_solid_quads));
-            }
-            if !preview_solid_quads.is_empty() {
-                batches.push(UiDrawBatch::solid(preview_solid_quads));
             }
             batches.extend(preview_batches);
 
@@ -1062,6 +881,10 @@ impl DockApp {
                 });
             ms.glass
                 .render_extended(&gpu, &mut encoder, &view, &glass_params, &extra);
+            if let Some((params, extra)) = &preview_glass {
+                ms.glass
+                    .render_overlay_panel(&gpu, &mut encoder, &view, params, extra);
+            }
             ms.ui
                 .render_batches(&gpu, &mut encoder, &view, res_px, &batches);
             gpu.queue().submit(std::iter::once(encoder.finish()));
@@ -1071,9 +894,10 @@ impl DockApp {
         self.preview_hover_target = next_preview_hover;
 
         // Render secondary windows (Popup, Floating Detached Media, Alt+Tab Switcher, Genie Warp)
-        self.render_popup_window(&gpu, dt, elapsed_secs, palette.sheen);
-        self.render_detached_media_window(&gpu, dt, elapsed_secs, palette.sheen);
-        self.render_switcher_window(&gpu, elapsed_secs, palette.sheen, accent, fg_text);
+        self.render_popup_window(&gpu, dt);
+        self.render_closing_popup(&gpu);
+        self.render_detached_media_window(&gpu, dt);
+        self.render_switcher_window(&gpu, elapsed_secs, palette.sheen, accent);
         self.render_genie_window(&gpu, &genie_frames);
 
         if self.pending_snapshot {
@@ -1105,7 +929,8 @@ impl DockApp {
             || self.last_slide_active
             || self.widget_drag.is_some()
             || self.active_preview.is_some()
-            || self.switcher_window.is_some()
+            || self.closing_popup.is_some()
+            || self.switcher.is_active()
             || self
                 .surfaces
                 .values()

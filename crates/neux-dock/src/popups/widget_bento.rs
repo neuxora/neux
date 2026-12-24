@@ -9,28 +9,12 @@
 //!   `workspace`, `clipboard`, `games`, `dev`, `revenue`, `social`, `automations`)
 //! - Deterministic [`WidgetHitTarget`] geometry + [`hit_test_widget_bento`] for zero dead clicks
 
-use neux_glass_wgpu::{quad_flags, UiQuad};
-
 use crate::ios_icons::IosIconKind;
 use crate::sf_icons::SfIconKind;
-use crate::widgets::{PopupItem, PopupSection, WidgetAction, WidgetPopupModel};
+use crate::widgets::{PopupButton, PopupItem, PopupSection, WidgetAction, WidgetPopupModel};
 
-use super::{PopupDrawList, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight};
-
-/// Deep Lucent-Obsidian translucent popup shell background (`rgba(13, 15, 23, 0.78)`).
-pub const BENTO_SHELL_BG: [f32; 4] = [0.05, 0.06, 0.09, 0.78];
-/// Outer Lucent-Obsidian popup corner radius.
-pub const BENTO_OUTER_RADIUS: f32 = 22.0;
-/// Inner Bento card corner radius.
-pub const BENTO_CARD_RADIUS: f32 = 14.0;
-/// Base Bento card surface fill (borderless tonal wash).
-pub const BENTO_CARD_BG: [f32; 4] = [1.0, 1.0, 1.0, 0.045];
-/// Subtle Apple hover lift fill applied to any interactive target under the pointer.
-pub const BENTO_HOVER_FILL: [f32; 4] = [1.0, 1.0, 1.0, 0.10];
-/// Zero border on inner Bento cards (content sits directly on translucent glass).
-pub const BENTO_CARD_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
-/// Zero border on hovered inner Bento cards.
-pub const BENTO_HOVER_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
+use super::notifications::wrap_text;
+use super::{on_color, type_scale, with_alpha, PopupDrawList, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight};
 
 /// A single interactive hit-test target inside a rendered widget Bento popup.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,11 +87,6 @@ fn is_hovered(rect: Rect, cursor_local: Option<[f32; 2]>) -> bool {
 }
 
 #[inline]
-fn with_alpha(color: [f32; 4], alpha: f32) -> [f32; 4] {
-    [color[0], color[1], color[2], alpha.clamp(0.0, 1.0)]
-}
-
-#[inline]
 fn lift_color(color: [f32; 4], amount: f32, alpha: f32) -> [f32; 4] {
     [
         (color[0] + (1.0 - color[0]) * amount).clamp(0.0, 1.0),
@@ -132,7 +111,7 @@ fn push_obsidian_shell(dl: &mut PopupDrawList, w: f32, h: f32, theme: &PopupThem
         theme.surface_bg,
         theme.border_color,
         1.0,
-        BENTO_OUTER_RADIUS,
+        theme.corner_radius,
     );
 }
 
@@ -194,37 +173,89 @@ fn weather_sf_icon(condition_text: &str) -> SfIconKind {
     }
 }
 
-/// Emit a glowing rounded progress bar track + fill.
+/// Rounded progress bar track + fill.
 fn push_progress_bar(
     dl: &mut PopupDrawList,
+    theme: &PopupTheme,
     rect: Rect,
     progress: f32,
     fill_color: [f32; 4],
-    glow: f32,
 ) {
     let radius = (rect.height * 0.5).max(1.5);
-    dl.push_solid(rect, [1.0, 1.0, 1.0, 0.13], radius);
+    dl.push_solid(rect, theme.fill(0.13), radius);
     if progress <= 0.001 {
         return;
     }
-    let fill_w = (rect.width * progress.clamp(0.0, 1.0)).max(0.0);
-    if fill_w > 0.5 {
-        let mut fill_quad = UiQuad::solid(
-            [rect.x, rect.y],
-            [fill_w.max(rect.height).min(rect.width), rect.height],
-            fill_color,
-            radius,
-        );
-        fill_quad.glow_strength = glow;
-        dl.push_quad(fill_quad);
+    let fill_w = (rect.width * progress.clamp(0.0, 1.0))
+        .max(rect.height)
+        .min(rect.width);
+    dl.push_solid(Rect::new(rect.x, rect.y, fill_w, rect.height), fill_color, radius);
+}
+
+/// Space between a group's edge and its rows, so a row highlight stays concentric.
+const GROUP_INSET: f32 = 5.0;
+
+/// Highlight behind one row of a group. The group is the surface; rows are bare at rest.
+fn push_row_fill(
+    dl: &mut PopupDrawList,
+    theme: &PopupTheme,
+    row: Rect,
+    hovered: bool,
+    selected: bool,
+) {
+    if hovered || selected {
+        let alpha = if hovered { 0.12 } else { 0.08 };
+        dl.push_solid(row, theme.fill(alpha), theme.card_radius - GROUP_INSET);
     }
 }
 
+fn push_section_label(dl: &mut PopupDrawList, theme: &PopupTheme, rect: Rect, text: &str) {
+    dl.push_text(TextDrawItem::new(
+        rect,
+        text,
+        type_scale::BODY,
+        theme.text_secondary,
+        TextAlign::Left,
+        TextWeight::SemiBold,
+    ));
+}
+
+/// Pill button: solid accent for the one primary action, a quiet surface otherwise.
+fn push_button(
+    dl: &mut PopupDrawList,
+    hit_targets: &mut Vec<WidgetHitTarget>,
+    theme: &PopupTheme,
+    cursor_local: Option<[f32; 2]>,
+    rect: Rect,
+    button: &PopupButton,
+) {
+    let hov = is_hovered(rect, cursor_local);
+    let (bg, ink) = match (button.primary, hov) {
+        (true, false) => (theme.accent, on_color(theme.accent)),
+        (true, true) => (lift_color(theme.accent, 0.14, 1.0), on_color(theme.accent)),
+        (false, false) => (theme.card_bg, theme.text_primary),
+        (false, true) => (theme.card_hover_bg, theme.text_primary),
+    };
+    dl.push_solid(rect, bg, rect.height * 0.5);
+    dl.push_text(TextDrawItem::new(
+        rect.inset(8.0, 0.0),
+        button.label.clone(),
+        type_scale::LABEL,
+        ink,
+        TextAlign::Center,
+        TextWeight::SemiBold,
+    ));
+    hit_targets.push(WidgetHitTarget {
+        rect,
+        action: button.action.clone(),
+    });
+}
+
 // ============================================================================
-// 1. LUCENT HORIZONTAL MEDIA + LYRICS PLAYER (width 460)
+// 1. LUCENT HORIZONTAL MEDIA + LYRICS PLAYER (width 540)
 // ============================================================================
 
-/// Build the sleek 460px horizontal Lucent Media + Lyrics Player layout for the
+/// Build the sleek 540px horizontal Lucent Media + Lyrics Player layout for the
 /// floating draggable detached window (with a top-right Dock-Back button).
 pub fn build_detached_media_layout(
     model: &WidgetPopupModel,
@@ -242,33 +273,145 @@ fn build_media_bento(
     build_media_layout_inner(model, theme, cursor_local, false)
 }
 
-fn select_focus_lyrics<'a>(items: &'a [PopupItem]) -> Vec<(&'a PopupItem, bool)> {
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let is_item_active = |item: &PopupItem| -> bool {
-        item.badge.as_deref() == Some("NOW") || item.accent_rgba.is_some()
-    };
-    if let Some(active_idx) = items.iter().position(is_item_active) {
-        let mut out = Vec::with_capacity(3);
-        if active_idx > 0 {
-            out.push((&items[active_idx - 1], false));
-        }
-        out.push((&items[active_idx], true));
-        if active_idx + 1 < items.len() {
-            out.push((&items[active_idx + 1], false));
-        }
-        out
-    } else {
-        items
-            .iter()
-            .take(3)
-            .enumerate()
-            .map(|(i, item)| (item, i == 0))
-            .collect()
+/// Rough advance of a bold character in ems, on the wide side of the fonts the Dock offers so a
+/// wrapped line never needs an ellipsis.
+fn char_ems(c: char) -> f32 {
+    match c {
+        ' ' => 0.28,
+        'i' | 'j' | 'l' | 'I' => 0.31,
+        's' | 'z' | 'v' | 'x' | 'y' => 0.57,
+        'a' | 'c' | 'e' | 'h' | 'k' | 'n' | 'u' => 0.61,
+        'f' | 't' | 'r' | '.' | ',' | '\'' | '’' | '!' | '|' | ':' | ';'
+        | '(' | ')' | '[' | ']' => 0.40,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' | '—' | '…' => 0.98,
+        'A'..='Z' => 0.76,
+        c if (c as u32) >= 0x1100 && !(0x2000..0x2E80).contains(&(c as u32)) => 1.04,
+        _ => 0.65,
     }
 }
 
+/// Break `text` into lines no wider than `width`: between words, or between CJK characters.
+fn wrap_to_width(text: &str, font_size: f32, bold: bool, width: f32) -> Vec<String> {
+    let max = width / font_size / if bold { 1.0 } else { 0.95 };
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0.0;
+    // Where the line may be broken: byte offset after the last space or CJK character.
+    let mut break_at = 0;
+    for c in text.trim().chars() {
+        let ems = char_ems(c);
+        if used + ems > max && c != ' ' && !line.is_empty() {
+            let rest = line.split_off(if break_at > 0 { break_at } else { line.len() });
+            lines.push(line.trim_end().to_string());
+            used = rest.chars().map(char_ems).sum();
+            line = rest;
+            break_at = 0;
+        }
+        line.push(c);
+        used += ems;
+        if c == ' ' || ems > 1.0 {
+            break_at = line.len();
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+/// The largest `(title, artist and album)` sizes at which every line fits in `width` by `height`,
+/// with the wrapped lines. Artist and album each start on a line of their own.
+fn fit_track(title: &str, sub: &str, width: f32, height: f32) -> Vec<(String, f32, bool)> {
+    const SIZES: [(f32, f32); 5] = [
+        (type_scale::TITLE, type_scale::BODY),
+        (type_scale::LABEL, type_scale::BODY),
+        (type_scale::LABEL, type_scale::CAPTION),
+        (type_scale::CAPTION, type_scale::CAPTION),
+        (9.5, 9.5),
+    ];
+    let mut rows = Vec::new();
+    for (title_size, sub_size) in SIZES {
+        rows.clear();
+        for line in wrap_to_width(title, title_size, true, width) {
+            rows.push((line, title_size, true));
+        }
+        for part in sub.splitn(2, " — ").filter(|p| !p.trim().is_empty()) {
+            for line in wrap_to_width(part, sub_size, false, width) {
+                rows.push((line, sub_size, false));
+            }
+        }
+        if rows.iter().map(|r| track_line_h(r.1)).sum::<f32>() <= height {
+            break;
+        }
+    }
+    rows
+}
+
+fn track_line_h(size: f32) -> f32 {
+    (size * 1.35).round()
+}
+
+/// A lyric with its lines, font size and whether it is being sung.
+struct LyricBlock<'a> {
+    item: &'a PopupItem,
+    lines: Vec<String>,
+    size: f32,
+    active: bool,
+}
+
+const LYRIC_GAP: f32 = 9.0;
+
+impl LyricBlock<'_> {
+    fn line_h(&self) -> f32 {
+        (self.size * 1.4).round()
+    }
+    fn height(&self) -> f32 {
+        self.line_h() * self.lines.len() as f32
+    }
+}
+
+/// The lyric being sung, always in full, with as many of its neighbours as fit in `height`.
+fn fit_lyrics(items: &[PopupItem], width: f32, height: f32) -> Vec<LyricBlock<'_>> {
+    let Some(first) = items.first() else {
+        return Vec::new();
+    };
+    let now = items
+        .iter()
+        .position(|i| i.badge.as_deref() == Some("NOW") || i.accent_rgba.is_some())
+        .unwrap_or(0);
+    fn block(item: &PopupItem, size: f32, active: bool, width: f32) -> LyricBlock<'_> {
+        LyricBlock { item, lines: wrap_to_width(&item.title, size, active, width), size, active }
+    }
+    let sung = items.get(now).unwrap_or(first);
+    let active = [type_scale::TITLE, type_scale::LABEL, type_scale::BODY]
+        .into_iter()
+        .map(|size| block(sung, size, true, width))
+        .find(|b| b.height() <= height)
+        .unwrap_or_else(|| block(sung, type_scale::CAPTION, true, width));
+
+    let mut left = height - active.height();
+    let mut out = vec![active];
+    let mut after = items[now + 1..].iter();
+    let mut before = items[..now].iter().rev();
+    let (mut more_after, mut more_before) = (true, true);
+    while more_after || more_before {
+        for (is_after, more) in [(true, &mut more_after), (false, &mut more_before)] {
+            if !*more {
+                continue;
+            }
+            let next = if is_after { after.next() } else { before.next() };
+            let fitting = next
+                .map(|item| block(item, type_scale::LABEL, false, width))
+                .filter(|b| b.height() + LYRIC_GAP <= left);
+            match fitting {
+                Some(b) => {
+                    left -= b.height() + LYRIC_GAP;
+                    out.insert(if is_after { out.len() } else { 0 }, b);
+                }
+                None => *more = false,
+            }
+        }
+    }
+    out
+}
 fn build_media_layout_inner(
     model: &WidgetPopupModel,
     theme: &PopupTheme,
@@ -276,10 +419,9 @@ fn build_media_layout_inner(
     is_detached: bool,
 ) -> WidgetPopupLayout {
     // 1:1 Neux Dynamic Island Music Page layout:
-    // - 2-column split (460x142) when synced lyrics exist: Left player | 1px hairline | Right 3-line lyrics
-    // - Single-column (320x142) when no synced lyrics exist
+    // - 2-column split (540x200) when synced lyrics exist: Left player | Right wrapped lyrics
+    // - Single-column (360x168) when no synced lyrics exist
     const PAD: f32 = 16.0;
-    const TOTAL_H: f32 = 142.0;
     let accent = model.accent_rgba;
 
     let progress_item = model.sections.first().and_then(|s| s.items.first());
@@ -306,21 +448,17 @@ fn build_media_layout_inner(
         .map(|i| i.action.clone())
         .unwrap_or(WidgetAction::Seek(progress));
 
-    let focus_lyrics = model
-        .sections
-        .get(1)
-        .map(|s| select_focus_lyrics(&s.items))
-        .unwrap_or_default();
-    let split = !focus_lyrics.is_empty();
-    let w = if split { 460.0 } else { 320.0 };
-    let split_x = if split { w * 0.52 } else { w };
+    let lyrics = model.sections.get(1).map_or(&[][..], |s| &s.items);
+    let split = !lyrics.is_empty();
+    let (w, total_h) = if split { (540.0, 200.0) } else { (360.0, 168.0) };
+    let split_x = if split { 294.0 } else { w };
     let col_left = PAD;
     let col_right = if split { split_x - 14.0 } else { w - PAD };
     let col_w = (col_right - col_left).max(160.0);
 
-    let mut dl = PopupDrawList::new(w, TOTAL_H);
+    let mut dl = PopupDrawList::new(w, total_h);
     let mut hit_targets = Vec::new();
-    push_obsidian_shell(&mut dl, w, TOTAL_H, theme);
+    push_obsidian_shell(&mut dl, w, total_h, theme);
 
     // Top-right borderless PopOut / CloseX button
     let detach_size = 24.0;
@@ -329,16 +467,10 @@ fn build_media_layout_inner(
     if detach_hov {
         dl.push_solid(detach_rect, theme.card_hover_bg, 7.0);
     }
-    let detach_icon_color = if is_detached {
-        if detach_hov {
-            lift_color(accent, 0.25, 1.0)
-        } else {
-            accent
-        }
-    } else if detach_hov {
-        [1.0, 1.0, 1.0, 1.0]
+    let detach_icon_color = if detach_hov {
+        theme.text_primary
     } else {
-        [1.0, 1.0, 1.0, 0.65]
+        theme.text_secondary
     };
     dl.push_icon(
         Rect::new(
@@ -359,45 +491,44 @@ fn build_media_layout_inner(
         action: WidgetAction::Trigger("toggle_detach".into()),
     });
 
-    // ---- Row 1: Dynamic Island top-left 54x54 rounded album art + Bold Title & Muted Artist
-    let art_size = 54.0;
-    let art_rect = Rect::new(col_left, 14.0, art_size, art_size);
+    // ---- Row 1: rounded album art + Bold Title & Muted Artist
+    let (art_size, art_y, seek_cy, ctrl_cy) =
+        if split { (72.0, 20.0, 132.0, 168.0) } else { (72.0, 16.0, 112.0, 142.0) };
+    let art_rect = Rect::new(col_left, art_y, art_size, art_size);
     dl.push_solid(art_rect, with_alpha(accent, 0.20), 10.0);
 
     let text_l = art_rect.right() + 12.0;
     let title_right_limit = if split { col_right } else { detach_rect.x - 6.0 };
     let text_w = (title_right_limit - text_l).max(80.0);
     let title_text = if model.title.trim().is_empty() {
-        "Not Playing".to_string()
+        "Not Playing"
     } else {
-        model.title.clone()
+        model.title.as_str()
     };
-    dl.push_text(TextDrawItem::new(
-        Rect::new(text_l, 22.0, text_w, 20.0),
-        title_text,
-        14.5,
-        theme.text_primary,
-        TextAlign::Left,
-        TextWeight::Bold,
-    ));
-    if let Some(sub) = &model.subtitle {
+    // Centred on the art; taller text starts level with it and may run down to the seek bar.
+    let sub = model.subtitle.as_deref().unwrap_or("");
+    let rows = fit_track(title_text, sub, text_w, seek_cy - 12.0 - art_y);
+    let rows_h: f32 = rows.iter().map(|r| track_line_h(r.1)).sum();
+    let mut ty = (art_rect.center_y() - rows_h * 0.5).max(art_y);
+    for (line, size, is_title) in rows {
+        let line_h = track_line_h(size);
         dl.push_text(TextDrawItem::new(
-            Rect::new(text_l, 43.0, text_w, 18.0),
-            sub.clone(),
-            12.0,
-            theme.text_secondary,
+            Rect::new(text_l, ty, text_w, line_h),
+            line,
+            size,
+            if is_title { theme.text_primary } else { theme.text_secondary },
             TextAlign::Left,
-            TextWeight::Regular,
+            if is_title { TextWeight::Bold } else { TextWeight::Regular },
         ));
+        ty += line_h;
     }
 
     // ---- Row 2: Dynamic Island single-line inline seek row (`01:24 [thick 5px white pill] 03:48`)
-    let seek_cy = 84.0;
     let time_w = 34.0;
     dl.push_text(TextDrawItem::new(
         Rect::new(col_left, seek_cy - 8.0, time_w, 16.0),
         elapsed_str,
-        10.5,
+        type_scale::CAPTION,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::Medium,
@@ -406,7 +537,7 @@ fn build_media_layout_inner(
         dl.push_text(TextDrawItem::new(
             Rect::new(col_right - time_w, seek_cy - 8.0, time_w, 16.0),
             total_str,
-            10.5,
+            type_scale::CAPTION,
             theme.text_secondary,
             TextAlign::Right,
             TextWeight::Medium,
@@ -422,15 +553,15 @@ fn build_media_layout_inner(
     let bar_rect = Rect::new(bar_l, seek_cy - bar_h * 0.5, (bar_r - bar_l).max(32.0), bar_h);
     let bar_hit_rect = Rect::new(bar_rect.x, seek_cy - 10.0, bar_rect.width, 20.0);
     let bar_hov = is_hovered(bar_hit_rect, cursor_local);
-    dl.push_solid(bar_rect, [1.0, 1.0, 1.0, 0.16], bar_h * 0.5);
+    dl.push_solid(bar_rect, theme.fill(0.16), bar_h * 0.5);
     if progress > 0.002 {
         let fw = (bar_rect.width * progress).max(bar_h);
         dl.push_solid(
             Rect::new(bar_rect.x, bar_rect.y, fw.min(bar_rect.width), bar_h),
             if bar_hov {
-                [1.0, 1.0, 1.0, 1.0]
+                theme.text_primary
             } else {
-                [0.97, 0.98, 1.0, 0.96]
+                with_alpha(theme.text_primary, 0.90)
             },
             bar_h * 0.5,
         );
@@ -456,7 +587,6 @@ fn build_media_layout_inner(
     let play_action = find_footer_action("play_pause", WidgetAction::Trigger("play_pause".into()));
     let next_action = find_footer_action("next", WidgetAction::Trigger("next".into()));
 
-    let ctrl_cy = 115.0;
     let ctrl_h = 28.0;
     let side_w = 30.0;
     let play_w = 34.0;
@@ -486,9 +616,9 @@ fn build_media_layout_inner(
         Rect::new(prev_rect.center_x() - 8.5, prev_rect.center_y() - 8.5, 17.0, 17.0),
         SfIconKind::MediaPrev,
         if prev_hov {
-            [1.0, 1.0, 1.0, 1.0]
+            theme.text_primary
         } else {
-            [1.0, 1.0, 1.0, 0.90]
+            with_alpha(theme.text_primary, 0.90)
         },
     );
     hit_targets.push(WidgetHitTarget {
@@ -512,7 +642,7 @@ fn build_media_layout_inner(
         } else {
             SfIconKind::MediaPlay
         },
-        [1.0, 1.0, 1.0, 1.0],
+        theme.text_primary,
     );
     hit_targets.push(WidgetHitTarget {
         rect: play_rect,
@@ -527,9 +657,9 @@ fn build_media_layout_inner(
         Rect::new(next_rect.center_x() - 8.5, next_rect.center_y() - 8.5, 17.0, 17.0),
         SfIconKind::MediaNext,
         if next_hov {
-            [1.0, 1.0, 1.0, 1.0]
+            theme.text_primary
         } else {
-            [1.0, 1.0, 1.0, 0.90]
+            with_alpha(theme.text_primary, 0.90)
         },
     );
     hit_targets.push(WidgetHitTarget {
@@ -537,51 +667,38 @@ fn build_media_layout_inner(
         action: next_action,
     });
 
-    // ---- Right Column: Dynamic Island 2-column synced lyrics split
+    // ---- Right Column: synced lyrics, wrapped so that none is cut off
     if split {
-        dl.push_solid(
-            Rect::new(split_x, 22.0, 1.0, TOTAL_H - 44.0),
-            theme.divider_color,
-            0.0,
-        );
-        let rl = split_x + 12.0;
-        let rw = (w - PAD - rl).max(100.0);
-        let total_lyr_h: f32 = focus_lyrics
-            .iter()
-            .map(|&(_, active)| if active { 26.0 } else { 19.0 })
-            .sum::<f32>()
-            + (focus_lyrics.len().saturating_sub(1)) as f32 * 5.0;
-        let mut ly = ((TOTAL_H - total_lyr_h) * 0.5).max(34.0);
-        for (item, is_active) in focus_lyrics {
-            let line_h = if is_active { 26.0 } else { 19.0 };
-            let row_rect = Rect::new(rl, ly, rw, line_h);
+        // The lyrics stay below the corner button, so they can use the width up to the edge.
+        let rl = split_x + 8.0;
+        let rw = w - PAD + 4.0 - rl;
+        let blocks = fit_lyrics(lyrics, rw - 8.0, total_h - detach_rect.bottom() * 2.0);
+        let used = blocks.iter().map(LyricBlock::height).sum::<f32>()
+            + blocks.len().saturating_sub(1) as f32 * LYRIC_GAP;
+        let mut ly = (total_h - used) * 0.5;
+        for b in blocks {
+            let row_rect = Rect::new(rl, ly, rw, b.height());
             if is_hovered(row_rect, cursor_local) {
                 dl.push_solid(row_rect, theme.card_hover_bg, 6.0);
             }
-            dl.push_text(TextDrawItem::new(
-                row_rect.inset(4.0, 0.0),
-                item.title.clone(),
-                if is_active { 17.0 } else { 12.0 },
-                if is_active {
-                    [1.0, 1.0, 1.0, 1.0]
-                } else {
-                    [1.0, 1.0, 1.0, 0.48]
-                },
-                TextAlign::Left,
-                if is_active {
-                    TextWeight::Bold
-                } else {
-                    TextWeight::Regular
-                },
-            ));
+            let line_h = b.line_h();
+            for (i, line) in b.lines.iter().enumerate() {
+                dl.push_text(TextDrawItem::new(
+                    Rect::new(rl + 4.0, ly + i as f32 * line_h, rw - 8.0, line_h),
+                    line.clone(),
+                    b.size,
+                    if b.active { theme.text_primary } else { theme.text_muted },
+                    TextAlign::Left,
+                    if b.active { TextWeight::Bold } else { TextWeight::Regular },
+                ));
+            }
             hit_targets.push(WidgetHitTarget {
                 rect: row_rect,
-                action: item.action.clone(),
+                action: b.item.action.clone(),
             });
-            ly += line_h + 5.0;
+            ly += b.height() + LYRIC_GAP;
         }
     }
-
     WidgetPopupLayout {
         draw_list: dl,
         hit_targets,
@@ -623,6 +740,18 @@ fn parse_weather_fields(
     (temp, condition, location, feels, humidity, wind)
 }
 
+/// `"18° / 29°"` in either order, as `(low, high)`.
+fn parse_temp_range(value: &str) -> Option<(f32, f32)> {
+    let number = |s: &str| {
+        s.trim()
+            .trim_end_matches(|c: char| !c.is_ascii_digit())
+            .parse::<f32>()
+            .ok()
+    };
+    let (a, b) = value.split_once('/')?;
+    let (a, b) = (number(a)?, number(b)?);
+    Some((a.min(b), a.max(b)))
+}
 fn build_weather_bento(
     model: &WidgetPopupModel,
     theme: &PopupTheme,
@@ -635,41 +764,35 @@ fn build_weather_bento(
 
     let (temp, condition, location, feels, humidity, wind) = parse_weather_fields(model);
 
-    let hourly_items: Vec<&PopupItem> = find_section(model, "HOURLY")
+    let hourly_items: Vec<&PopupItem> = find_section(model, "Hourly")
         .map(|s| s.items.iter().take(6).collect())
         .unwrap_or_default();
 
-    let forecast_items: Vec<&PopupItem> = find_section(model, "FORECAST")
+    let forecast_items: Vec<&PopupItem> = find_section(model, "Forecast")
         .or_else(|| {
             model.sections.iter().find(|s| {
                 !s.title
                     .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case("HOURLY"))
+                    .is_some_and(|t| t.eq_ignore_ascii_case("Hourly"))
             })
         })
         .map(|s| s.items.iter().take(5).collect())
         .unwrap_or_default();
 
-    // Sleek Apple macOS Weather vertical flow (no clunky 3-box stat row)
     let hero_y = PAD;
-    let hero_h = 74.0;
-    let mut cursor_y = hero_y + hero_h + 10.0;
+    let mut cursor_y = hero_y + 76.0 + 14.0;
 
-    let hourly_label_y = cursor_y + 8.0;
-    let hourly_strip_y = hourly_label_y + 20.0;
-    let hourly_h = 62.0;
+    let hourly_label_y = cursor_y;
+    let hourly_strip_y = hourly_label_y + 22.0;
+    let hourly_h = 64.0;
     if !hourly_items.is_empty() {
-        cursor_y = hourly_strip_y + hourly_h + 10.0;
+        cursor_y = hourly_strip_y + hourly_h + GROUP_INSET * 2.0 + 14.0;
     }
 
-    let forecast_label_y = cursor_y + 8.0;
-    let forecast_card_y = forecast_label_y + 20.0;
-    let forecast_row_h = 28.0;
-    let forecast_row_gap = 3.0;
-    let forecast_rows = forecast_items.len().max(1);
-    let forecast_card_h = 8.0
-        + forecast_rows as f32 * forecast_row_h
-        + (forecast_rows.saturating_sub(1)) as f32 * forecast_row_gap;
+    let forecast_label_y = cursor_y;
+    let forecast_card_y = forecast_label_y + 22.0;
+    let forecast_row_h = 30.0;
+    let forecast_card_h = GROUP_INSET * 2.0 + forecast_items.len().max(1) as f32 * forecast_row_h;
     let total_h = forecast_card_y + forecast_card_h + PAD;
 
     let mut dl = PopupDrawList::new(W, total_h);
@@ -706,7 +829,7 @@ fn build_weather_bento(
     dl.push_text(TextDrawItem::new(
         toggle_rect,
         "°C / °F",
-        10.5,
+        type_scale::CAPTION,
         theme.text_primary,
         TextAlign::Center,
         TextWeight::SemiBold,
@@ -721,7 +844,7 @@ fn build_weather_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(temp_x, hero_y + 2.0, temp_w, 36.0),
         temp,
-        32.0,
+        type_scale::DISPLAY,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -734,69 +857,55 @@ fn build_weather_bento(
             16.0,
         ),
         format!("{location} · {condition}"),
-        12.0,
+        type_scale::BODY,
         theme.text_secondary,
         TextAlign::Left,
         TextWeight::Medium,
     ));
-    // Compact inline metadata strip replacing 3 bulky bento stat boxes
     dl.push_text(TextDrawItem::new(
-        Rect::new(PAD, hero_y + 56.0, inner_w, 16.0),
+        Rect::new(PAD, hero_y + 59.0, inner_w, 17.0),
         format!("Feels {feels}  ·  Humidity {humidity}  ·  Wind {wind}"),
-        11.0,
+        type_scale::BODY,
         theme.text_muted,
         TextAlign::Left,
         TextWeight::Regular,
     ));
 
-    // Hairline separator below hero
-    dl.push_solid(
-        Rect::new(PAD, hero_y + hero_h + 6.0, inner_w, 1.0),
-        theme.divider_color,
-        0.0,
-    );
-
-    // Hourly Forecast strip: 6 floating Apple Weather columns (zero nested boxes)
     if !hourly_items.is_empty() {
-        dl.push_text(TextDrawItem::new(
-            Rect::new(PAD, hourly_label_y, inner_w, 16.0),
+        push_section_label(
+            &mut dl,
+            theme,
+            Rect::new(PAD + 4.0, hourly_label_y, inner_w, 16.0),
             "Hourly Forecast",
-            12.0,
-            theme.text_secondary,
-            TextAlign::Left,
-            TextWeight::SemiBold,
-        ));
+        );
+        let strip = Rect::new(PAD, hourly_strip_y, inner_w, hourly_h + GROUP_INSET * 2.0);
+        dl.push_solid(strip, theme.card_bg, theme.card_radius);
 
-        let slot_w = 50.0;
-        let slot_gap = (inner_w - slot_w * 6.0) / 5.0; // 4.0
+        let slot_w = (inner_w - GROUP_INSET * 2.0) / 6.0;
+        let top = strip.y + GROUP_INSET;
         for (idx, item) in hourly_items.iter().enumerate() {
-            let sx = PAD + idx as f32 * (slot_w + slot_gap);
-            let slot_rect = Rect::new(sx, hourly_strip_y, slot_w, hourly_h);
-            let hov = is_hovered(slot_rect, cursor_local);
-            if hov {
-                dl.push_solid(slot_rect, theme.card_hover_bg, 8.0);
-            }
+            let sx = strip.x + GROUP_INSET + idx as f32 * slot_w;
+            let slot_rect = Rect::new(sx, top, slot_w, hourly_h);
+            push_row_fill(&mut dl, theme, slot_rect, is_hovered(slot_rect, cursor_local), false);
             dl.push_text(TextDrawItem::new(
-                Rect::new(sx + 2.0, hourly_strip_y + 4.0, slot_w - 4.0, 15.0),
+                Rect::new(sx + 2.0, top + 4.0, slot_w - 4.0, 15.0),
                 item.title.clone(),
-                10.5,
+                type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Center,
                 TextWeight::Medium,
             ));
             let slot_cond = item.subtitle.as_deref().unwrap_or(&condition);
-            let sf_icon = weather_sf_icon(slot_cond);
-            let icon_color = item.accent_rgba.unwrap_or(accent);
             dl.push_icon(
-                Rect::new(slot_rect.center_x() - 8.0, hourly_strip_y + 21.0, 16.0, 16.0),
-                sf_icon,
-                icon_color,
+                Rect::new(slot_rect.center_x() - 9.0, top + 21.0, 18.0, 18.0),
+                weather_sf_icon(slot_cond),
+                theme.hue(item.accent_rgba.unwrap_or(accent)),
             );
             if let Some(val) = &item.value {
                 dl.push_text(TextDrawItem::new(
-                    Rect::new(sx + 2.0, hourly_strip_y + 40.0, slot_w - 4.0, 17.0),
+                    Rect::new(sx + 2.0, top + 43.0, slot_w - 4.0, 17.0),
                     val.clone(),
-                    12.5,
+                    type_scale::LABEL,
                     theme.text_primary,
                     TextAlign::Center,
                     TextWeight::SemiBold,
@@ -807,53 +916,50 @@ fn build_weather_bento(
                 action: item.action.clone(),
             });
         }
-
-        // Hairline separator below hourly strip
-        dl.push_solid(
-            Rect::new(PAD, hourly_strip_y + hourly_h + 6.0, inner_w, 1.0),
-            theme.divider_color,
-            0.0,
-        );
     }
 
-    // 5-Day Forecast (Title Case heading + compact rows with visual temperature range bar)
-    let forecast_heading = if forecast_items.len() >= 5 {
-        "5-Day Forecast".to_string()
-    } else if forecast_items.is_empty() {
+    let forecast_heading = if forecast_items.is_empty() {
         "Forecast".to_string()
     } else {
         format!("{}-Day Forecast", forecast_items.len())
     };
-    dl.push_text(TextDrawItem::new(
-        Rect::new(PAD, forecast_label_y, inner_w, 16.0),
-        forecast_heading,
-        12.0,
-        theme.text_secondary,
-        TextAlign::Left,
-        TextWeight::SemiBold,
-    ));
+    push_section_label(
+        &mut dl,
+        theme,
+        Rect::new(PAD + 4.0, forecast_label_y, inner_w, 16.0),
+        &forecast_heading,
+    );
+    dl.push_solid(
+        Rect::new(PAD, forecast_card_y, inner_w, forecast_card_h),
+        theme.card_bg,
+        theme.card_radius,
+    );
+
+    // Each bar spans the day's low to high on one scale shared by the whole week.
+    let ranges: Vec<Option<(f32, f32)>> = forecast_items
+        .iter()
+        .map(|i| i.value.as_deref().and_then(parse_temp_range))
+        .collect();
+    let week_low = ranges.iter().flatten().map(|r| r.0).fold(f32::MAX, f32::min);
+    let week_high = ranges.iter().flatten().map(|r| r.1).fold(f32::MIN, f32::max);
+    let week_span = (week_high - week_low).max(1.0);
 
     for (idx, item) in forecast_items.iter().enumerate() {
         let row_rect = Rect::new(
-            PAD,
-            forecast_card_y + 4.0 + idx as f32 * (forecast_row_h + forecast_row_gap),
-            inner_w,
+            PAD + GROUP_INSET,
+            forecast_card_y + GROUP_INSET + idx as f32 * forecast_row_h,
+            inner_w - GROUP_INSET * 2.0,
             forecast_row_h,
         );
-        let row_hov = is_hovered(row_rect, cursor_local);
-        if row_hov {
-            dl.push_solid(row_rect, BENTO_HOVER_FILL, 7.0);
-        }
-        // Day name left
+        push_row_fill(&mut dl, theme, row_rect, is_hovered(row_rect, cursor_local), false);
         dl.push_text(TextDrawItem::new(
-            Rect::new(row_rect.x + 4.0, row_rect.y, 58.0, row_rect.height),
+            Rect::new(row_rect.x + 9.0, row_rect.y, 50.0, row_rect.height),
             item.title.clone(),
-            12.0,
+            type_scale::LABEL,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
         ));
-        // Condition short label
         if let Some(sub) = &item.subtitle {
             let cond_text = sub
                 .split(" · ")
@@ -861,32 +967,31 @@ fn build_weather_bento(
                 .unwrap_or(sub)
                 .replace(" precip", "");
             dl.push_text(TextDrawItem::new(
-                Rect::new(row_rect.x + 64.0, row_rect.y, 92.0, row_rect.height),
+                Rect::new(row_rect.x + 60.0, row_rect.y, 92.0, row_rect.height),
                 cond_text,
-                11.0,
+                type_scale::BODY,
                 theme.text_secondary,
                 TextAlign::Left,
                 TextWeight::Regular,
             ));
         }
-        // Authentic macOS Weather temperature range capsule bar
-        let bar_x = row_rect.x + 162.0;
-        let bar_w = 68.0;
-        let bar_y = row_rect.center_y() - 2.5;
-        dl.push_solid(Rect::new(bar_x, bar_y, bar_w, 5.0), [1.0, 1.0, 1.0, 0.12], 2.5);
-        let offset = ((idx as f32 * 0.08) % 0.22) * bar_w;
-        let fill_w = (bar_w * 0.56).min(bar_w - offset);
-        dl.push_solid(
-            Rect::new(bar_x + offset, bar_y, fill_w, 5.0),
-            [1.0, 0.72, 0.26, 0.92],
-            2.5,
-        );
-        // Low / High temps right-aligned
+        if let Some((low, high)) = ranges[idx] {
+            let bar = Rect::new(row_rect.x + 158.0, row_rect.center_y() - 2.5, 62.0, 5.0);
+            dl.push_solid(bar, theme.fill(0.12), 2.5);
+            let x0 = bar.x + (low - week_low) / week_span * bar.width;
+            let x1 = bar.x + (high - week_low) / week_span * bar.width;
+            let fill_w = (x1 - x0).max(5.0);
+            dl.push_solid(
+                Rect::new(x0.min(bar.right() - fill_w), bar.y, fill_w, 5.0),
+                theme.warning,
+                2.5,
+            );
+        }
         if let Some(val) = &item.value {
             dl.push_text(TextDrawItem::new(
-                Rect::new(row_rect.right() - 82.0, row_rect.y, 78.0, row_rect.height),
+                Rect::new(row_rect.right() - 87.0, row_rect.y, 78.0, row_rect.height),
                 val.clone(),
-                12.0,
+                type_scale::LABEL,
                 theme.text_primary,
                 TextAlign::Right,
                 TextWeight::Medium,
@@ -976,100 +1081,54 @@ fn build_sys_pulse_bento(
     let ram_item = telemetry_items.get(1);
     let net_item = telemetry_items.get(2);
 
-    let storage_items: Vec<&PopupItem> = find_section(model, "STORAGE")
+    let storage_items: Vec<&PopupItem> = find_section(model, "Storage")
         .map(|s| s.items.iter().take(4).collect())
         .unwrap_or_default();
-    let proc_items: Vec<&PopupItem> = find_section(model, "TOP PROCESSES")
+    let proc_items: Vec<&PopupItem> = find_section(model, "Top processes")
         .map(|s| s.items.iter().take(5).collect())
         .unwrap_or_default();
 
     // Measure vertical layout
     let header_y = PAD;
     let header_h = 40.0;
-    let cards_y = header_y + header_h + 14.0; // 72.0
-    let card_h = 74.0;
-    let mut cursor_y = cards_y + card_h + 16.0; // 162.0
+    let cards_y = header_y + header_h + 14.0;
+    let card_h = 78.0;
+    let mut cursor_y = cards_y + card_h + 14.0;
 
     let storage_label_y = cursor_y;
-    let storage_start_y = storage_label_y + 18.0;
-    let drive_card_h = 48.0;
-    let drive_gap = 8.0;
+    let storage_start_y = storage_label_y + 22.0;
+    let drive_row_h = 44.0;
+    let storage_h = GROUP_INSET * 2.0 + storage_items.len() as f32 * drive_row_h;
     if !storage_items.is_empty() {
-        let storage_h = storage_items.len() as f32 * drive_card_h
-            + (storage_items.len().saturating_sub(1)) as f32 * drive_gap;
         cursor_y = storage_start_y + storage_h + 14.0;
     }
 
     let proc_label_y = cursor_y;
-    let proc_card_y = proc_label_y + 18.0;
-    let proc_row_h = 28.0;
-    let proc_card_h = 12.0 + proc_items.len() as f32 * proc_row_h;
+    let proc_card_y = proc_label_y + 22.0;
+    let proc_row_h = 30.0;
+    let proc_card_h = GROUP_INSET * 2.0 + proc_items.len() as f32 * proc_row_h;
     if !proc_items.is_empty() {
-        cursor_y = proc_card_y + proc_card_h + 14.0;
+        cursor_y = proc_card_y + proc_card_h + 12.0;
     }
 
     let footer_y = cursor_y;
-    let footer_h = 38.0;
+    let footer_h = 32.0;
     let total_h = footer_y + footer_h + PAD;
 
     let mut dl = PopupDrawList::new(W, total_h);
     let mut hit_targets = Vec::new();
     push_obsidian_shell(&mut dl, W, total_h, theme);
 
-    // Header: 36px SysPulse iOS icon + "System Monitor" (16px SemiBold) + "Clear RAM" accent pill
     let icon_rect = Rect::new(PAD, header_y + 2.0, 36.0, 36.0);
-    let clear_ram_w = 96.0;
-    let clear_ram_h = 30.0;
-    let clear_ram_rect = Rect::new(
-        W - PAD - clear_ram_w,
-        header_y + 5.0,
-        clear_ram_w,
-        clear_ram_h,
-    );
-    let clear_ram_hov = is_hovered(clear_ram_rect, cursor_local);
-    let clear_ram_action = model
-        .footer_actions
-        .iter()
-        .find(|b| matches!(&b.action, WidgetAction::Trigger(c) if c.eq_ignore_ascii_case("clear_ram")))
-        .map(|b| b.action.clone())
-        .unwrap_or_else(|| WidgetAction::Trigger("clear_ram".into()));
-
-    let mut clear_quad = UiQuad {
-        pos: [clear_ram_rect.x, clear_ram_rect.y],
-        size: [clear_ram_rect.width, clear_ram_rect.height],
-        color: if clear_ram_hov {
-            lift_color(model.accent_rgba, 0.20, 0.94)
-        } else {
-            with_alpha(model.accent_rgba, 0.28)
-        },
-        corner_radius: clear_ram_h * 0.5,
-        border_width: 0.0,
-        border_color: [0.0; 4],
-        glow_strength: if clear_ram_hov { 0.42 } else { 0.18 },
-        flags: quad_flags::SOLID,
-        ..UiQuad::default()
-    };
-    if !clear_ram_hov {
-        clear_quad.glow_strength = 0.18;
-    }
-    dl.push_quad(clear_quad);
-    dl.push_text(TextDrawItem::new(
+    let clear_ram_rect = Rect::new(W - PAD - 96.0, header_y + 4.0, 96.0, 32.0);
+    push_button(
+        &mut dl,
+        &mut hit_targets,
+        theme,
+        cursor_local,
         clear_ram_rect,
-        "Clear RAM",
-        11.5,
-        if clear_ram_hov {
-            [0.05, 0.08, 0.10, 1.0]
-        } else {
-            theme.text_primary
-        },
-        TextAlign::Center,
-        TextWeight::SemiBold,
-    ));
-    hit_targets.push(WidgetHitTarget {
-        rect: clear_ram_rect,
-        action: clear_ram_action,
-    });
-
+        &PopupButton::primary("Clear RAM", WidgetAction::Trigger("clear_ram".into())),
+    );
     let title_x = icon_rect.right() + 12.0;
     let title_w = (clear_ram_rect.x - title_x - 10.0).max(120.0);
     // Omit duplicate Battery subtitle from top header since Battery status lives in the bottom footer bar
@@ -1081,7 +1140,7 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(title_x, header_y + 1.0, title_w, 22.0),
             "System Monitor",
-            16.0,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1089,7 +1148,7 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(title_x, header_y + 23.0, title_w, 16.0),
             sub.to_string(),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -1098,7 +1157,7 @@ fn build_sys_pulse_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(title_x, header_y, title_w, header_h),
             "System Monitor",
-            16.0,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
@@ -1117,11 +1176,11 @@ fn build_sys_pulse_bento(
         .and_then(|i| i.value.clone())
         .unwrap_or_else(|| format!("{:.0}%", cpu_prog * 100.0));
     let cpu_color = if cpu_prog >= 0.85 {
-        [1.0, 0.36, 0.36, 1.0]
+        theme.danger
     } else if cpu_prog >= 0.65 {
-        [1.0, 0.76, 0.28, 1.0]
+        theme.warning
     } else {
-        [0.24, 0.88, 0.62, 1.0]
+        theme.success
     };
 
     let ram_prog = ram_item
@@ -1129,10 +1188,10 @@ fn build_sys_pulse_bento(
         .unwrap_or(0.0)
         .clamp(0.0, 1.0);
     let ram_val = extract_ram_short_value(ram_item, ram_prog);
-    let ram_color = [0.36, 0.76, 1.0, 1.0];
+    let ram_color = theme.accent;
 
     let (net_val, net_prog) = extract_net_short_value(net_item);
-    let net_color = [0.72, 0.48, 1.0, 1.0];
+    let net_color = theme.hue([0.72, 0.48, 1.0, 1.0]);
 
     let cards = [
         (
@@ -1154,7 +1213,7 @@ fn build_sys_pulse_bento(
                 .unwrap_or(WidgetAction::Click),
         ),
         (
-            "NET",
+            "Network",
             net_val,
             net_prog,
             net_color,
@@ -1175,71 +1234,68 @@ fn build_sys_pulse_bento(
             } else {
                 theme.card_bg
             },
-            BENTO_CARD_RADIUS,
+            theme.card_radius,
         );
         dl.push_text(TextDrawItem::new(
-            Rect::new(cx + 10.0, cards_y + 10.0, card_w - 20.0, 14.0),
+            Rect::new(cx + 12.0, cards_y + 10.0, card_w - 24.0, 16.0),
             label,
-            10.5,
-            theme.text_muted,
+            type_scale::BODY,
+            theme.text_secondary,
             TextAlign::Left,
             TextWeight::Medium,
         ));
         dl.push_text(TextDrawItem::new(
-            Rect::new(cx + 10.0, cards_y + 28.0, card_w - 20.0, 22.0),
+            Rect::new(cx + 12.0, cards_y + 29.0, card_w - 20.0, 22.0),
             big_val,
-            14.5,
+            type_scale::TITLE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
         ));
         push_progress_bar(
             &mut dl,
-            Rect::new(cx + 10.0, cards_y + card_h - 12.0, card_w - 20.0, 4.0),
+            theme,
+            Rect::new(cx + 12.0, cards_y + card_h - 17.0, card_w - 24.0, 4.0),
             prog,
             color,
-            0.35,
         );
         hit_targets.push(WidgetHitTarget { rect, action });
     }
 
-    // Storage section: clean macOS Title Case heading
     if !storage_items.is_empty() {
-        dl.push_text(TextDrawItem::new(
-            Rect::new(PAD + 2.0, storage_label_y, inner_w, 16.0),
+        push_section_label(
+            &mut dl,
+            theme,
+            Rect::new(PAD + 4.0, storage_label_y, inner_w, 16.0),
             "Storage",
-            12.0,
-            theme.text_secondary,
-            TextAlign::Left,
-            TextWeight::SemiBold,
-        ));
+        );
+        dl.push_solid(
+            Rect::new(PAD, storage_start_y, inner_w, storage_h),
+            theme.card_bg,
+            theme.card_radius,
+        );
 
         for (idx, item) in storage_items.iter().enumerate() {
-            let dy = storage_start_y + idx as f32 * (drive_card_h + drive_gap);
-            let rect = Rect::new(PAD, dy, inner_w, drive_card_h);
-            let hov = is_hovered(rect, cursor_local);
-            dl.push_solid(
-                rect,
-                if hov {
-                    theme.card_hover_bg
-                } else {
-                    theme.card_bg
-                },
-                12.0,
+            let rect = Rect::new(
+                PAD + GROUP_INSET,
+                storage_start_y + GROUP_INSET + idx as f32 * drive_row_h,
+                inner_w - GROUP_INSET * 2.0,
+                drive_row_h,
             );
+            push_row_fill(&mut dl, theme, rect, is_hovered(rect, cursor_local), false);
             dl.push_text(TextDrawItem::new(
-                Rect::new(rect.x + 14.0, rect.y + 8.0, 150.0, 18.0),
+                Rect::new(rect.x + 9.0, rect.y + 7.0, 150.0, 18.0),
                 item.title.clone(),
-                12.5,
+                type_scale::LABEL,
                 theme.text_primary,
                 TextAlign::Left,
-                TextWeight::SemiBold,
+                TextWeight::Medium,
             ));
             if let Some(val) = &item.value {
                 dl.push_text(TextDrawItem::new(
-                    Rect::new(rect.x + 170.0, rect.y + 8.0, rect.width - 184.0, 18.0),
+                    Rect::new(rect.x + 160.0, rect.y + 7.0, rect.width - 169.0, 18.0),
                     val.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_secondary,
                     TextAlign::Right,
                     TextWeight::Medium,
@@ -1247,18 +1303,18 @@ fn build_sys_pulse_bento(
             }
             let prog = item.progress.unwrap_or(0.0).clamp(0.0, 1.0);
             let bar_color = if prog >= 0.90 {
-                [1.0, 0.36, 0.36, 1.0]
+                theme.danger
             } else if prog >= 0.75 {
-                [1.0, 0.76, 0.28, 1.0]
+                theme.warning
             } else {
-                [0.36, 0.76, 1.0, 1.0]
+                theme.accent
             };
             push_progress_bar(
                 &mut dl,
-                Rect::new(rect.x + 14.0, rect.bottom() - 13.0, rect.width - 28.0, 5.0),
+                theme,
+                Rect::new(rect.x + 9.0, rect.bottom() - 13.0, rect.width - 18.0, 4.0),
                 prog,
                 bar_color,
-                0.30,
             );
             hit_targets.push(WidgetHitTarget {
                 rect,
@@ -1267,66 +1323,52 @@ fn build_sys_pulse_bento(
         }
     }
 
-    // Top Processes section: compact 5-row table
     if !proc_items.is_empty() {
-        dl.push_text(TextDrawItem::new(
-            Rect::new(PAD + 2.0, proc_label_y, inner_w, 16.0),
+        push_section_label(
+            &mut dl,
+            theme,
+            Rect::new(PAD + 4.0, proc_label_y, inner_w, 16.0),
             "Top Processes",
-            12.0,
-            theme.text_secondary,
-            TextAlign::Left,
-            TextWeight::SemiBold,
-        ));
-
+        );
         let table_card = Rect::new(PAD, proc_card_y, inner_w, proc_card_h);
-        dl.push_solid(table_card, theme.card_bg, BENTO_CARD_RADIUS);
+        dl.push_solid(table_card, theme.card_bg, theme.card_radius);
 
         for (idx, item) in proc_items.iter().enumerate() {
             let row_rect = Rect::new(
-                table_card.x + 6.0,
-                table_card.y + 6.0 + idx as f32 * proc_row_h,
-                table_card.width - 12.0,
+                table_card.x + GROUP_INSET,
+                table_card.y + GROUP_INSET + idx as f32 * proc_row_h,
+                table_card.width - GROUP_INSET * 2.0,
                 proc_row_h,
             );
-            let hov = is_hovered(row_rect, cursor_local);
-            if hov {
-                dl.push_solid(row_rect, BENTO_HOVER_FILL, 8.0);
-            } else if idx % 2 == 1 {
-                dl.push_solid(row_rect, [1.0, 1.0, 1.0, 0.025], 8.0);
-            }
+            push_row_fill(&mut dl, theme, row_rect, is_hovered(row_rect, cursor_local), false);
             // Software icon on the left of each top process row
-            let icon_rect = Rect::new(
-                row_rect.x + 8.0,
-                row_rect.y + (row_rect.height - 18.0) * 0.5,
-                18.0,
-                18.0,
-            );
+            let icon_rect = Rect::new(row_rect.x + 8.0, row_rect.center_y() - 10.0, 20.0, 20.0);
             if let Some(exe_path) = item.subtitle.as_deref().filter(|s| !s.is_empty()) {
                 dl.push_app_icon(icon_rect, item.title.clone(), exe_path.to_string(), 4.0);
             } else {
-                dl.push_icon(icon_rect.inset(2.0, 2.0), SfIconKind::Settings, theme.text_muted);
+                dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Settings, theme.text_muted);
             }
             dl.push_text(TextDrawItem::new(
                 Rect::new(
-                    row_rect.x + 32.0,
+                    row_rect.x + 37.0,
                     row_rect.y,
-                    (row_rect.width - 118.0).max(100.0),
+                    (row_rect.width - 123.0).max(100.0),
                     row_rect.height,
                 ),
                 item.title.clone(),
-                12.0,
+                type_scale::LABEL,
                 theme.text_primary,
                 TextAlign::Left,
-                TextWeight::Medium,
+                TextWeight::Regular,
             ));
             if let Some(val) = &item.value {
                 dl.push_text(TextDrawItem::new(
-                    Rect::new(row_rect.right() - 82.0, row_rect.y, 74.0, row_rect.height),
+                    Rect::new(row_rect.right() - 83.0, row_rect.y, 74.0, row_rect.height),
                     val.clone(),
-                    11.5,
+                    type_scale::BODY,
                     theme.text_secondary,
                     TextAlign::Right,
-                    TextWeight::SemiBold,
+                    TextWeight::Medium,
                 ));
             }
             hit_targets.push(WidgetHitTarget {
@@ -1336,9 +1378,7 @@ fn build_sys_pulse_bento(
         }
     }
 
-    // Footer bar: Battery/AC status left + Refresh pill right (borderless tonal surface)
-    let footer_card = Rect::new(PAD, footer_y, inner_w, footer_h);
-    dl.push_solid(footer_card, theme.card_bg, BENTO_CARD_RADIUS);
+    // Battery/AC status left + Refresh right
     let battery_text = telemetry_items
         .get(3)
         .and_then(|i| i.value.clone())
@@ -1351,54 +1391,21 @@ fn build_sys_pulse_bento(
         })
         .unwrap_or_else(|| "Power · AC / Healthy".to_string());
     dl.push_text(TextDrawItem::new(
-        Rect::new(
-            footer_card.x + 14.0,
-            footer_card.y,
-            inner_w - 116.0,
-            footer_h,
-        ),
+        Rect::new(PAD + 4.0, footer_y, inner_w - 100.0, footer_h),
         battery_text,
-        11.5,
+        type_scale::BODY,
         theme.text_secondary,
         TextAlign::Left,
         TextWeight::Medium,
     ));
-
-    let refresh_rect = Rect::new(
-        footer_card.right() - 88.0,
-        footer_card.y + 5.0,
-        82.0,
-        footer_h - 10.0,
+    push_button(
+        &mut dl,
+        &mut hit_targets,
+        theme,
+        cursor_local,
+        Rect::new(W - PAD - 84.0, footer_y, 84.0, footer_h),
+        &PopupButton::new("Refresh", WidgetAction::Trigger("refresh".into())),
     );
-    let refresh_hov = is_hovered(refresh_rect, cursor_local);
-    let refresh_action = model
-        .footer_actions
-        .iter()
-        .find(|b| matches!(&b.action, WidgetAction::Trigger(c) if c.eq_ignore_ascii_case("refresh")))
-        .or_else(|| model.footer_actions.first())
-        .map(|b| b.action.clone())
-        .unwrap_or_else(|| WidgetAction::Trigger("refresh".into()));
-    dl.push_solid(
-        refresh_rect,
-        if refresh_hov {
-            theme.card_hover_bg
-        } else {
-            with_alpha(model.accent_rgba, 0.24)
-        },
-        (footer_h - 10.0) * 0.5,
-    );
-    dl.push_text(TextDrawItem::new(
-        refresh_rect,
-        "Refresh",
-        11.5,
-        theme.text_primary,
-        TextAlign::Center,
-        TextWeight::SemiBold,
-    ));
-    hit_targets.push(WidgetHitTarget {
-        rect: refresh_rect,
-        action: refresh_action,
-    });
 
     WidgetPopupLayout {
         draw_list: dl,
@@ -1422,7 +1429,6 @@ fn build_prayer_bento(
     const W: f32 = 380.0;
     const PAD: f32 = 18.0;
     let inner_w = W - PAD * 2.0; // 344.0
-    let emerald = [0.30, 0.84, 0.66, 1.0];
 
     let schedule_items: Vec<&PopupItem> = model
         .sections
@@ -1430,147 +1436,85 @@ fn build_prayer_bento(
         .map(|s| s.items.iter().take(5).collect())
         .unwrap_or_default();
 
-    let hero_y = PAD;
-    let hero_h = 78.0;
-    let list_label_y = hero_y + hero_h + 16.0;
-    let list_start_y = list_label_y + 18.0;
-    let row_h = 46.0;
-    let row_gap = 10.0;
-    let rows_h = if schedule_items.is_empty() {
-        46.0
-    } else {
-        schedule_items.len() as f32 * row_h
-            + (schedule_items.len().saturating_sub(1)) as f32 * row_gap
-    };
-    let total_h = list_start_y + rows_h + PAD;
+    let icon_rect = Rect::new(PAD, PAD, 48.0, 48.0);
+    let group_y = icon_rect.bottom() + 14.0;
+    let row_h = 38.0;
+    let group_h = GROUP_INSET * 2.0 + schedule_items.len().max(1) as f32 * row_h;
+    let total_h = group_y + group_h + PAD;
 
     let mut dl = PopupDrawList::new(W, total_h);
     let mut hit_targets = Vec::new();
     push_obsidian_shell(&mut dl, W, total_h, theme);
 
-    // Hero emerald-tinted Next Prayer wash (borderless)
-    let hero_card = Rect::new(PAD, hero_y, inner_w, hero_h);
-    dl.push_solid(hero_card, [0.14, 0.48, 0.38, 0.22], 16.0);
-    let icon_rect = Rect::new(hero_card.x + 14.0, hero_card.y + 16.0, 46.0, 46.0);
     let tx = icon_rect.right() + 14.0;
-    let tw = (hero_card.right() - tx - 14.0).max(120.0);
-
+    let tw = W - PAD - tx;
     dl.push_text(TextDrawItem::new(
-        Rect::new(tx, hero_card.y + 11.0, tw, 14.0),
-        "NEXT PRAYER",
-        9.5,
-        [0.44, 0.96, 0.78, 1.0],
-        TextAlign::Left,
-        TextWeight::Bold,
-    ));
-    dl.push_text(TextDrawItem::new(
-        Rect::new(tx, hero_card.y + 27.0, tw, 22.0),
+        Rect::new(tx, icon_rect.y + 2.0, tw, 25.0),
         model.title.clone(),
-        16.0,
+        type_scale::LARGE,
         theme.text_primary,
         TextAlign::Left,
-        TextWeight::Bold,
+        TextWeight::SemiBold,
     ));
     if let Some(sub) = &model.subtitle {
         dl.push_text(TextDrawItem::new(
-            Rect::new(tx, hero_card.y + 52.0, tw, 16.0),
+            Rect::new(tx, icon_rect.y + 28.0, tw, 18.0),
             sub.clone(),
-            11.5,
+            type_scale::LABEL,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
         ));
     }
 
-    // 5 spacious schedule Bento cards (46px tall, 10px gap, 14px radius)
-    dl.push_text(TextDrawItem::new(
-        Rect::new(PAD + 2.0, list_label_y, inner_w, 14.0),
-        "DAILY SCHEDULE",
-        10.0,
-        theme.text_muted,
-        TextAlign::Left,
-        TextWeight::SemiBold,
-    ));
-
+    dl.push_solid(
+        Rect::new(PAD, group_y, inner_w, group_h),
+        theme.card_bg,
+        theme.card_radius,
+    );
     for (idx, item) in schedule_items.iter().enumerate() {
-        let ry = list_start_y + idx as f32 * (row_h + row_gap);
-        let row_rect = Rect::new(PAD, ry, inner_w, row_h);
+        let row_rect = Rect::new(
+            PAD + GROUP_INSET,
+            group_y + GROUP_INSET + idx as f32 * row_h,
+            inner_w - GROUP_INSET * 2.0,
+            row_h,
+        );
         let is_next = item.badge.as_deref() == Some("NEXT");
         let is_passed = item.subtitle.as_deref() == Some("Passed");
-        let row_hov = is_hovered(row_rect, cursor_local);
-
-        let bg = if row_hov {
-            theme.card_hover_bg
-        } else if is_next {
-            with_alpha(emerald, 0.18)
-        } else {
-            theme.card_bg
-        };
-        dl.push_solid(row_rect, bg, BENTO_CARD_RADIUS);
-
-        let name_color = if is_next {
-            theme.text_primary
-        } else if is_passed {
+        let ink = if is_passed {
             theme.text_muted
         } else {
             theme.text_primary
         };
-        let (prayer_sf, prayer_tint) = prayer_time_icon(&item.title);
-        let icon_color = if is_next {
-            [0.44, 0.96, 0.78, 1.0]
-        } else if is_passed {
-            [prayer_tint[0], prayer_tint[1], prayer_tint[2], 0.45]
+        let weight = if is_next {
+            TextWeight::Bold
         } else {
-            prayer_tint
+            TextWeight::Medium
         };
+        push_row_fill(&mut dl, theme, row_rect, is_hovered(row_rect, cursor_local), is_next);
         dl.push_icon(
-            Rect::new(row_rect.x + 12.0, row_rect.center_y() - 8.5, 17.0, 17.0),
-            prayer_sf,
-            icon_color,
+            Rect::new(row_rect.x + 10.0, row_rect.center_y() - 9.0, 18.0, 18.0),
+            prayer_time_icon(&item.title),
+            ink,
         );
         dl.push_text(TextDrawItem::new(
-            Rect::new(row_rect.x + 36.0, row_rect.y, 130.0, row_rect.height),
+            Rect::new(row_rect.x + 38.0, row_rect.y, 180.0, row_rect.height),
             item.title.clone(),
-            13.5,
-            name_color,
+            type_scale::LABEL,
+            ink,
             TextAlign::Left,
-            if is_next {
-                TextWeight::SemiBold
-            } else {
-                TextWeight::Medium
-            },
+            weight,
         ));
-
-        if is_next {
-            let pill_rect = Rect::new(row_rect.right() - 134.0, row_rect.y + 13.0, 50.0, 20.0);
-            dl.push_solid(pill_rect, with_alpha(emerald, 0.28), 10.0);
-            dl.push_text(TextDrawItem::new(
-                pill_rect,
-                "NEXT",
-                9.5,
-                [0.44, 0.96, 0.78, 1.0],
-                TextAlign::Center,
-                TextWeight::Bold,
-            ));
-        }
-
         if let Some(time_val) = &item.value {
             dl.push_text(TextDrawItem::new(
-                Rect::new(row_rect.right() - 78.0, row_rect.y, 64.0, row_rect.height),
+                Rect::new(row_rect.right() - 90.0, row_rect.y, 80.0, row_rect.height),
                 time_val.clone(),
-                13.5,
-                if is_next {
-                    [0.44, 0.96, 0.78, 1.0]
-                } else if is_passed {
-                    theme.text_muted
-                } else {
-                    theme.text_secondary
-                },
+                type_scale::LABEL,
+                ink,
                 TextAlign::Right,
-                TextWeight::SemiBold,
+                weight,
             ));
         }
-
         hit_targets.push(WidgetHitTarget {
             rect: row_rect,
             action: item.action.clone(),
@@ -1587,20 +1531,19 @@ fn build_prayer_bento(
     }
 }
 
-fn prayer_time_icon(name: &str) -> (SfIconKind, [f32; 4]) {
+fn prayer_time_icon(name: &str) -> SfIconKind {
     let lower = name.to_ascii_lowercase();
-    if lower.contains("fajr") || lower.contains("subuh") {
-        (SfIconKind::PrayerMoon, [0.64, 0.78, 1.0, 1.0])
-    } else if lower.contains("sunrise") || lower.contains("syuruq") || lower.contains("shuruq") {
-        (SfIconKind::PrayerSunrise, [1.0, 0.78, 0.36, 1.0])
-    } else if lower.contains("dhuhr") || lower.contains("dzuhur") || lower.contains("zuhr") {
-        (SfIconKind::WeatherSun, [1.0, 0.86, 0.34, 1.0])
+    if lower.contains("dhuhr") || lower.contains("dzuhur") || lower.contains("zuhr") {
+        SfIconKind::WeatherSun
     } else if lower.contains("asr") || lower.contains("ashar") {
-        (SfIconKind::WeatherPartlyCloudy, [1.0, 0.68, 0.34, 1.0])
-    } else if lower.contains("maghrib") {
-        (SfIconKind::PrayerSunrise, [1.0, 0.50, 0.42, 1.0])
+        SfIconKind::WeatherPartlyCloudy
+    } else if ["sunrise", "syuruq", "shuruq", "maghrib"]
+        .iter()
+        .any(|n| lower.contains(n))
+    {
+        SfIconKind::PrayerSunrise
     } else {
-        (SfIconKind::PrayerMoon, [0.68, 0.74, 1.0, 1.0])
+        SfIconKind::PrayerMoon
     }
 }
 
@@ -1619,10 +1562,9 @@ fn build_games_grid_bento(
     const COLS: usize = 4;
     const MAX_VISIBLE_ROWS: usize = 3;
     const CELL_W: f32 = 81.0;
-    const CELL_H: f32 = 82.0;
+    const CELL_H: f32 = 90.0;
     const GAP: f32 = 8.0;
     let inner_w = W - PAD * 2.0; // 348.0
-    let accent = model.accent_rgba;
 
     let games: Vec<&PopupItem> = model
         .sections
@@ -1663,7 +1605,7 @@ fn build_games_grid_bento(
     dl.push_text(TextDrawItem::new(
         Rect::new(icon_rect.right() + 10.0, PAD + 2.0, inner_w - 48.0, 20.0),
         model.title.clone(),
-        15.5,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
@@ -1672,7 +1614,7 @@ fn build_games_grid_bento(
         dl.push_text(TextDrawItem::new(
             Rect::new(icon_rect.right() + 10.0, PAD + 22.0, inner_w - 48.0, 16.0),
             sub.clone(),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
@@ -1681,11 +1623,11 @@ fn build_games_grid_bento(
 
     if games.is_empty() {
         let empty_r = Rect::new(PAD, grid_top, inner_w, 64.0);
-        dl.push_solid(empty_r, theme.card_bg, BENTO_CARD_RADIUS);
+        dl.push_solid(empty_r, theme.card_bg, theme.card_radius);
         dl.push_text(TextDrawItem::new(
             empty_r,
             "No installed Steam or Epic games found",
-            12.0,
+            type_scale::BODY,
             theme.text_muted,
             TextAlign::Center,
             TextWeight::Medium,
@@ -1751,21 +1693,28 @@ fn build_games_grid_bento(
                 dl.push_text(TextDrawItem::new(
                     g_icon_rect,
                     monogram,
-                    17.0,
+                    type_scale::TITLE,
                     [1.0, 1.0, 1.0, 0.98],
                     TextAlign::Center,
                     TextWeight::Bold,
                 ));
             }
 
-            dl.push_text(TextDrawItem::new(
-                Rect::new(cell_rect.x + 2.0, g_icon_rect.bottom() + 5.0, cell_rect.width - 4.0, 18.0),
-                item.title.clone(),
-                10.5,
-                theme.text_primary,
-                TextAlign::Center,
-                TextWeight::Medium,
-            ));
+            for (line, text) in wrap_text(&item.title, 13, 2).into_iter().enumerate() {
+                dl.push_text(TextDrawItem::new(
+                    Rect::new(
+                        cell_rect.x + 1.0,
+                        g_icon_rect.bottom() + 5.0 + line as f32 * 14.0,
+                        cell_rect.width - 2.0,
+                        14.0,
+                    ),
+                    text,
+                    type_scale::CAPTION,
+                    theme.text_primary,
+                    TextAlign::Center,
+                    TextWeight::Medium,
+                ));
+            }
 
             hit_targets.push(WidgetHitTarget {
                 rect: cell_rect,
@@ -1774,37 +1723,14 @@ fn build_games_grid_bento(
         }
     }
 
-    // Footer button (Rescan Library)
-    if !model.footer_actions.is_empty() {
-        let fy = grid_top + grid_h + 12.0;
-        let btn_w = (inner_w - (model.footer_actions.len().saturating_sub(1) as f32 * 8.0))
-            / model.footer_actions.len() as f32;
-        for (i, btn) in model.footer_actions.iter().enumerate() {
-            let rect = Rect::new(PAD + i as f32 * (btn_w + 8.0), fy, btn_w, 34.0);
-            let hov = is_hovered(rect, cursor_local);
-            dl.push_solid(
-                rect,
-                if hov {
-                    with_alpha(accent, 0.30)
-                } else {
-                    theme.card_bg
-                },
-                10.0,
-            );
-            dl.push_text(TextDrawItem::new(
-                rect,
-                btn.label.clone(),
-                12.0,
-                theme.text_primary,
-                TextAlign::Center,
-                TextWeight::SemiBold,
-            ));
-            hit_targets.push(WidgetHitTarget {
-                rect,
-                action: btn.action.clone(),
-            });
-        }
-    }
+    push_footer_buttons(
+        &mut dl,
+        &mut hit_targets,
+        theme,
+        cursor_local,
+        Rect::new(PAD, grid_top + grid_h + 12.0, inner_w, 34.0),
+        &model.footer_actions,
+    );
 
     WidgetPopupLayout {
         draw_list: dl,
@@ -1840,7 +1766,6 @@ fn build_photo_gif_bento(
         220.0
     };
 
-    let accent = model.accent_rgba;
     let frame_y = PAD + HEADER_H + 10.0;
     let footer_y = frame_y + frame_h + 12.0;
     let total_h = footer_y + FOOTER_H + PAD;
@@ -1849,13 +1774,9 @@ fn build_photo_gif_bento(
     let mut hit_targets = Vec::new();
     push_obsidian_shell(&mut dl, w, total_h, theme);
 
-    // Top-right S / M / L size preset pills
-    let pill_w = 22.0;
-    let pill_h = 20.0;
-    let pill_gap = 4.0;
-    let pills_total_w = pill_w * 3.0 + pill_gap * 2.0;
-    let pills_x = w - PAD - pills_total_w;
-    let pills_y = PAD + 2.0;
+    // Top-right S / M / L segmented control
+    let seg = Rect::new(w - PAD - 88.0, PAD, 88.0, 26.0);
+    dl.push_solid(seg, theme.fill(0.10), seg.height * 0.5);
     let active_idx = if w < 300.0 {
         0
     } else if w > 390.0 {
@@ -1865,28 +1786,19 @@ fn build_photo_gif_bento(
     };
     let presets = [("S", "size_s"), ("M", "size_m"), ("L", "size_l")];
     for (idx, (label, cmd)) in presets.iter().enumerate() {
-        let pr = Rect::new(
-            pills_x + idx as f32 * (pill_w + pill_gap),
-            pills_y,
-            pill_w,
-            pill_h,
-        );
-        let hov = is_hovered(pr, cursor_local);
+        let pr = Rect::new(seg.x + 2.0 + idx as f32 * 28.0, seg.y + 2.0, 28.0, 22.0);
         let is_active = idx == active_idx;
-        let bg = if is_active {
-            with_alpha(accent, 0.38)
-        } else if hov {
-            theme.card_hover_bg
-        } else {
-            theme.card_bg
-        };
-        dl.push_solid(pr, bg, 6.0);
+        if is_active {
+            dl.push_solid(pr, theme.thumb(), pr.height * 0.5);
+        } else if is_hovered(pr, cursor_local) {
+            dl.push_solid(pr, theme.fill(0.07), pr.height * 0.5);
+        }
         dl.push_text(TextDrawItem::new(
             pr,
             *label,
-            10.0,
+            type_scale::BODY,
             if is_active {
-                [1.0, 1.0, 1.0, 1.0]
+                theme.text_primary
             } else {
                 theme.text_secondary
             },
@@ -1899,28 +1811,31 @@ fn build_photo_gif_bento(
         });
     }
 
-    // Header: Title + subtitle
-    let header_text_w = (pills_x - PAD - 8.0).max(90.0);
+    // Header: title, plus the file name once there is one (the empty frame explains itself)
+    let is_empty_media = model
+        .subtitle
+        .as_deref()
+        .is_none_or(|s| s.starts_with("Choose a photo"));
+    let header_text_w = (seg.x - PAD - 8.0).max(90.0);
     dl.push_text(TextDrawItem::new(
-        Rect::new(PAD, PAD, header_text_w, 19.0),
+        Rect::new(PAD + 2.0, PAD, header_text_w, if is_empty_media { 26.0 } else { 19.0 }),
         model.title.clone(),
-        15.0,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
     ));
-    if let Some(sub) = &model.subtitle {
+    if let Some(sub) = model.subtitle.as_ref().filter(|_| !is_empty_media) {
         dl.push_text(TextDrawItem::new(
-            Rect::new(PAD, PAD + 20.0, frame_w, 15.0),
+            Rect::new(PAD + 2.0, PAD + 20.0, header_text_w, 16.0),
             sub.clone(),
-            11.0,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
         ));
     }
 
-    // Clean Liquid Glass rounded 14px display frame
     let frame_rect = Rect::new(PAD, frame_y, frame_w, frame_h);
     let frame_hov = is_hovered(frame_rect, cursor_local);
     dl.push_solid(
@@ -1932,91 +1847,34 @@ fn build_photo_gif_bento(
         },
         FRAME_RADIUS,
     );
-    let is_empty_media = model
-        .subtitle
-        .as_deref()
-        .is_none_or(|s| s.starts_with("Choose a photo"));
     if is_empty_media {
         dl.push_text(TextDrawItem::new(
             frame_rect.inset(16.0, 0.0),
-            "Drop or choose a Photo / GIF",
-            12.0,
-            theme.text_muted,
+            "Drop a photo or GIF here",
+            type_scale::LABEL,
+            theme.text_secondary,
             TextAlign::Center,
             TextWeight::Medium,
         ));
     }
 
-    // Footer buttons: Choose Photo / GIF (wider primary) + Clear
-    let buttons = &model.footer_actions;
-    if !buttons.is_empty() {
-        let gap = 8.0;
-        if buttons.len() == 2 {
-            let clear_w = (frame_w * 0.28).clamp(64.0, 92.0);
-            let choose_w = frame_w - clear_w - gap;
-            let widths = [choose_w, clear_w];
-            let mut bx = PAD;
-            for (btn, bw) in buttons.iter().zip(widths) {
-                let rect = Rect::new(bx, footer_y, bw, FOOTER_H);
-                let hov = is_hovered(rect, cursor_local);
-                let bg = if btn.primary {
-                    if hov {
-                        with_alpha(accent, 0.52)
-                    } else {
-                        with_alpha(accent, 0.34)
-                    }
-                } else if hov {
-                    theme.card_hover_bg
-                } else {
-                    theme.card_bg
-                };
-                dl.push_solid(rect, bg, FOOTER_H * 0.5);
-                dl.push_text(TextDrawItem::new(
-                    rect.inset(6.0, 0.0),
-                    btn.label.clone(),
-                    11.5,
-                    theme.text_primary,
-                    TextAlign::Center,
-                    TextWeight::SemiBold,
-                ));
-                hit_targets.push(WidgetHitTarget {
-                    rect,
-                    action: btn.action.clone(),
-                });
-                bx += bw + gap;
-            }
-        } else {
-            let btn_w = (frame_w - gap * (buttons.len().saturating_sub(1) as f32))
-                / buttons.len() as f32;
-            for (i, btn) in buttons.iter().enumerate() {
-                let rect = Rect::new(PAD + i as f32 * (btn_w + gap), footer_y, btn_w, FOOTER_H);
-                let hov = is_hovered(rect, cursor_local);
-                let bg = if btn.primary {
-                    if hov {
-                        with_alpha(accent, 0.52)
-                    } else {
-                        with_alpha(accent, 0.34)
-                    }
-                } else if hov {
-                    theme.card_hover_bg
-                } else {
-                    theme.card_bg
-                };
-                dl.push_solid(rect, bg, FOOTER_H * 0.5);
-                dl.push_text(TextDrawItem::new(
-                    rect.inset(6.0, 0.0),
-                    btn.label.clone(),
-                    11.5,
-                    theme.text_primary,
-                    TextAlign::Center,
-                    TextWeight::SemiBold,
-                ));
-                hit_targets.push(WidgetHitTarget {
-                    rect,
-                    action: btn.action.clone(),
-                });
-            }
+    // Choose (wide, primary) + Clear
+    if let [choose, clear] = model.footer_actions.as_slice() {
+        let clear_w = (frame_w * 0.28).clamp(64.0, 92.0);
+        let choose_w = frame_w - clear_w - 8.0;
+        for (btn, x, bw) in [(choose, PAD, choose_w), (clear, PAD + choose_w + 8.0, clear_w)] {
+            let rect = Rect::new(x, footer_y, bw, FOOTER_H);
+            push_button(&mut dl, &mut hit_targets, theme, cursor_local, rect, btn);
         }
+    } else {
+        push_footer_buttons(
+            &mut dl,
+            &mut hit_targets,
+            theme,
+            cursor_local,
+            Rect::new(PAD, footer_y, frame_w, FOOTER_H),
+            &model.footer_actions,
+        );
     }
 
     WidgetPopupLayout {
@@ -2033,6 +1891,24 @@ fn build_photo_gif_bento(
 // 5. SHELF / CLIPBOARD / WORKSPACES / GENERIC BENTO LAYOUT (width 380)
 // ============================================================================
 
+/// Equal-width pill buttons filling `row`.
+fn push_footer_buttons(
+    dl: &mut PopupDrawList,
+    hit_targets: &mut Vec<WidgetHitTarget>,
+    theme: &PopupTheme,
+    cursor_local: Option<[f32; 2]>,
+    row: Rect,
+    buttons: &[PopupButton],
+) {
+    const GAP: f32 = 8.0;
+    let count = buttons.len() as f32;
+    let btn_w = (row.width - GAP * (count - 1.0)) / count;
+    for (idx, btn) in buttons.iter().enumerate() {
+        let rect = Rect::new(row.x + idx as f32 * (btn_w + GAP), row.y, btn_w, row.height);
+        push_button(dl, hit_targets, theme, cursor_local, rect, btn);
+    }
+}
+
 fn build_generic_bento(
     model: &WidgetPopupModel,
     theme: &PopupTheme,
@@ -2040,44 +1916,63 @@ fn build_generic_bento(
     scroll_offset: f32,
 ) -> WidgetPopupLayout {
     const PAD: f32 = 18.0;
-    const CARD_GAP: f32 = 10.0;
+    const LABEL_H: f32 = 22.0;
+    const SECTION_GAP: f32 = 14.0;
+    const BTN_H: f32 = 36.0;
     let w = model.width_logical.clamp(380.0, 440.0);
     let inner_w = (w - PAD * 2.0).max(200.0);
     let accent = model.accent_rgba;
+    let is_tray = model.widget_id == "tray_apps";
+    let row_height = |item: &PopupItem| {
+        if (item.subtitle.is_some() && !is_tray) || item.progress.is_some() {
+            50.0
+        } else {
+            40.0
+        }
+    };
 
-    let total_items: usize = model.sections.iter().map(|s| s.items.len()).sum();
-
-    // First pass: measure total content height cleanly with generous spacing
-    let viewport_top = PAD + 44.0 + 14.0;
+    // First pass: content height, and where each row ends (for snapping the viewport)
+    let sections: Vec<&PopupSection> =
+        model.sections.iter().filter(|s| !s.items.is_empty()).collect();
+    let viewport_top = PAD + 40.0 + 16.0;
     let mut content_h = 0.0f32;
-    for sec in &model.sections {
+    let mut row_ends = Vec::new();
+    for (idx, sec) in sections.iter().enumerate() {
+        if idx > 0 {
+            content_h += SECTION_GAP;
+        }
         if sec.title.is_some() {
-            content_h += 20.0;
+            content_h += LABEL_H;
         }
+        content_h += GROUP_INSET;
         for item in &sec.items {
-            let row_h = if item.subtitle.is_some() || item.progress.is_some() {
-                52.0
-            } else {
-                46.0
-            };
-            content_h += row_h + CARD_GAP;
+            content_h += row_height(item);
+            row_ends.push(content_h + GROUP_INSET);
         }
-        content_h += 4.0;
+        content_h += GROUP_INSET;
     }
-    let footer_block_h = if model.footer_actions.is_empty() {
+    if sections.is_empty() {
+        content_h = 72.0;
+    }
+
+    let footer_h = if model.footer_actions.is_empty() {
         0.0
     } else {
-        54.0 // 10px divider gap + 8px gap + 36px button height
+        SECTION_GAP + BTN_H
     };
-    let h = (viewport_top + content_h + footer_block_h + PAD)
-        .clamp(180.0, model.max_height_logical.max(480.0));
-    let footer_reserve = if model.footer_actions.is_empty() {
-        PAD
+    let max_viewport_h =
+        model.max_height_logical.max(480.0) - viewport_top - footer_h - PAD;
+    // Never open on half a row: the viewport ends where a whole row does.
+    let viewport_h = if content_h <= max_viewport_h {
+        content_h
     } else {
-        PAD + footer_block_h
+        row_ends
+            .into_iter()
+            .filter(|end| *end <= max_viewport_h)
+            .fold(40.0, f32::max)
     };
-    let max_y = (h - footer_reserve).max(viewport_top);
-    let viewport_h = (max_y - viewport_top).max(40.0);
+    let max_y = viewport_top + viewport_h;
+    let h = max_y + footer_h + PAD;
     let max_scroll = (content_h - viewport_h).max(0.0);
     let scroll = scroll_offset.clamp(0.0, max_scroll);
 
@@ -2085,254 +1980,208 @@ fn build_generic_bento(
     let mut hit_targets = Vec::new();
     push_obsidian_shell(&mut dl, w, h, theme);
 
-    // Header: 36px glossy IosIconKind + bold title + subtitle + right status badge
-    let icon_rect = Rect::new(PAD, PAD + 4.0, 36.0, 36.0);
-    let icon_kind = widget_ios_icon(&model.widget_id);
-
-    let badge_text = if model.widget_id == "workspace" {
-        if total_items == 1 {
-            "1 desktop".to_string()
-        } else {
-            format!("{total_items} desktops")
-        }
-    } else if total_items == 1 {
-        "1 item".to_string()
-    } else {
-        format!("{total_items} items")
-    };
-    let badge_w = (badge_text.len() as f32 * 6.8 + 18.0).clamp(58.0, 96.0);
-    let badge_rect = Rect::new(w - PAD - badge_w, PAD + 10.0, badge_w, 24.0);
-    dl.push_solid(badge_rect, with_alpha(accent, 0.16), 12.0);
-    dl.push_text(TextDrawItem::new(
-        badge_rect,
-        badge_text,
-        10.5,
-        lift_color(accent, 0.35, 1.0),
-        TextAlign::Center,
-        TextWeight::SemiBold,
-    ));
-
+    let icon_rect = Rect::new(PAD, PAD + 2.0, 36.0, 36.0);
     let title_x = icon_rect.right() + 12.0;
-    let title_w = (badge_rect.x - title_x - 10.0).max(110.0);
+    let title_w = w - PAD - title_x;
     dl.push_text(TextDrawItem::new(
-        Rect::new(title_x, PAD + 3.0, title_w, 22.0),
+        Rect::new(title_x, PAD, title_w, if model.subtitle.is_some() { 22.0 } else { 40.0 }),
         model.title.clone(),
-        15.5,
+        type_scale::TITLE,
         theme.text_primary,
         TextAlign::Left,
         TextWeight::SemiBold,
     ));
     if let Some(sub) = &model.subtitle {
         dl.push_text(TextDrawItem::new(
-            Rect::new(title_x, PAD + 25.0, title_w, 16.0),
+            Rect::new(title_x, PAD + 22.0, title_w, 17.0),
             sub.clone(),
-            11.5,
+            type_scale::BODY,
             theme.text_secondary,
             TextAlign::Left,
             TextWeight::Regular,
         ));
     }
 
-    // Sections + Interactive 14px Bento Cards (46px/52px tall, 10px gap), shifted by smooth scroll
-    let mut y = viewport_top - scroll;
+    if sections.is_empty() {
+        let empty = Rect::new(PAD, viewport_top, inner_w, content_h);
+        dl.push_solid(empty, theme.card_bg, theme.card_radius);
+        dl.push_text(TextDrawItem::new(
+            empty,
+            "Nothing here yet",
+            type_scale::LABEL,
+            theme.text_secondary,
+            TextAlign::Center,
+            TextWeight::Medium,
+        ));
+    }
 
-    for sec in &model.sections {
+    // One soft group per section; its rows are bare until hovered
+    let mut y = viewport_top - scroll;
+    for sec in sections {
         if let Some(sec_title) = &sec.title {
-            if y >= viewport_top - 2.0 && y + 15.0 <= max_y + 2.0 {
-                dl.push_text(TextDrawItem::new(
-                    Rect::new(PAD + 2.0, y, inner_w, 15.0),
-                    sec_title.to_uppercase(),
-                    10.0,
-                    theme.text_muted,
-                    TextAlign::Left,
-                    TextWeight::SemiBold,
-                ));
+            if y >= viewport_top - 2.0 && y + LABEL_H <= max_y {
+                push_section_label(
+                    &mut dl,
+                    theme,
+                    Rect::new(PAD + 4.0, y, inner_w, 16.0),
+                    sec_title,
+                );
             }
-            y += 20.0;
+            y += LABEL_H;
         }
 
+        let rows_h: f32 = sec.items.iter().map(row_height).sum();
+        let group_bottom = y + rows_h + GROUP_INSET * 2.0;
+        let (top, bottom) = (y.max(viewport_top), group_bottom.min(max_y));
+        if bottom - top > GROUP_INSET * 2.0 {
+            dl.push_solid(
+                Rect::new(PAD, top, inner_w, bottom - top),
+                theme.card_bg,
+                theme.card_radius.min((bottom - top) * 0.5),
+            );
+        }
+        y += GROUP_INSET;
+
         for item in &sec.items {
-            let row_h = if item.subtitle.is_some() || item.progress.is_some() {
-                52.0
-            } else {
-                46.0
-            };
-            if y < viewport_top - 4.0 || y + row_h > max_y + 4.0 {
-                y += row_h + CARD_GAP;
+            let row_h = row_height(item);
+            let row_rect = Rect::new(PAD + GROUP_INSET, y, inner_w - GROUP_INSET * 2.0, row_h);
+            y += row_h;
+            if row_rect.y < viewport_top - 4.0 || row_rect.bottom() > max_y + 4.0 {
                 continue;
             }
 
-            let row_rect = Rect::new(PAD, y, inner_w, row_h);
-
-            // Compute optional secondary action button rect first so card hover respects nested hover
             let sec_btn_rect = item.secondary_action.as_ref().map(|btn| {
-                let bw = (btn.label.len() as f32 * 6.8 + 18.0).clamp(58.0, 82.0);
-                let bh = 26.0;
-                Rect::new(
-                    row_rect.right() - bw - 10.0,
-                    row_rect.center_y() - bh * 0.5,
-                    bw,
-                    bh,
-                )
+                let bw = (btn.label.len() as f32 * 7.0 + 18.0).clamp(44.0, 82.0);
+                Rect::new(row_rect.right() - bw - 4.0, row_rect.center_y() - 13.0, bw, 26.0)
             });
             let sec_btn_hov = sec_btn_rect.is_some_and(|r| is_hovered(r, cursor_local));
-            let card_hov = is_hovered(row_rect, cursor_local) && !sec_btn_hov;
+            let row_hov = is_hovered(row_rect, cursor_local) && !sec_btn_hov;
+            let active_space = model.widget_id == "workspace"
+                && (item.pinned || item.accent_rgba.is_some());
+            push_row_fill(&mut dl, theme, row_rect, row_hov, active_space);
 
-            let is_highlighted = item.pinned || item.accent_rgba.is_some();
-            let card_bg = if card_hov {
-                theme.card_hover_bg
-            } else if is_highlighted {
-                with_alpha(item.accent_rgba.unwrap_or(accent), 0.12)
-            } else {
-                theme.card_bg
-            };
-
-            dl.push_solid(row_rect, card_bg, BENTO_CARD_RADIUS);
-
-            // Reserve right-side space for secondary action button, badge, and value
-            let mut right_edge = row_rect.right() - 12.0;
+            // Reserve right-side space for the secondary action, badge and value
+            let mut right_edge = row_rect.right() - 11.0;
 
             if let (Some(sec_btn), Some(btn_rect)) = (&item.secondary_action, sec_btn_rect) {
-                dl.push_solid(
-                    btn_rect,
-                    if sec_btn_hov {
-                        theme.card_hover_bg
-                    } else {
-                        [1.0, 1.0, 1.0, 0.08]
-                    },
-                    btn_rect.height * 0.5,
-                );
+                if sec_btn_hov {
+                    dl.push_solid(btn_rect, theme.fill(0.14), btn_rect.height * 0.5);
+                }
                 dl.push_text(TextDrawItem::new(
                     btn_rect,
                     sec_btn.label.clone(),
-                    10.5,
-                    theme.text_primary,
+                    type_scale::BODY,
+                    if sec_btn_hov {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
                     TextAlign::Center,
-                    TextWeight::SemiBold,
+                    TextWeight::Medium,
                 ));
-                right_edge = btn_rect.x - 8.0;
+                right_edge = btn_rect.x - 6.0;
             }
 
             if let Some(badge) = &item.badge {
-                let bw = (badge.len() as f32 * 6.8 + 16.0).clamp(42.0, 74.0);
-                let bh = 22.0;
-                let badge_r = Rect::new(right_edge - bw, row_rect.center_y() - bh * 0.5, bw, bh);
-                let b_accent = item.accent_rgba.unwrap_or(accent);
-                dl.push_solid(badge_r, with_alpha(b_accent, 0.22), 11.0);
+                let bw = badge.len() as f32 * 7.0 + 4.0;
                 dl.push_text(TextDrawItem::new(
-                    badge_r,
+                    Rect::new(right_edge - bw, row_rect.y, bw, row_rect.height),
                     badge.clone(),
-                    9.5,
-                    lift_color(b_accent, 0.35, 1.0),
-                    TextAlign::Center,
-                    TextWeight::Bold,
+                    type_scale::BODY,
+                    match item.accent_rgba {
+                        Some(c) if !active_space => theme.hue(c),
+                        _ => theme.text_muted,
+                    },
+                    TextAlign::Right,
+                    TextWeight::Medium,
                 ));
-                right_edge = badge_r.x - 8.0;
+                right_edge -= bw + 8.0;
             }
 
-            if let Some(val) = &item.value {
+            // Every tray row would say "Open"; clicking a row already does that
+            if let Some(val) = item.value.as_ref().filter(|_| !is_tray) {
                 let vw = 88.0;
                 dl.push_text(TextDrawItem::new(
                     Rect::new(right_edge - vw, row_rect.y, vw, row_rect.height),
                     val.clone(),
-                    12.0,
-                    item.accent_rgba.unwrap_or(theme.text_secondary),
+                    type_scale::BODY,
+                    item.accent_rgba.map_or(theme.text_secondary, |c| theme.hue(c)),
                     TextAlign::Right,
                     TextWeight::SemiBold,
                 ));
                 right_edge -= vw + 8.0;
             }
 
-            let mut text_left = row_rect.x + 14.0;
+            let mut text_left = row_rect.x + 10.0;
             if model.widget_id == "workspace" {
-                let badge_cx = row_rect.x + 22.0;
-                let badge_cy = row_rect.center_y();
-                let active_space = item.pinned || item.accent_rgba.is_some();
+                let (cx, cy) = (row_rect.x + 22.0, row_rect.center_y());
                 dl.push_circle(
-                    badge_cx,
-                    badge_cy,
-                    12.0,
+                    cx,
+                    cy,
+                    13.0,
                     if active_space {
-                        [0.04, 0.52, 1.0, 0.90]
+                        theme.accent
                     } else {
-                        [1.0, 1.0, 1.0, 0.10]
+                        theme.fill(0.10)
                     },
                 );
                 dl.push_icon(
-                    Rect::new(badge_cx - 7.5, badge_cy - 7.5, 15.0, 15.0),
+                    Rect::new(cx - 7.5, cy - 7.5, 15.0, 15.0),
                     SfIconKind::Monitor,
                     if active_space {
-                        [1.0, 1.0, 1.0, 1.0]
+                        on_color(theme.accent)
                     } else {
                         theme.text_secondary
                     },
                 );
-                text_left = row_rect.x + 42.0;
-            } else if model.widget_id == "tray_apps" {
-                let icon_rect = Rect::new(
-                    row_rect.x + 10.0,
-                    row_rect.center_y() - 11.0,
-                    22.0,
-                    22.0,
-                );
+                text_left = row_rect.x + 45.0;
+            } else if is_tray {
+                let icon_rect =
+                    Rect::new(row_rect.x + 9.0, row_rect.center_y() - 12.0, 24.0, 24.0);
                 if let Some(exe_path) = item.subtitle.as_deref().filter(|p| !p.is_empty()) {
                     dl.push_app_icon(icon_rect, item.title.clone(), exe_path.to_string(), 5.0);
                 } else {
-                    dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Settings, theme.text_secondary);
+                    dl.push_icon(icon_rect.inset(4.0, 4.0), SfIconKind::Settings, theme.text_secondary);
                 }
-                text_left = row_rect.x + 40.0;
+                text_left = row_rect.x + 43.0;
             }
-            let show_subtitle = item.subtitle.is_some() && model.widget_id != "tray_apps";
+
+            let sub = item.subtitle.as_ref().filter(|_| !is_tray);
             let text_w = (right_edge - text_left).max(70.0);
-            if show_subtitle || item.progress.is_some() {
+            let (title_y, title_h) = match (sub.is_some(), item.progress.is_some()) {
+                (false, false) => (row_rect.y, row_rect.height),
+                (true, true) => (row_rect.y + 3.0, 18.0),
+                _ => (row_rect.y + 7.0, 18.0),
+            };
+            dl.push_text(TextDrawItem::new(
+                Rect::new(text_left, title_y, text_w, title_h),
+                item.title.clone(),
+                type_scale::LABEL,
+                theme.text_primary,
+                TextAlign::Left,
+                TextWeight::Medium,
+            ));
+            if let Some(sub) = sub {
                 dl.push_text(TextDrawItem::new(
-                    Rect::new(text_left, row_rect.y + 8.0, text_w, 18.0),
-                    item.title.clone(),
-                    13.0,
-                    theme.text_primary,
+                    Rect::new(text_left, title_y + title_h + 1.0, text_w, 16.0),
+                    sub.clone(),
+                    type_scale::BODY,
+                    theme.text_secondary,
                     TextAlign::Left,
-                    TextWeight::Medium,
-                ));
-            } else {
-                dl.push_text(TextDrawItem::new(
-                    Rect::new(text_left, row_rect.y, text_w, row_rect.height),
-                    item.title.clone(),
-                    13.0,
-                    theme.text_primary,
-                    TextAlign::Left,
-                    TextWeight::Medium,
+                    TextWeight::Regular,
                 ));
             }
-
-            if show_subtitle {
-                if let Some(sub) = &item.subtitle {
-                    dl.push_text(TextDrawItem::new(
-                        Rect::new(text_left, row_rect.y + 28.0, text_w, 16.0),
-                        sub.clone(),
-                        11.0,
-                        theme.text_secondary,
-                        TextAlign::Left,
-                        TextWeight::Regular,
-                    ));
-                }
-            }
-
             if let Some(prog) = item.progress {
                 push_progress_bar(
                     &mut dl,
-                    Rect::new(
-                        text_left,
-                        row_rect.bottom() - 9.0,
-                        (inner_w - 28.0).max(40.0),
-                        4.0,
-                    ),
+                    theme,
+                    Rect::new(text_left, row_rect.bottom() - 9.0, row_rect.right() - 11.0 - text_left, 4.0),
                     prog,
                     item.accent_rgba.unwrap_or(accent),
-                    0.30,
                 );
             }
 
-            // Push parent card hit target first, then nested secondary action target on top
+            // Push the row first, then its nested secondary action on top
             hit_targets.push(WidgetHitTarget {
                 rect: row_rect,
                 action: item.action.clone(),
@@ -2343,61 +2192,23 @@ fn build_generic_bento(
                     action: sec_btn.action.clone(),
                 });
             }
-
-            y += row_h + CARD_GAP;
         }
-        y += 4.0;
+        y += GROUP_INSET + SECTION_GAP;
     }
 
-    // Evenly spaced pill footer buttons with generous 18px bottom margin
-    if !model.footer_actions.is_empty() {
-        let count = model.footer_actions.len() as f32;
-        let gap = 10.0;
-        let btn_h = 36.0;
-        let btn_w = ((inner_w - gap * (count - 1.0)) / count).max(64.0);
-        let btn_y = h - PAD - btn_h;
-
-        dl.push_solid(
-            Rect::new(PAD, btn_y - 10.0, inner_w, 1.0),
-            [1.0, 1.0, 1.0, 0.10],
-            0.5,
-        );
-
-        for (idx, btn) in model.footer_actions.iter().enumerate() {
-            let bx = PAD + idx as f32 * (btn_w + gap);
-            let rect = Rect::new(bx, btn_y, btn_w, btn_h);
-            let hov = is_hovered(rect, cursor_local);
-            let bg = if btn.primary {
-                if hov {
-                    with_alpha(accent, 0.52)
-                } else {
-                    with_alpha(accent, 0.32)
-                }
-            } else if hov {
-                theme.card_hover_bg
-            } else {
-                theme.card_bg
-            };
-            dl.push_solid(rect, bg, btn_h * 0.5);
-            dl.push_text(TextDrawItem::new(
-                rect.inset(8.0, 0.0),
-                btn.label.clone(),
-                12.0,
-                theme.text_primary,
-                TextAlign::Center,
-                TextWeight::SemiBold,
-            ));
-            hit_targets.push(WidgetHitTarget {
-                rect,
-                action: btn.action.clone(),
-            });
-        }
-    }
+    push_footer_buttons(
+        &mut dl,
+        &mut hit_targets,
+        theme,
+        cursor_local,
+        Rect::new(PAD, h - PAD - BTN_H, inner_w, BTN_H),
+        &model.footer_actions,
+    );
 
     WidgetPopupLayout {
         draw_list: dl,
         hit_targets,
-        hero_icon: Some((icon_rect, icon_kind)),
+        hero_icon: Some((icon_rect, widget_ios_icon(&model.widget_id))),
         use_media_album_art_rect: None,
         photo_gif_rect: None,
         max_scroll,
@@ -2444,7 +2255,7 @@ mod tests {
     }
 
     #[test]
-    fn media_bento_460px_horizontal_player_and_detached_layout() {
+    fn media_bento_horizontal_player_and_detached_layout() {
         let mut mw = MediaWidget::default();
         mw.track = MediaTrack {
             title: "Midnight City".into(),
@@ -2463,10 +2274,10 @@ mod tests {
         let theme = PopupTheme::default();
         let layout = build_widget_bento_layout(&model, &theme, None);
 
-        assert_eq!(layout.draw_list.size[0], 460.0);
+        assert_eq!(layout.draw_list.size, [540.0, 200.0]);
         let art = layout.use_media_album_art_rect.expect("album art rect");
-        assert_eq!(art.width, 54.0);
-        assert_eq!(art.height, 54.0);
+        assert_eq!(art.width, 72.0);
+        assert_eq!(art.height, 72.0);
 
         // Borderless vector transport glyphs + PopOut button
         let icon_kinds: Vec<SfIconKind> = layout.draw_list.icons.iter().map(|i| i.kind).collect();
@@ -2475,16 +2286,16 @@ mod tests {
         assert!(icon_kinds.contains(&SfIconKind::MediaNext));
         assert!(icon_kinds.contains(&SfIconKind::PopOut));
 
-        // Active lyric rendered at 17px Bold pure white
+        // Active lyric is the largest, boldest line in the primary text color
         let active_lyric = layout
             .draw_list
             .texts
             .iter()
-            .find(|t| t.text == "Waiting for a ride in the dark")
+            .find(|t| t.text.starts_with("Waiting for a ride in"))
             .expect("active lyric text");
-        assert_eq!(active_lyric.font_size, 17.0);
+        assert_eq!(active_lyric.font_size, type_scale::TITLE);
         assert_eq!(active_lyric.weight, TextWeight::Bold);
-        assert_eq!(active_lyric.color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(active_lyric.color, theme.text_primary);
 
         // Zero inner borders (only outer shell quad has border_width == 1.0)
         assert_eq!(layout.draw_list.quads[0].border_width, 1.0);
@@ -2503,14 +2314,102 @@ mod tests {
         assert!(actions.contains(&&WidgetAction::Trigger("next".into())));
         assert!(actions.contains(&&WidgetAction::Trigger("toggle_detach".into())));
 
-        // Detached floating layout shares the 460px Dynamic Island split architecture + CloseX button
+        // Detached floating layout shares the split architecture + CloseX button
         let detached = build_detached_media_layout(&model, &theme, None);
-        assert_eq!(detached.draw_list.size[0], 460.0);
+        assert_eq!(detached.draw_list.size, [540.0, 200.0]);
         assert!(detached
             .hit_targets
             .iter()
             .any(|t| t.action == WidgetAction::Trigger("toggle_detach".into())));
         assert_every_target_hits_its_action(&detached);
+    }
+
+    #[test]
+    fn title_artist_and_album_are_shown_in_full() {
+        use crate::text::{FontPreference, FontWeight, TextRasterizer, TextStyle};
+        let mut text = TextRasterizer::new().expect("text");
+        for (title, artist, album) in [
+            ("Midnight City", "M83", "Hurry Up, We're Dreaming"),
+            (
+                "Can't Stop the Feeling! (Original Song from DreamWorks Animation's \"TROLLS\")",
+                "Justin Timberlake, Anna Kendrick & Gwen Stefani",
+                "TROLLS (Original Motion Picture Soundtrack)",
+            ),
+            ("夢ならばどれほどよかったでしょう", "米津玄師", "STRAY SHEEP"),
+        ] {
+            let sub = format!("{artist} — {album}");
+            // Both player sizes: with and without lyrics.
+            for (width, height) in [(182.0, 100.0), (218.0, 84.0)] {
+                let rows = fit_track(title, &sub, width, height);
+                let squash = |s: &str| s.replace(' ', "");
+                let all: String = rows.iter().map(|r| r.0.as_str()).collect();
+                assert_eq!(squash(&all), squash(&format!("{title}{artist}{album}")));
+                let used: f32 = rows.iter().map(|r| track_line_h(r.1)).sum();
+                assert!(used <= height, "{title}: {used} of {height}");
+                for font in [
+                    FontPreference::Geist,
+                    FontPreference::PlusJakartaSans,
+                    FontPreference::SfProAuto,
+                    FontPreference::SegoeUi,
+                ] {
+                    text.set_font_preference(font);
+                    for (line, size, is_title) in &rows {
+                        let weight = if *is_title { FontWeight::Bold } else { FontWeight::Regular };
+                        let (w, _) = text.measure(line, &TextStyle::new(*size).weight(weight));
+                        assert!(w <= width, "{line} is {w} wide in {font:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lyrics_wrap_in_full_and_no_line_is_wider_than_its_column() {
+        use crate::text::{FontPreference, FontWeight, TextRasterizer, TextStyle};
+        let lines = [
+            "But I still remember every single word you whispered when WE WERE YOUNG, MAMMA MIA",
+            "Look and see her eyes, they glow",
+            "夢ならばどれほどよかったでしょう未だにあなたのことを夢にみる",
+            "Cinta ini membunuhku, dan aku tak pernah bisa melupakanmu sampai kapan pun juga",
+        ];
+        let items: Vec<PopupItem> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let mut item = PopupItem::new(format!("{i}"), *l, WidgetAction::Click);
+                item.badge = (i == 2).then(|| "NOW".to_string());
+                item
+            })
+            .collect();
+        let squash = |s: &str| s.replace(' ', "");
+        let mut text = TextRasterizer::new().expect("text");
+        for now in 0..lines.len() {
+            let mut items = items.clone();
+            for (i, item) in items.iter_mut().enumerate() {
+                item.badge = (i == now).then(|| "NOW".to_string());
+            }
+            let blocks = fit_lyrics(&items, 218.0, 132.0);
+            assert!(blocks.iter().any(|b| b.active && b.item.title == lines[now]));
+            let used = blocks.iter().map(LyricBlock::height).sum::<f32>()
+                + (blocks.len() - 1) as f32 * LYRIC_GAP;
+            assert!(used <= 132.0, "{used}");
+            for b in &blocks {
+                assert_eq!(squash(&b.lines.concat()), squash(&b.item.title));
+                for line in &b.lines {
+                    let weight = if b.active { FontWeight::Bold } else { FontWeight::Regular };
+                    for font in [
+                        FontPreference::Geist,
+                        FontPreference::PlusJakartaSans,
+                        FontPreference::SfProAuto,
+                        FontPreference::SegoeUi,
+                    ] {
+                        text.set_font_preference(font);
+                        let (w, _) = text.measure(line, &TextStyle::new(b.size).weight(weight));
+                        assert!(w <= 218.0, "{line} is {w} wide in {font:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2545,8 +2444,8 @@ mod tests {
             })
             .collect();
         model.sections = vec![
-            PopupSection::new(Some("HOURLY"), hourly),
-            PopupSection::new(Some("FORECAST"), forecast),
+            PopupSection::new(Some("Hourly"), hourly),
+            PopupSection::new(Some("Forecast"), forecast),
         ];
 
         let theme = PopupTheme::default();
@@ -2608,19 +2507,19 @@ mod tests {
         })
         .collect();
 
-        if !model.sections.iter().any(|s| s.title.as_deref() == Some("STORAGE")) {
+        if !model.sections.iter().any(|s| s.title.as_deref() == Some("Storage")) {
             model
                 .sections
-                .push(PopupSection::new(Some("STORAGE"), vec![c_drive, d_drive]));
+                .push(PopupSection::new(Some("Storage"), vec![c_drive, d_drive]));
         }
         if !model
             .sections
             .iter()
-            .any(|s| s.title.as_deref() == Some("TOP PROCESSES"))
+            .any(|s| s.title.as_deref() == Some("Top processes"))
         {
             model
                 .sections
-                .push(PopupSection::new(Some("TOP PROCESSES"), procs));
+                .push(PopupSection::new(Some("Top processes"), procs));
         }
         if !model
             .footer_actions
@@ -2786,17 +2685,13 @@ mod tests {
             idle_quad.color, hover_quad.color,
             "hovering a Bento target must change its quad fill color"
         );
-        assert_eq!(hover_quad.color, BENTO_HOVER_FILL);
+        assert_eq!(hover_quad.color, theme.fill(0.12));
     }
 
     #[test]
     fn all_popups_have_only_outer_shell_rim_and_zero_inner_borders() {
         let theme = PopupTheme::from_glass_config(&crate::DockGlassConfig::default());
-        assert_eq!(theme.surface_bg, [0.11, 0.12, 0.14, 0.78]);
-        assert_eq!(theme.card_bg, [1.0, 1.0, 1.0, 0.065]);
-        assert_eq!(theme.card_hover_bg, [1.0, 1.0, 1.0, 0.11]);
-        assert_eq!(theme.card_border, [1.0, 1.0, 1.0, 0.0]);
-        assert_eq!(theme.border_color, [1.0, 1.0, 1.0, 0.16]);
+        assert_eq!(theme.card_border[3], 0.0);
 
         let assert_zero_inner_borders = |name: &str, dl: &PopupDrawList| {
             assert!(!dl.quads.is_empty(), "{name}: expected outer shell quad");

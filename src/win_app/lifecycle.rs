@@ -294,6 +294,7 @@ pub fn run() -> Result<(), String> {
             hover_logical: None,
             expanded_hits: ExpandedHitTargets::default(),
             anim_timer_active: false,
+            island_hidden: false,
             start_time: Instant::now(),
             last_frame: Instant::now(),
             last_render_end: Instant::now(),
@@ -373,6 +374,7 @@ pub fn run() -> Result<(), String> {
             dock_art_cache: None,
             clock_ticks: 0,
             last_win_light_theme: None,
+            glass_over_light: None,
             dock_dnd_active: !settings.general.notch_alerts,
             applied_scenario: settings.general.scenario_profile.clone(),
             auto_gaming_prev_profile: None,
@@ -414,14 +416,11 @@ pub fn run() -> Result<(), String> {
         let _ = neux_dock::shell::register_emergency_hotkey(hwnd.0 as isize);
 
         // Show without stealing focus (when Island is enabled) and start 1-second clock timer.
-        let _ = ShowWindow(
-            hwnd,
-            if settings.general.island_enabled {
-                SW_SHOWNOACTIVATE
-            } else {
-                SW_HIDE
-            },
-        );
+        APP.with(|cell| {
+            if let Some(app) = cell.borrow_mut().as_mut() {
+                app.sync_island_visibility();
+            }
+        });
         let _ = SetTimer(hwnd, TIMER_CLOCK, CLOCK_TICK_MS, None);
 
         // Spawn background platform services.
@@ -775,6 +774,7 @@ unsafe extern "system" fn wnd_proc(
                         } else {
                             false
                         };
+                        let ink_changed = app.sample_glass_backdrop();
                         let clock_changed = app.refresh_clock();
                         let had_timer = app
                             .activities
@@ -823,6 +823,7 @@ unsafe extern "system" fn wnd_proc(
                         );
                         let needs_redraw = clock_changed
                             || theme_changed
+                            || ink_changed
                             || had_timer
                             || timer_fired
                             || pruned

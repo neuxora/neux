@@ -325,8 +325,17 @@ impl UiRenderer {
         self.textures.len()
     }
 
-    pub fn has_texture(&self, id: u64) -> bool {
-        self.textures.contains_key(&id)
+    /// Whether `id` is cached. A hit counts as a use, so uploads later in the same frame evict
+    /// older textures instead of this one.
+    pub fn has_texture(&mut self, id: u64) -> bool {
+        self.use_tick = self.use_tick.wrapping_add(1);
+        match self.textures.get_mut(&id) {
+            Some(entry) => {
+                entry.last_used_tick = self.use_tick;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Uploads or replaces a premultiplied RGBA8 texture in the bind-group cache.
@@ -578,5 +587,26 @@ impl UiRenderer {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_texture_survives_uploads_in_the_same_frame() {
+        let Ok(gpu) = GpuContext::new() else {
+            return;
+        };
+        let mut ui = UiRenderer::new(&gpu, wgpu::TextureFormat::Bgra8Unorm);
+        ui.set_max_cached_textures(16);
+        for id in 0..16 {
+            ui.upload_texture_bgra(&gpu, id, 1, 1, &[255; 4]);
+        }
+        assert!(ui.has_texture(0));
+        ui.upload_texture_bgra(&gpu, 16, 1, 1, &[255; 4]);
+        assert!(ui.has_texture(0));
+        assert!(!ui.has_texture(1));
     }
 }

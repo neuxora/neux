@@ -150,7 +150,7 @@ impl DockWidget for PrayerWidget {
                 );
                 item.value = Some(time_str);
                 if next_idx == Some(idx) {
-                    item.badge = Some("NEXT".into());
+                    item.badge = Some("Next".into());
                     item.accent_rgba = Some([0.30, 0.84, 0.66, 1.0]);
                 } else if p.minute_of_day <= self.current_minute_of_day {
                     item.subtitle = Some("Passed".into());

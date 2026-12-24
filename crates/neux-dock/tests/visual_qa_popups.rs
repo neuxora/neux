@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use neux_dock::icons::{self, IconCache};
 use neux_dock::ios_icons::{IosIconCache, IosIconKind};
-use neux_dock::popups::{
+use neux_dock::popups::{NotificationItem, NotificationsState, 
     build_detached_media_layout, build_widget_bento_layout, AudioOutputDevice, CalendarEvent,
     CalendarState, ContextMenuState, ContextMenuTarget, ControlCenterState, LaunchpadApp,
     LaunchpadState, PopupDrawList, PopupTheme, Rect as PopupRect, SpotlightItem, SpotlightState,
@@ -34,7 +34,7 @@ use neux_dock::{
     DockLiveWeather, HourlyForecastSlot,
 };
 use neux_glass_wgpu::{
-    glass_mode, render_frame_to_rgba, write_rgba_png, GlassExtendedParams, GlassRenderer,
+    render_frame_to_rgba, write_rgba_png, GlassRenderer,
     GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
 
@@ -79,7 +79,13 @@ impl QaRenderer {
         let sf_icons = SfIconRasterizer::new().expect("SfIconRasterizer::new() failed");
         let ios_icons = IosIconCache::new();
         let app_icons = IconCache::new(128);
-        let glass_cfg = DockGlassConfig::default();
+        // NEUX_VISUAL_QA_THEME=snow_solid renders another Dock theme, NEUX_VISUAL_QA_BRIGHT=1
+        // puts a bright desktop behind it.
+        let mut glass_cfg = DockGlassConfig::default();
+        if let Ok(id) = std::env::var("NEUX_VISUAL_QA_THEME") {
+            glass_cfg.theme = themes::preset_from_id(&id).expect("unknown Dock theme id");
+        }
+        glass_cfg.over_light = bright_desktop();
         let popup_theme = PopupTheme::from_glass_config(&glass_cfg);
         Self {
             gpu,
@@ -102,6 +108,8 @@ impl QaRenderer {
         album_art: Option<(PopupRect, u32, u32, &[u8])>,
         ambient: Option<AmbientPalette>,
     ) {
+        let mut dl = dl.clone();
+        dl.add_glass_rims(&self.popup_theme);
         let pad = POPUP_SHADOW_PAD;
         let panel_w = dl.size[0].max(64.0);
         let panel_h = dl.size[1].max(64.0);
@@ -109,46 +117,38 @@ impl QaRenderer {
         let win_h = (panel_h + pad * 2.0).round() as u32;
         let res_px = [win_w as f32, win_h as f32];
 
-        let palette = themes::palette_for(self.glass_cfg.theme);
-        let mut glass_params = themes::build_glass_params(
+        let mut wallpaper = wallpaper_rgba(win_w, win_h);
+        if bright_desktop() {
+            for c in wallpaper.chunks_mut(4).flat_map(|p| p[..3].iter_mut()) {
+                *c = 150 + (*c as u32 * 105 / 255) as u8;
+            }
+        }
+        // Shrunk like the real desktop backdrop.
+        let s = themes::backdrop_shrink(self.glass_cfg.theme) as u32;
+        let (sw, sh) = (win_w / s, win_h / s);
+        let mut small = Vec::with_capacity((sw * sh * 4) as usize);
+        for i in 0..sw * sh {
+            let (x, y) = (i % sw * s, i / sw * s);
+            for c in [2, 1, 0, 3] {
+                let sum: u32 = (0..s * s)
+                    .map(|k| wallpaper[(((y + k / s) * win_w + x + k % s) * 4 + c) as usize] as u32)
+                    .sum();
+                small.push((sum / (s * s)) as u8);
+            }
+        }
+        self.glass.upload_backdrop_bgra(&self.gpu, sw, sh, &small);
+        let (glass_params, extra) = themes::popup_material(
             &self.glass_cfg,
             res_px,
             [pad, pad],
             [panel_w, panel_h],
             self.popup_theme.corner_radius,
+            1.0,
+            true,
+            ambient,
         );
-        glass_params.tint_rgba = [0.11, 0.12, 0.14, 0.78];
-        glass_params.opacity = 0.78;
-        glass_params.rim_intensity = glass_params.rim_intensity.max(0.38);
-        let extra = if let Some(pal) = ambient {
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.24,
-                ambient_stop0: pal.primary,
-                ambient_stop1: pal.secondary,
-                ambient_stop2: pal.accent,
-                sheen_strength: palette.sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        } else {
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.10,
-                sheen_strength: palette.sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        };
 
-        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len() + 1);
-        solid_quads.push(
-            UiQuad::solid(
-                [pad, pad],
-                [panel_w, panel_h],
-                [0.0, 0.0, 0.0, 0.0],
-                self.popup_theme.corner_radius,
-            )
-            .with_border(1.0, [1.0, 1.0, 1.0, 0.14]),
-        );
+        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len());
         for (idx, q) in dl.quads.iter().enumerate() {
             if idx == 0 {
                 continue;
@@ -304,18 +304,22 @@ impl QaRenderer {
             SnapshotOptions::transparent(),
         )
         .unwrap_or_else(|e| panic!("render_frame_to_rgba({}) failed: {e}", path.display()));
-        let composited = composite_over_wallpaper_gradient(&fg_rgba, win_w, win_h);
+        let composited = composite_over(&fg_rgba, &wallpaper);
         write_rgba_png(path, win_w, win_h, &composited)
             .unwrap_or_else(|e| panic!("write_rgba_png({}) failed: {e}", path.display()));
     }
 }
 
-/// Composites a straight-alpha RGBA8 popup frame over a realistic colorful macOS/Lucent
-/// aurora gradient desktop wallpaper so visual QA verifies true smoked-obsidian translucency.
-fn composite_over_wallpaper_gradient(fg_rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+fn bright_desktop() -> bool {
+    std::env::var_os("NEUX_VISUAL_QA_BRIGHT").is_some()
+}
+
+/// Colorful aurora gradient standing in for the desktop behind a popup.
+fn wallpaper_rgba(w: u32, h: u32) -> Vec<u8> {
     let mut out = vec![0u8; (w * h * 4) as usize];
     let wf = w.max(1) as f32;
     let hf = h.max(1) as f32;
+    let showcase = std::env::var_os("NEUX_VISUAL_QA_SHOWCASE").is_some();
     for y in 0..h {
         let fy = y as f32 / hf;
         for x in 0..w {
@@ -346,16 +350,50 @@ fn composite_over_wallpaper_gradient(fg_rgba: &[u8], w: u32, h: u32) -> Vec<u8> 
             bg += 86.0 * g3;
             bb += 42.0 * g3;
 
+            // README images: just the wallpaper.
+            if showcase {
+                let i = ((y * w + x) * 4) as usize;
+                out[i..i + 4].copy_from_slice(&[br as u8, bg as u8, bb as u8, 255]);
+                continue;
+            }
+
+            // Hard edges, so refraction and blur are visible: ribbons and a white window with text.
+            let ribbon = ((x as f32 + y as f32 * 0.6) / 46.0) as u32 % 4;
+            if ribbon == 0 {
+                (br, bg, bb) = (br * 1.35 + 24.0, bg * 1.35 + 18.0, bb * 1.2 + 20.0);
+            }
+            let (wx, wy) = (x as i32 - w as i32 / 2, y as i32 - h as i32 * 2 / 3);
+            if wx >= 0 && wy >= 0 {
+                let line = wy % 18 > 5 && wy % 18 < 12 && wx % 90 < 70 && wx > 14;
+                (br, bg, bb) = if wy < 24 {
+                    (58.0, 120.0, 216.0)
+                } else if line {
+                    (70.0, 74.0, 84.0)
+                } else {
+                    (244.0, 245.0, 248.0)
+                };
+            }
+
             let idx = ((y * w + x) * 4) as usize;
-            let fa = fg_rgba[idx + 3] as f32 / 255.0;
-            let inv = 1.0 - fa;
-            out[idx] = (fg_rgba[idx] as f32 * fa + br.clamp(0.0, 255.0) * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 1] = (fg_rgba[idx + 1] as f32 * fa + bg.clamp(0.0, 255.0) * inv).round().clamp(0.0, 255.0) as u8;
-            out[idx + 2] = (fg_rgba[idx + 2] as f32 * fa + bb.clamp(0.0, 255.0) * inv).round().clamp(0.0, 255.0) as u8;
+            out[idx] = br.clamp(0.0, 255.0) as u8;
+            out[idx + 1] = bg.clamp(0.0, 255.0) as u8;
+            out[idx + 2] = bb.clamp(0.0, 255.0) as u8;
             out[idx + 3] = 255;
         }
     }
     out
+}
+
+/// Composites a straight-alpha RGBA8 popup frame over an opaque one of the same size.
+fn composite_over(fg: &[u8], bg: &[u8]) -> Vec<u8> {
+    fg.chunks_exact(4)
+        .zip(bg.chunks_exact(4))
+        .flat_map(|(f, b)| {
+            let a = f[3] as f32 / 255.0;
+            let mix = |c: usize| (f[c] as f32 * a + b[c] as f32 * (1.0 - a)).round() as u8;
+            [mix(0), mix(1), mix(2), 255]
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -671,6 +709,11 @@ fn render_all_9_popups_visual_qa() {
     };
     let dl = cc.build_draw_list(&theme);
     qa.render_draw_list_to_png(&out_dir.join("02_control_center.png"), &dl, None, None, None);
+    let mut cc = cc;
+    cc.page = neux_dock::popups::control_center::ControlCenterPage::Wifi;
+    cc.wifi_needs_location_permission = true;
+    let dl = cc.build_draw_list(&theme);
+    qa.render_draw_list_to_png(&out_dir.join("02b_wifi.png"), &dl, None, None, None);
 
     // 3. Calendar (640x430 2-column month grid + agenda + quick add)
     let today = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
@@ -774,6 +817,18 @@ fn render_all_9_popups_visual_qa() {
         Some(media_ambient),
     );
 
+    // A long lyric wraps instead of being cut off.
+    let mut long = media_model.clone();
+    long.sections[1].items[2].title =
+        "But I still remember every single word you whispered to me when we were young".into();
+    long.title = "Can't Stop the Feeling! (Original Song)".into();
+    long.subtitle = Some("Justin Timberlake, Anna Kendrick — TROLLS (Original Motion Picture Soundtrack)".into());
+    let long_layout = build_detached_media_layout(&long, &theme, None);
+    long.sections.truncate(1);
+    let no_lyrics = build_detached_media_layout(&long, &theme, None);
+    qa.render_draw_list_to_png(&out_dir.join("06c_media_no_lyrics.png"), &no_lyrics.draw_list, None, None, Some(media_ambient));
+    qa.render_draw_list_to_png(&out_dir.join("06b_media_long.png"), &long_layout.draw_list, None, None, Some(media_ambient));
+
     // 7. Prayer Times (380px wide)
     let prayer_model = widgets.build_popup("prayer").expect("prayer popup");
     let prayer_layout = build_widget_bento_layout(&prayer_model, &theme, None);
@@ -842,6 +897,12 @@ fn render_all_9_popups_visual_qa() {
     spotlight.set_query("c");
     let spot_dl = spotlight.build_draw_list(&theme);
     qa.render_draw_list_to_png(&out_dir.join("12_spotlight.png"), &spot_dl, None, None, None);
+    let mut dev_model = sys_model.clone();
+    dev_model.widget_id = "dev".into();
+    dev_model.sections[0].items[0].subtitle = Some("3 modified · ↑2 ↓1".into());
+    dev_model.sections[0].items[1].subtitle = Some("At 09:00 → Open Mail".into());
+    let dev_layout = build_widget_bento_layout(&dev_model, &theme, None);
+    qa.render_draw_list_to_png(&out_dir.join("12b_arrows.png"), &dev_layout.draw_list, None, None, None);
 
     // 13. Gaming Hub 4-column visual icon grid (380px wide)
     let games_model = widgets.build_popup("games").expect("games popup");
@@ -889,6 +950,25 @@ fn render_all_9_popups_visual_qa() {
     let ctx_dl = ctx_menu.build_draw_list(&theme);
     qa.render_draw_list_to_png(&out_dir.join("16_context_menu.png"), &ctx_dl, None, None, None);
 
+    // 17. Notifications
+    let mut notes = NotificationsState::default();
+    for (id, app, title, body) in [
+        ("1", "Mail", "Tim Desain", "Rapat dipindah ke jam empat sore, ruangannya tetap sama seperti minggu lalu"),
+        ("2", "Mail", "Tagihan Desember", "Pembayaran berhasil"),
+        ("3", "Discord", "Rani", "Sudah sampai?"),
+    ] {
+        notes.push(NotificationItem {
+            id: id.into(),
+            app_name: app.into(),
+            title: title.into(),
+            body: body.into(),
+            timestamp_label: "5m".into(),
+            unread: id == "3",
+        });
+    }
+    let notes_dl = notes.build_draw_list(&theme);
+    qa.render_draw_list_to_png(&out_dir.join("17_notifications.png"), &notes_dl, None, None, None);
+
     for name in [
         "01_launchpad.png",
         "02_control_center.png",
@@ -906,6 +986,7 @@ fn render_all_9_popups_visual_qa() {
         "14_photo_gif.png",
         "15_tray_apps.png",
         "16_context_menu.png",
+        "17_notifications.png",
     ] {
         let p = out_dir.join(name);
         let meta = std::fs::metadata(&p)

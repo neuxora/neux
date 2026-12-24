@@ -39,6 +39,7 @@ struct UiVertOut {
 const FLAG_TEXTURED: u32 = 1u;
 const FLAG_GLOSSY_SHEEN: u32 = 2u;
 const FLAG_SDF_CIRCLE: u32 = 4u;
+const FLAG_GLASS_RIM: u32 = 8u;
 
 @vertex
 fn vs_ui(@builtin(vertex_index) vid: u32, inst: QuadInstance) -> UiVertOut {
@@ -149,7 +150,12 @@ fn fs_ui(in: UiVertOut) -> @location(0) vec4<f32> {
     if (border_w > 0.05 && in.border_color.a > 0.001) {
         let inner_d = d + border_w;
         let border_mask = smoothstep(-0.5, 0.5, inner_d) * fill_mask;
-        let b_a = in.border_color.a * border_mask;
+        // A glass rim is brightest where the edge faces the light at the upper left, and opposite it.
+        let q = max(abs(centered) - half_size + vec2<f32>(max(corner_r, 1.0)), vec2<f32>(0.0));
+        let edge_dir = sign(centered) * q / max(length(q), 0.0001);
+        let lit = 0.12 + 0.88 * abs(dot(edge_dir, vec2<f32>(0.70710678, 0.70710678)));
+        let rim = select(1.0, lit, (in.flags & FLAG_GLASS_RIM) != 0u);
+        let b_a = in.border_color.a * border_mask * rim;
         base_rgb = mix(base_rgb, in.border_color.rgb, b_a);
         base_a = max(base_a, b_a);
     }

@@ -358,7 +358,7 @@ impl Tone {
 }
 
 /// Draw the panel over the expanded island and record click targets in `ask.hits` (via return).
-/// `alpha` is the shell's open progress: the black cover fades with it and the content enters with
+/// `alpha` is the shell's open progress: the content enters with
 /// opacity 0->1, scale 0.97->1, y -6->0 (design-spec §7) so open/close never pops.
 pub unsafe fn draw(
     comp: &NativeCompositor,
@@ -370,11 +370,6 @@ pub unsafe fn draw(
     anim_secs: f32,
     accent: Rgba,
 ) -> AskHits {
-    comp.fill_squircle(
-        (pill.left + 1.0, pill.top + 1.0, pill.right() - 1.0, pill.bottom() - 1.0),
-        pill.corner_radius,
-        colors::ISLAND_BG.fade(alpha),
-    );
     let e = alpha.clamp(0.0, 1.0);
     let pivot = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
     let fx = LayerFx::new(e, 0.97 + 0.03 * e, (0.0, -6.0 * (1.0 - e)), 0.0, pivot);
@@ -451,15 +446,7 @@ fn draw_ask_mascot_avatar(
         Status::Idle => base_accent,
     };
 
-    // Dark Liquid Glass mini capsule + subtle expression-tinted specular rim.
     comp.fill_squircle((l, top, r, bot), ch * 0.5, Rgba::new(0.05, 0.06, 0.09, 0.95));
-    comp.stroke_squircle((l, top, r, bot), ch * 0.5, 1.0, eye_col.fade(0.26));
-    comp.stroke_squircle(
-        (l + 0.5, top + 0.5, r - 0.5, bot - 0.5),
-        ch * 0.5 - 0.5,
-        0.75,
-        colors::GLASS_SPECULAR.with_alpha(0.16),
-    );
 
     let eye_sep = 5.6_f32;
     match ask.status {
@@ -547,17 +534,10 @@ fn draw_body(
     hits.ask_tab = HitRect::new(left, ty, left + ask_w, ty + th);
     hits.translate_tab = HitRect::new(left + ask_w, ty, left + ask_w + tr_w, ty + th);
     comp.fill_squircle((left, ty, left + ask_w + tr_w, ty + th), th * 0.5, colors::FILL);
-    comp.stroke_squircle((left, ty, left + ask_w + tr_w, ty + th), th * 0.5, 1.0, colors::GLASS_SPECULAR.with_alpha(0.12));
     let t = ui.spring("ask.tab", ask.translate as u8 as f32, MotionPreset::Content);
     let (a, b) = (hits.ask_tab, hits.translate_tab);
     let (sl, sr) = (a.left + (b.left - a.left) * t, a.right + (b.right - a.right) * t);
     comp.fill_squircle((sl + 2.0, ty + 2.0, sr - 2.0, ty + th - 2.0), th * 0.5 - 2.0, colors::FILL_PRESSED);
-    comp.stroke_squircle(
-        (sl + 2.0, ty + 2.0, sr - 2.0, ty + th - 2.0),
-        th * 0.5 - 2.0,
-        1.0,
-        colors::GLASS_SPECULAR.with_alpha(0.22),
-    );
     let reduced = comp.reduced_motion.get();
     for (i, (r, icon, label)) in [(a, Icon::Sparkle, "Ask"), (b, Icon::Globe, "Translate")].into_iter().enumerate() {
         let on = 1.0 - (t - i as f32).abs().min(1.0);
@@ -573,9 +553,6 @@ fn draw_body(
     let ch = ui.hover_t("ask.close", c);
     comp.with_layer(press_fx(ui, "ask.close", c), |comp| {
         comp.fill_squircle((c.left, ty, c.right, ty + th), th * 0.5, fill_t(ch));
-        if ch > 0.02 {
-            comp.stroke_squircle((c.left, ty, c.right, ty + th), th * 0.5, 1.0, colors::GLASS_SPECULAR.with_alpha(0.16 * ch));
-        }
         icons::draw(comp, Icon::Close, (right - th * 0.5, ty + th * 0.5), 12.0, colors::TEXT_PRIMARY, 1.0);
     });
 
@@ -616,8 +593,7 @@ fn draw_body(
     // Sub row: language chips (translate) or context line (ask).
     let sy = fy + dl::ASK_FIELD_H + 10.0;
     let has_sub = ask.translate || ask.context.is_some();
-    let area_right = right - al::SCROLL_W - 6.0;
-    let col_w = (area_right - left - al::COL_GAP) / 2.0;
+    let col_w = (right - left - al::COL_GAP) / 2.0;
     if ask.translate {
         let chip_w = col_w.min(150.0);
         hits.from_chip = HitRect::new(left, sy, left + chip_w, sy + dl::ASK_CHIP_H);
@@ -631,9 +607,6 @@ fn draw_body(
             let h = ui.hover_t(key, r);
             comp.with_layer(press_fx(ui, key, r), |comp| {
                 comp.fill_squircle((r.left, r.top, r.right, r.bottom), dl::ASK_CHIP_H * 0.5, fill_t(h));
-                if h > 0.02 {
-                    comp.stroke_squircle((r.left, r.top, r.right, r.bottom), dl::ASK_CHIP_H * 0.5, 1.0, colors::GLASS_SPECULAR.with_alpha(0.16 * h));
-                }
                 icons::draw(comp, Icon::Globe, (r.left + 16.0, r.top + dl::ASK_CHIP_H * 0.5), icon_size::INLINE, colors::TEXT_SECONDARY, 1.0);
                 comp.text(name, TextStyle::Caption, rect(r.left + 30.0, r.top, r.right - 10.0, r.bottom), colors::TEXT_PRIMARY, Align::Leading);
             });
@@ -655,30 +628,20 @@ fn draw_body(
     let body_bottom = pill.bottom() - al::BODY_BOTTOM_PAD;
     let visible = (((body_bottom - body_top) / al::LINE_H).floor() as usize).max(1);
     let (body, tone) = ask.body();
-    let indent = if ask.translate { 0.0 } else { 24.0 };
 
     let mut cols: Vec<(f32, f32, Vec<(String, Tone)>)> = Vec::new();
     if ask.translate {
         let src = ask.wrapped(comp, ask.input.text(), col_w);
         cols.push((left, left + col_w, src.into_iter().map(|l| (l, Tone::Muted)).collect()));
         let res = ask.wrapped(comp, &body, col_w).into_iter().map(|l| (l, tone)).collect();
-        cols.push((left + col_w + al::COL_GAP, area_right, res));
-        let sx = left + col_w + al::COL_GAP * 0.5;
-        comp.fill_squircle((sx - 0.5, body_top, sx + 0.5, body_bottom), 0.0, colors::SEPARATOR);
+        cols.push((left + col_w + al::COL_GAP, right, res));
     } else {
         let mut lines: Vec<(String, Tone)> = Vec::new();
         if matches!(ask.status, Status::Reply(_)) && !ask.last_q.is_empty() && tone == Tone::Normal {
             lines.push((truncate_chars(&ask.last_q, 60), Tone::Muted));
         }
-        lines.extend(ask.wrapped(comp, &body, area_right - left - indent).into_iter().map(|l| (l, tone)));
-        cols.push((left, area_right, lines));
-        // Leading glyph of the answer block.
-        let (icon, col) = match (&ask.status, tone) {
-            (_, Tone::Error) => (Icon::Close, colors::RED),
-            (Status::Reply(_), _) => (Icon::Sparkle, colors::TEXT_SECONDARY),
-            _ => (Icon::Sparkle, colors::TEXT_TERTIARY),
-        };
-        icons::draw(comp, icon, (left + 7.0, body_top + al::LINE_H * 0.5), icon_size::INLINE, col, 1.0);
+        lines.extend(ask.wrapped(comp, &body, right - left).into_iter().map(|l| (l, tone)));
+        cols.push((left, right, lines));
     }
 
     let longest = cols.iter().map(|c| c.2.len()).max().unwrap_or(0);
@@ -688,15 +651,8 @@ fn draw_body(
     for (x0, x1, lines) in &cols {
         for (i, (line, t)) in lines.iter().skip(scroll).take(visible).enumerate() {
             let y = body_top + i as f32 * al::LINE_H;
-            comp.text(line, TextStyle::Body, rect(*x0 + indent, y, *x1, y + al::LINE_H), t.color(), Align::Leading);
+            comp.text(line, TextStyle::Body, rect(*x0, y, *x1, y + al::LINE_H), t.color(), Align::Leading);
         }
-    }
-    if max_scroll > 0 {
-        let track_h = body_bottom - body_top;
-        let thumb_h = (track_h * visible as f32 / longest as f32).max(16.0);
-        let thumb_t = body_top + (track_h - thumb_h) * scroll as f32 / max_scroll as f32;
-        let x = right - al::SCROLL_W;
-        comp.fill_squircle((x, thumb_t, x + al::SCROLL_W, thumb_t + thumb_h), al::SCROLL_W * 0.5, colors::FILL_PRESSED);
     }
     hits
 }

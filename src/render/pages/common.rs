@@ -8,7 +8,7 @@ use crate::render::compositor::{rect, Align, LayerFx, NativeCompositor};
 use crate::render::icons::{self, Icon, SymbolEffect};
 use crate::render::motion::{Motion, MotionPreset};
 use crate::render::text_input::TextBuffer;
-use crate::render::tokens::{colors, expanded_layout as el, icon_size, page_layout, Rgba, TextStyle};
+use crate::render::tokens::{colors, expanded_layout as el, icon_size, page_layout, relative_luminance, Rgba, TextStyle};
 use crate::render::ui_expanded::{fill_rrect, ExpandedViewModel, HitRect};
 
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -223,14 +223,6 @@ pub fn round_button(
     let reduced = comp.reduced_motion.get();
     comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
         c.fill_squircle((r.left, r.top, r.right, r.bottom), size * 0.5, fill.fade(alpha));
-        if accent.is_none() && h > 0.02 {
-            c.stroke_squircle(
-                (r.left, r.top, r.right, r.bottom),
-                size * 0.5,
-                1.0,
-                colors::GLASS_SPECULAR.with_alpha(0.16 * h * alpha),
-            );
-        }
         match glyph {
             Glyph::Icon(ic) => {
                 let (eff, t) = match ic {
@@ -263,14 +255,6 @@ pub fn icon_button(comp: &NativeCompositor, ui: &Ui<'_>, key: &str, r: HitRect, 
     comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
         let rad = (r.right - r.left) * 0.5;
         c.fill_squircle((r.left, r.top, r.right, r.bottom), rad, colors::FILL.fade(alpha * h.clamp(0.0, 1.0)));
-        if h > 0.02 {
-            c.stroke_squircle(
-                (r.left, r.top, r.right, r.bottom),
-                rad,
-                1.0,
-                colors::GLASS_SPECULAR.with_alpha(0.14 * h.clamp(0.0, 1.0) * alpha),
-            );
-        }
         icons::draw_animated(c, icon, center, px, mix(colors::TEXT_SECONDARY, colors::TEXT_PRIMARY, h), alpha, eff, t, reduced);
     });
 }
@@ -282,6 +266,55 @@ pub fn row_hover(comp: &NativeCompositor, ui: &Ui<'_>, key: &str, r: HitRect, al
         comp.fill_squircle((r.left, r.top, r.right, r.bottom), el::ROW_RADIUS, colors::FILL.fade(alpha * h));
     }
     h
+}
+
+/// Ink that stays readable on a filled `bg` in both themes.
+pub fn on_fill(bg: Rgba) -> Rgba {
+    if relative_luminance(bg) > 0.36 { colors::ISLAND_BG } else { colors::TEXT_PRIMARY }
+}
+
+/// Soft borderless group behind list rows or a widget (`hover` 0..1 brightens it).
+pub fn card(comp: &NativeCompositor, r: HitRect, radius: f32, hover: f32, alpha: f32) {
+    let fill = colors::FILL.with_alpha(0.07 + 0.04 * hover.clamp(0.0, 1.0));
+    comp.fill_squircle((r.left, r.top, r.right, r.bottom), radius, fill.fade(alpha));
+}
+
+/// Capsule button with a centered optional icon + label. `accent` marks the page's one primary
+/// action; every other button is neutral.
+#[allow(clippy::too_many_arguments)]
+pub fn pill_button(
+    comp: &NativeCompositor,
+    ui: &Ui<'_>,
+    key: &str,
+    r: HitRect,
+    icon: Option<Icon>,
+    label: &str,
+    accent: Option<Rgba>,
+    alpha: f32,
+) {
+    let h = ui.hover_t(key, r);
+    let p = ui.spring(&format!("{key}.p"), is_hot(ui.press, r) as u8 as f32, MotionPreset::Press);
+    let scale = 1.0 - (1.0 - el::PRESS_SCALE) * 0.5 * p.clamp(0.0, 1.2);
+    let center = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    let (fill, ink) = match accent {
+        Some(a) => (mix(a, colors::TEXT_PRIMARY, 0.14 * h), on_fill(a)),
+        None => (mix(colors::FILL, colors::FILL_HOVER, h), colors::TEXT_PRIMARY),
+    };
+    let draw = || {
+        comp.with_layer(LayerFx::new(1.0, scale, (0.0, 0.0), 0.0, center), |c| {
+            c.fill_squircle((r.left, r.top, r.right, r.bottom), (r.bottom - r.top) * 0.5, fill.fade(alpha));
+            let icon_w = if icon.is_some() { 17.0 } else { 0.0 };
+            let text_w = c.measure_text(label, TextStyle::Compact, false).min(r.right - r.left - icon_w - 12.0);
+            let x = center.0 - (icon_w + text_w) * 0.5;
+            if let Some(ic) = icon {
+                icons::draw(c, ic, (x + 6.0, center.1), 12.0, ink, alpha);
+            }
+            let cell = HitRect::new(x + icon_w, r.top, x + icon_w + text_w + 2.0, r.bottom);
+            put_text(c, label, TextStyle::Compact, cell, ink, Align::Leading, alpha);
+        });
+    };
+    // White on an accent fill stays white in the light theme.
+    if accent.is_some() { comp.with_light_ink_remap(false, draw) } else { draw() }
 }
 
 /// Hairline list separator (0.08 white).
@@ -366,7 +399,7 @@ pub unsafe fn draw_arc_ring(
 ) {
     let ctx = &comp.d2d_ctx;
     let ellipse = D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: r, radiusY: r };
-    if let Ok(b) = comp.create_brush(colors::TRACK_BG.with_alpha(colors::TRACK_BG.a * alpha).to_d2d()) {
+    if let Ok(b) = comp.create_brush(comp.remap_ink(colors::TRACK_BG.with_alpha(colors::TRACK_BG.a * alpha)).to_d2d()) {
         ctx.DrawEllipse(&ellipse, &b, width, None);
     }
     let frac = frac.clamp(0.0, 1.0);
@@ -444,7 +477,7 @@ pub unsafe fn checkbox(comp: &NativeCompositor, cx: f32, cy: f32, t: f32, accent
             Icon::Check,
             (cx, cy),
             r * 1.25,
-            colors::TEXT_PRIMARY,
+            on_fill(accent),
             alpha,
             SymbolEffect::DrawOn(t),
             0.0,

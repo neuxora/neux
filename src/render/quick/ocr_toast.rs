@@ -8,7 +8,7 @@ use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
 use crate::render::motion::Motion;
 use crate::render::tokens::{ask_layout as al, colors, compact_layout as cl, icon_size, Rgba, TextStyle};
-use crate::render::ui_compact::{control_button, Face};
+use crate::render::ui_compact::control_button;
 use crate::render::ui_expanded::{truncate_chars, HitRect};
 use crate::services::ask::wrap_lines;
 
@@ -112,7 +112,7 @@ pub fn draw(
     let right = pill.right() - al::PAD;
     let mut hits = ToastHits::default();
 
-    let (header, body, tone) = match &toast.kind {
+    let (mut header, body, tone) = match &toast.kind {
         ToastKind::Capturing => ("Smart OCR".to_string(), "Select an area of the screen to capture\u{2026}".to_string(), colors::TEXT_SECONDARY),
         ToastKind::Done { text } => (
             format!("Copied {} characters", text.chars().count()),
@@ -147,12 +147,15 @@ pub fn draw(
     // Round controls on the right: [Ask] [x].
     let b = cl::BTN;
     let dismiss = HitRect::new(right - b, cy - b * 0.5, right, cy + b * 0.5);
-    control_button(comp, motion, "ocr.dismiss", dismiss, Face::Icon(Icon::Close), hover, alpha, None);
+    control_button(comp, motion, "ocr.dismiss", dismiss, Icon::Close, elapsed - 0.22, hover, alpha, None);
     hits.dismiss = dismiss;
     let mut ctrl_l = dismiss.left;
     if matches!(toast.kind, ToastKind::Done { .. }) {
-        let ask = HitRect::new(dismiss.left - cl::BTN_GAP - 56.0, cy - b * 0.5, dismiss.left - cl::BTN_GAP, cy + b * 0.5);
-        control_button(comp, motion, "ocr.ask", ask, Face::Text("Ask"), hover, alpha, Some(colors::BLUE));
+        let ask = HitRect::new(dismiss.left - cl::BTN_GAP - b, cy - b * 0.5, dismiss.left - cl::BTN_GAP, cy + b * 0.5);
+        control_button(comp, motion, "ocr.ask", ask, Icon::Sparkle, elapsed - 0.15, hover, alpha, Some(colors::BLUE));
+        if hover.is_some_and(|(x, y)| ask.contains(x, y)) {
+            header = "Ask about this text".into();
+        }
         hits.ask = ask;
         ctrl_l = ask.left;
     }

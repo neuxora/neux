@@ -159,7 +159,25 @@ thread_local! {
     static LYRIC: RefCell<(String, String)> = const { RefCell::new((String::new(), String::new())) };
     /// Last HUD / popup payloads so they can fade out after the event is gone.
     static LAST_HUD: RefCell<Option<HudEventPayload>> = const { RefCell::new(None) };
-    static LAST_POPUP: RefCell<Option<PopupEventPayload>> = const { RefCell::new(None) };
+    static LAST_POPUP: RefCell<Option<ShownPopup>> = const { RefCell::new(None) };
+}
+
+/// The popup on screen with the animation clock of its first and latest frame.
+#[derive(Clone)]
+struct ShownPopup {
+    payload: PopupEventPayload,
+    since: f32,
+    seen: f32,
+}
+
+impl ShownPopup {
+    /// Note that `p` is visible at `now`; a new card, or one that comes back, restarts its clock.
+    fn show(slot: &mut Option<Self>, p: &PopupEventPayload, now: f32) {
+        match slot {
+            Some(s) if s.payload == *p && now - s.seen < 0.5 => s.seen = now,
+            _ => *slot = Some(Self { payload: p.clone(), since: now, seen: now }),
+        }
+    }
 }
 
 /// Dominant accent of the current album art; decoded once per art hash and cached.
@@ -367,13 +385,14 @@ pub struct ActivityView<'a> {
 }
 
 #[cfg(windows)]
-pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, Face};
+pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, put};
 
 #[cfg(windows)]
 mod win {
     use super::*;
     use crate::render::compositor::{rect, squircle_path, Align, LayerFx, NativeCompositor};
     use crate::render::icons::{self, Icon, SymbolEffect};
+    use crate::render::motion::{enter, spring_in, swell, CARD_SETTLED};
     use crate::render::tokens::{colors, icon_size, NotchTheme, NotchThemeId, TextStyle};
     use crate::render::ui_expanded::HitRect;
     use windows::core::Interface;
@@ -385,7 +404,20 @@ mod win {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 
-    fn put(
+    /// The icon for a symbol that would otherwise be drawn as a letter.
+    fn symbol_icon(c: char) -> Option<Icon> {
+        match c {
+            '\u{2191}' => Some(Icon::ArrowUp),
+            '\u{2193}' => Some(Icon::ArrowDown),
+            '\u{2192}' => Some(Icon::ArrowRight),
+            '\u{266A}' => Some(Icon::MusicNote),
+            _ => None,
+        }
+    }
+
+    /// One line of text centered on `cy`. Arrows and notes in it are drawn as icons.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put(
         comp: &NativeCompositor,
         s: &str,
         style: TextStyle,
@@ -398,6 +430,43 @@ mod win {
     ) {
         let rc = rect(l, cy - 12.0, r.max(l + 2.0), cy + 12.0);
         let c = color.fade(alpha);
+        if s.contains(|ch| symbol_icon(ch).is_some()) {
+            let size = style.token().size;
+            // Each run is text, or one symbol. Spaces at its ends are not measured, so add them back.
+            let space = size * 0.28;
+            let mut runs: Vec<(&str, f32, Option<Icon>)> = Vec::new();
+            for part in s.split_inclusive(|ch| symbol_icon(ch).is_some()) {
+                let symbol = part.char_indices().next_back().and_then(|(i, ch)| symbol_icon(ch).map(|ic| (i, ic)));
+                let text = &part[..symbol.map_or(part.len(), |(i, _)| i)];
+                if !text.is_empty() {
+                    let spaces = text.len() - text.trim_matches(' ').len();
+                    let w = comp.measure_text(text.trim_matches(' '), style, tnum).ceil() + spaces as f32 * space;
+                    runs.push((text, w, None));
+                }
+                if let Some((_, ic)) = symbol {
+                    runs.push(("", size, Some(ic)));
+                }
+            }
+            let total: f32 = runs.iter().map(|(_, w, _)| w).sum();
+            // Too long: the plain text below ends in an ellipsis.
+            if total <= r - l {
+                let mut x = match align {
+                    Align::Leading => l,
+                    Align::Center => (l + r - total) * 0.5,
+                    Align::Trailing => r - total,
+                };
+                for (text, w, icon) in runs {
+                    if let Some(ic) = icon {
+                        icons::draw(comp, ic, (x + w * 0.5, cy), size * 0.9, color, alpha);
+                    } else {
+                        let lead = (text.len() - text.trim_start_matches(' ').len()) as f32 * space;
+                        put(comp, text.trim_matches(' '), style, (x + lead, x + w + 2.0), cy, color, alpha, Align::Leading, tnum);
+                    }
+                    x += w;
+                }
+                return;
+            }
+        }
         if tnum {
             comp.text_tnum(s, style, rc, c, align);
         } else {
@@ -415,10 +484,7 @@ mod win {
             return;
         }
         let alpha = vm.opacity.clamp(0.0, 1.0);
-        let theme = NotchTheme::resolve(
-            &vm.settings.appearance.theme_id,
-            &vm.settings.appearance.accent_color,
-        );
+        let theme = comp.notch_theme(&vm.settings.appearance);
         let fx = vm.fx;
         let center = (pill.left + pill.width * 0.5, pill.top + pill.height * 0.5);
         // Cross-dissolve: opacity + scale 0.9 -> 1 about the shell center.
@@ -430,7 +496,7 @@ mod win {
             LAST_HUD.with(|c| *c.borrow_mut() = Some(h.clone()));
         }
         if let Some(p) = vm.active_popup {
-            LAST_POPUP.with(|c| *c.borrow_mut() = Some(p.clone()));
+            LAST_POPUP.with(|c| ShownPopup::show(&mut c.borrow_mut(), p, vm.anim_time_secs));
         }
 
         if fx.w_hud > 0.02 {
@@ -440,7 +506,8 @@ mod win {
         }
         if fx.w_popup > 0.02 {
             if let Some(p) = LAST_POPUP.with(|c| c.borrow().clone()) {
-                comp.with_layer(layer(fx.w_popup), |c| draw_popup(c, pill, vm, &theme, &p, alpha));
+                let t = if comp.reduced_motion.get() { CARD_SETTLED } else { vm.anim_time_secs - p.since };
+                comp.with_layer(layer(fx.w_popup), |c| draw_popup(c, pill, vm, &theme, &p.payload, alpha, t));
             }
         }
         if fx.w_music > 0.02 {
@@ -1090,15 +1157,20 @@ mod win {
         radius: f32,
         alpha: f32,
     ) {
-        let ctx = &comp.d2d_ctx;
         let dest = D2D_RECT_F { left: r.0, top: r.1, right: r.2, bottom: r.3 };
+        with_clip(comp, r, radius, |c| {
+            c.d2d_ctx.DrawBitmap(bmp, Some(&dest), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None)
+        });
+    }
+
+    /// Run `f` clipped to the squircle `r`.
+    fn with_clip(comp: &NativeCompositor, r: (f32, f32, f32, f32), radius: f32, f: impl FnOnce(&NativeCompositor)) {
         let mask = comp
             .path_geometry(&squircle_path(r, [radius; 4], 0.0))
             .ok()
             .and_then(|g| g.cast::<ID2D1Geometry>().ok());
         let Some(mask) = mask else {
-            ctx.DrawBitmap(bmp, Some(&dest), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
-            return;
+            return f(comp);
         };
         let params = D2D1_LAYER_PARAMETERS1 {
             contentBounds: D2D_RECT_F { left: -1.0e6, top: -1.0e6, right: 1.0e6, bottom: 1.0e6 },
@@ -1109,9 +1181,11 @@ mod win {
             opacityBrush: std::mem::ManuallyDrop::new(None),
             layerOptions: D2D1_LAYER_OPTIONS1_NONE,
         };
-        ctx.PushLayer(&params, None::<&ID2D1Layer>);
-        ctx.DrawBitmap(bmp, Some(&dest), alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
-        ctx.PopLayer();
+        unsafe {
+            comp.d2d_ctx.PushLayer(&params, None::<&ID2D1Layer>);
+            f(comp);
+            comp.d2d_ctx.PopLayer();
+        }
         drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
     }
 
@@ -1164,7 +1238,7 @@ mod win {
 
         let x = left + cl::LEADING + cl::GAP;
         if hud.kind == "volume" || hud.kind == "brightness" {
-            let label = if muted { "Muted".to_string() } else { hud.label.clone().unwrap_or_default() };
+            let label = if muted { "Muted".to_string() } else { hud.label.clone().unwrap_or_else(|| format!("{:.0}%", hud.value * 100.0)) };
             let lw = comp.measure_text(&label, TextStyle::Compact, true).ceil().max(30.0) + 2.0;
             put(comp, &label, TextStyle::Compact, (right - lw, right), cy, theme.text_primary, alpha, Align::Trailing, true);
             let (bl, br) = (x, (right - lw - cl::GAP).max(x + 20.0));
@@ -1194,6 +1268,7 @@ mod win {
         theme: &NotchTheme,
         p: &PopupEventPayload,
         alpha: f32,
+        t: f32,
     ) {
         let fx = vm.fx;
         let cy = cy_of(pill);
@@ -1217,154 +1292,73 @@ mod win {
             "caffeine" => Icon::Sun,
             _ => Icon::Bell,
         };
-        let (popup_effect, popup_t) = match icon {
-            Icon::Wifi | Icon::Bluetooth => (SymbolEffect::VariableWave, vm.anim_time_secs),
-            Icon::Bell => (SymbolEffect::Wiggle, vm.anim_time_secs.rem_euclid(1.6)),
-            Icon::Sun if p.state == "caffeine_on" => (SymbolEffect::Bounce, vm.anim_time_secs.rem_euclid(1.6)),
-            _ => (SymbolEffect::None, 0.0),
-        };
-        let reduced = comp.reduced_motion.get();
         if crate::platform::system_hud::is_prayer_card(p) {
-            // Celestial Liquid Glass Prayer Time Card: time-of-day sky glow, expanding aura
-            // ripple rings, animated crescent moon/sun, subtle twinkling stars, and HH:MM pill.
+            // Prayer time card: the sky color of that hour, sun or moon, and the time.
             let (pkey, time_hhmm) = p
                 .state
                 .split_once('|')
                 .unwrap_or((p.state.as_str(), ""));
-            let (sky_a, sky_b, prayer_ic, starry) = match pkey {
-                "subuh" => (Rgba::hex(0x3B4CCA, 1.0), Rgba::hex(0x64D2FF, 1.0), Icon::Moon, true),
-                "dzuhur" => (Rgba::hex(0x0A84FF, 1.0), Rgba::hex(0xFFD60A, 1.0), Icon::Sun, false),
-                "ashar" => (Rgba::hex(0xFF9F0A, 1.0), Rgba::hex(0xFFD60A, 1.0), Icon::Sun, false),
-                "maghrib" => (Rgba::hex(0xFF5E3A, 1.0), Rgba::hex(0xBF5AF2, 1.0), Icon::Moon, true),
-                _ => (Rgba::hex(0x5E5CE6, 1.0), Rgba::hex(0xA5B4FC, 1.0), Icon::Moon, true),
+            let (sky, prayer_ic) = match pkey {
+                "subuh" => (Rgba::hex(0x3B4CCA, 1.0), Icon::Moon),
+                "dzuhur" => (Rgba::hex(0x0A84FF, 1.0), Icon::Sun),
+                "ashar" => (Rgba::hex(0xFF9F0A, 1.0), Icon::Sun),
+                "maghrib" => (Rgba::hex(0xFF5E3A, 1.0), Icon::Moon),
+                _ => (Rgba::hex(0x5E5CE6, 1.0), Icon::Moon),
             };
-            // Soft celestial ambient sky wash inside the card.
-            comp.draw_pill_ambient_glow(pill, sky_a, 0.28 * alpha);
+            // The sky lights up from the bottom of the card, then the sun or moon rises into its disc.
+            comp.draw_pill_ambient_glow(pill, sky, (0.28 * enter(t, 0.0, 1.2) + 0.14 * swell(t)) * alpha);
 
             let gc = (left + 18.0, cy);
-            // Two staggered expanding aura ripple rings behind the celestial icon.
-            if !reduced {
-                for phase_off in [0.0f32, 0.5] {
-                    let frac = (vm.anim_time_secs * 0.55 + phase_off).rem_euclid(1.0);
-                    let rr = 14.0 + frac * 14.0;
-                    let ra = (1.0 - frac).powi(2) * 0.36 * alpha;
-                    if ra > 0.01 {
-                        comp.stroke_squircle(
-                            (gc.0 - rr, cy - rr, gc.0 + rr, cy + rr),
-                            rr,
-                            1.25,
-                            sky_b.with_alpha(ra),
-                        );
-                    }
-                }
-            }
-            let breathe = if reduced {
-                0.24
-            } else {
-                0.20 + 0.08 * (vm.anim_time_secs * 2.4).sin().abs()
-            };
-            let ic_eff = if prayer_ic == Icon::Sun {
-                SymbolEffect::Rotate
-            } else {
-                SymbolEffect::Bounce
-            };
-            let ic_t = if prayer_ic == Icon::Sun {
-                vm.anim_time_secs * 0.22
-            } else {
-                vm.anim_time_secs.rem_euclid(2.2)
-            };
+            comp.draw_soft_glow(gc, 40.0, sky.with_alpha((0.20 * enter(t, 0.3, 0.9) + 0.45 * swell(t)) * alpha));
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
-                cc.fill_squircle(
-                    (gc.0 - 17.0, cy - 17.0, gc.0 + 17.0, cy + 17.0),
-                    17.0,
-                    sky_a.with_alpha(breathe).fade(alpha),
-                );
-                cc.stroke_squircle(
-                    (gc.0 - 17.0, cy - 17.0, gc.0 + 17.0, cy + 17.0),
-                    17.0,
-                    1.0,
-                    sky_b.with_alpha(0.38 * alpha),
-                );
-                icons::draw_animated(cc, prayer_ic, gc, 20.0, sky_b, alpha, ic_eff, ic_t, reduced);
+                let disc = (gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0);
+                cc.fill_squircle(disc, 18.0, sky.with_alpha(if theme.is_light { 0.85 } else { 0.55 } * alpha));
+                // Turns: the sun rolls up half a turn, the moon rocks to rest.
+                let turn = if prayer_ic == Icon::Sun {
+                    0.5 * (1.0 - (-0.9 * t).exp())
+                } else {
+                    -0.14 * (-1.6 * t).exp() * (5.0 * t).cos()
+                };
+                let c = (gc.0, cy + 34.0 * (1.0 - spring_in(t, 0.15)));
+                with_clip(cc, disc, 18.0, |cc| {
+                    // White on the coloured disc in every theme.
+                    cc.with_light_ink_remap(false, || {
+                        icons::draw_animated(cc, prayer_ic, c, 22.0, Rgba::hex(0xFFFFFF, 1.0), alpha, SymbolEffect::Rotate, turn.rem_euclid(1.0), false)
+                    })
+                });
             });
-
-            // Subtle twinkling starlight dots in the upper sky for Subuh / Maghrib / Isya.
-            if starry {
-                const STARS: [(f32, f32, f32); 4] = [
-                    (0.56, 0.22, 0.0),
-                    (0.68, 0.17, 1.3),
-                    (0.80, 0.25, 2.6),
-                    (0.90, 0.19, 3.8),
-                ];
-                for &(fx_pos, fy_pos, phase) in &STARS {
-                    let shimmer = if reduced {
-                        0.45
-                    } else {
-                        0.20 + 0.65 * (0.5 + 0.5 * (vm.anim_time_secs * 2.6 + phase).sin())
-                    };
-                    let sx = pill.left + pill.width * fx_pos;
-                    let sy = pill.top + pill.height * fy_pos;
-                    comp.fill_squircle(
-                        (sx - 1.2, sy - 1.2, sx + 1.2, sy + 1.2),
-                        1.2,
-                        sky_b.with_alpha(shimmer * alpha),
-                    );
-                }
-            }
-
             let mut r_edge = right;
             if !time_hhmm.is_empty() {
-                let tw = comp.measure_text(time_hhmm, TextStyle::Compact, true).ceil() + 14.0;
-                let pl = right - tw;
-                let pt = cy - 11.0;
-                let pb = cy + 11.0;
-                comp.fill_squircle((pl, pt, right, pb), 11.0, sky_a.with_alpha(0.28 * alpha));
-                comp.stroke_squircle((pl, pt, right, pb), 11.0, 1.0, sky_b.with_alpha(0.34 * alpha));
-                put(comp, time_hhmm, TextStyle::Compact, (pl, right), cy, theme.text_primary, alpha, Align::Center, true);
-                r_edge = pl - cl::GAP;
+                let tw = comp.measure_text(time_hhmm, TextStyle::Compact, true).ceil() + 2.0;
+                put(comp, time_hhmm, TextStyle::Compact, (right - tw, right), cy, theme.text_primary, alpha * enter(t, 0.35, 0.5), Align::Trailing, true);
+                r_edge = right - tw - cl::GAP;
             }
-            let x = gc.0 + 18.0 + cl::GAP + 2.0;
-            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, theme.text_primary, alpha, Align::Leading, false);
-            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, theme.text_secondary, alpha, Align::Leading, false);
+            card_text(comp, p, &p.title, (gc.0 + 18.0 + cl::GAP + 2.0, r_edge), cy, theme, alpha, t);
             return;
         }
         if crate::platform::system_hud::is_charging_card(p) {
-            // iOS MagSafe-style Charging Card: glowing green badge + animated lightning bolt,
-            // Charging / Fully Charged title + subtitle, and green progress ring + bold NN%.
-            let gc = (left + 16.0, cy);
-            let glow_pulse = if reduced { 0.22 } else { 0.18 + 0.08 * (vm.anim_time_secs * 3.2).sin().abs() };
-            let bolt_eff = if p.state == "charging" { SymbolEffect::Bounce } else { SymbolEffect::None };
+            // Charging card: battery glyph, Charging / Fully Charged title + subtitle, level ring + NN%.
+            let gc = (left + 18.0, cy);
+            comp.draw_pill_ambient_glow(pill, colors::GREEN, 0.22 * swell(t) * alpha);
+            comp.draw_soft_glow(gc, 38.0, colors::GREEN.with_alpha(0.50 * swell(t) * alpha));
+            let (effect, et) = draw_then_bounce(t, 1.1);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
-                cc.fill_squircle((gc.0 - 20.0, cy - 20.0, gc.0 + 20.0, cy + 20.0), 20.0, colors::GREEN.with_alpha(glow_pulse * 0.55).fade(alpha));
-                cc.fill_squircle((gc.0 - 16.0, cy - 16.0, gc.0 + 16.0, cy + 16.0), 16.0, colors::GREEN.with_alpha(glow_pulse).fade(alpha));
-                cc.stroke_squircle((gc.0 - 16.0, cy - 16.0, gc.0 + 16.0, cy + 16.0), 16.0, 1.0, colors::GREEN.with_alpha(0.45).fade(alpha));
-                icons::draw_animated(cc, Icon::Storm, gc, 22.0, colors::GREEN, alpha, bolt_eff, vm.anim_time_secs.rem_euclid(1.4), reduced);
+                cc.fill_squircle((gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0), 18.0, colors::GREEN.with_alpha(0.18 * alpha));
+                icons::draw_animated(cc, Icon::battery(p.level.unwrap_or(100), true), gc, 22.0, colors::GREEN, alpha, effect, et, false);
             });
-            let mut r_edge = right;
-            if let Some(b) = p.level {
-                let rr = 11.0;
-                unsafe {
-                    crate::render::pages::common::draw_arc_ring(comp, right - rr, cy, rr - 1.5, 3.0, b as f32 / 100.0, colors::GREEN, alpha);
-                }
-                let t = format!("{b}%");
-                let w = comp.measure_text(&t, TextStyle::Compact, true).ceil() + 2.0;
-                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, theme.text_primary, alpha, Align::Trailing, true);
-                r_edge = right - rr * 2.0 - cl::GAP - w - cl::GAP;
-            }
-            let x = gc.0 + 18.0 + cl::GAP + 2.0;
+            let r_edge = p.level.map_or(right, |b| level_ring(comp, b, right, cy, colors::GREEN, theme, alpha, t));
             let title = if p.state == "full" { "Fully Charged" } else { &p.title };
-            put(comp, title, TextStyle::Compact, (x, r_edge), cy - 9.0, theme.text_primary, alpha, Align::Leading, false);
-            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, theme.text_secondary, alpha, Align::Leading, false);
+            card_text(comp, p, title, (gc.0 + 18.0 + cl::GAP + 2.0, r_edge), cy, theme, alpha, t);
             return;
         }
         if p.kind == "color" {
-            // Color Picker swatch pill: 22x22 rounded color swatch + 1 px contrast border + HEX + copied RGB.
+            // Color Picker swatch pill: color swatch, HEX and the copied RGB.
             let swatch = parse_hex_rgba(&p.state).unwrap_or(theme.accent);
             let sc = (left + 11.0, cy);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, sc), |cc| {
                 let box_rc = (sc.0 - 11.0, cy - 11.0, sc.0 + 11.0, cy + 11.0);
                 cc.fill_squircle(box_rc, 6.0, swatch.fade(alpha));
-                cc.stroke_squircle(box_rc, 6.0, 1.0, theme.text_primary.with_alpha(0.88).fade(alpha));
+                cc.stroke_squircle(box_rc, 6.0, 1.0, theme.text_primary.with_alpha(0.30 * alpha));
             });
             let x = sc.0 + 11.0 + cl::GAP + 2.0;
             let split = pill.left + pill.width * 0.48;
@@ -1375,29 +1369,28 @@ mod win {
         if crate::platform::system_hud::is_bluetooth_card(p) {
             // G1 device card: large glyph (spring pop, overshoot unless reduced motion), name +
             // "Connected", optional battery ring with NN%.
-            let gc = (left + 16.0, cy);
+            let gc = (left + 18.0, cy);
+            comp.draw_soft_glow(gc, 38.0, accent.with_alpha(0.50 * swell(t) * alpha));
+            let (effect, et) = draw_then_bounce(t, 0.8);
             comp.with_layer(LayerFx::new(1.0, fx.popup_pop, (0.0, 0.0), 0.0, gc), |cc| {
                 cc.fill_squircle((gc.0 - 18.0, cy - 18.0, gc.0 + 18.0, cy + 18.0), 18.0, accent.with_alpha(0.16).fade(alpha));
-                icons::draw_animated(cc, icon, gc, 24.0, accent, alpha, popup_effect, popup_t, reduced)
+                icons::draw_animated(cc, icon, gc, 22.0, accent, alpha, effect, et, false)
             });
-            let mut r_edge = right;
-            if let Some(b) = p.level {
-                let rr = 11.0;
+            let r_edge = p.level.map_or(right, |b| {
                 let col = if b <= 10 { colors::RED } else if b <= 20 { colors::ORANGE } else { colors::GREEN };
-                unsafe {
-                    crate::render::pages::common::draw_arc_ring(comp, right - rr, cy, rr - 1.5, 3.0, b as f32 / 100.0, col, alpha);
-                }
-                let t = format!("{b}%");
-                let w = comp.measure_text(&t, TextStyle::Compact, true).ceil() + 2.0;
-                put(comp, &t, TextStyle::Compact, (right - rr * 2.0 - cl::GAP - w, right - rr * 2.0 - cl::GAP), cy, theme.text_primary, alpha, Align::Trailing, true);
-                r_edge = right - rr * 2.0 - cl::GAP - w - cl::GAP;
-            }
-            let x = gc.0 + 18.0 + cl::GAP + 2.0;
-            put(comp, &p.title, TextStyle::Compact, (x, r_edge), cy - 9.0, theme.text_primary, alpha, Align::Leading, false);
-            put(comp, &p.subtitle, TextStyle::Caption, (x, r_edge), cy + 10.0, theme.text_secondary, alpha, Align::Leading, false);
+                level_ring(comp, b, right, cy, col, theme, alpha, t)
+            });
+            card_text(comp, p, &p.title, (gc.0 + 18.0 + cl::GAP + 2.0, r_edge), cy, theme, alpha, t);
             return;
         }
         let icon_center = (left + cl::LEADING * 0.5, cy);
+        let (effect, et) = match icon {
+            // Rings twice, like the reminder peek.
+            Icon::Bell | Icon::WifiOff => (SymbolEffect::Wiggle, if t > 1.4 { t - 1.4 } else { t - 0.15 }),
+            Icon::Sun if p.state == "caffeine_on" => (SymbolEffect::Rotate, 0.5 * enter(t, 0.0, 1.6)),
+            Icon::Camera | Icon::Mic => (SymbolEffect::Bounce, t - 0.15),
+            _ => draw_then_bounce(t, 0.8),
+        };
         if p.kind == "notification" {
             if let Some(bmp) = comp.resolve_notif_icon(&p.state) {
                 let half = 10.0;
@@ -1412,28 +1405,82 @@ mod win {
             } else {
                 let badge = (icon_center.0 - 10.0, cy - 10.0, icon_center.0 + 10.0, cy + 10.0);
                 comp.fill_squircle(badge, 6.0, accent.with_alpha(0.22).fade(alpha));
-                pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, popup_effect, popup_t);
+                pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, effect, et);
             }
         } else {
-            pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, popup_effect, popup_t);
+            comp.draw_soft_glow(icon_center, 22.0, accent.with_alpha(0.40 * swell(t) * alpha));
+            pop_icon(comp, icon, icon_center, fx.popup_pop, accent, alpha, effect, et);
         }
         let x = left + cl::LEADING + cl::GAP;
-        if p.subtitle.is_empty() {
-            put(comp, &p.title, TextStyle::Compact, (x, right), cy, theme.text_primary, alpha, Align::Leading, false);
-            return;
+        let split = if p.subtitle.is_empty() { right } else { pill.left + pill.width * 0.58 };
+        slide_in(comp, enter(t, 0.08, 0.45), |c| {
+            put(c, &p.title, TextStyle::Compact, (x, split), cy, theme.text_primary, alpha, Align::Leading, false)
+        });
+        if !p.subtitle.is_empty() {
+            slide_in(comp, enter(t, 0.18, 0.45), |c| {
+                put(c, &p.subtitle, TextStyle::Caption, (split + cl::GAP, right), cy, theme.text_secondary, alpha, Align::Trailing, false)
+            });
         }
-        let split = pill.left + pill.width * 0.58;
-        put(comp, &p.title, TextStyle::Compact, (x, split), cy, theme.text_primary, alpha, Align::Leading, false);
-        put(comp, &p.subtitle, TextStyle::Caption, (split + cl::GAP, right), cy, theme.text_secondary, alpha, Align::Trailing, false);
+    }
+
+    /// The symbol draws itself during `dur` seconds, then gives one bounce.
+    fn draw_then_bounce(t: f32, dur: f32) -> (SymbolEffect, f32) {
+        if t < dur {
+            (SymbolEffect::DrawOn(enter(t, 0.1, dur - 0.1)), 0.0)
+        } else {
+            (SymbolEffect::Bounce, t - dur)
+        }
+    }
+
+    /// Fade in from 10 px to the right, for entrance progress `p`.
+    fn slide_in(comp: &NativeCompositor, p: f32, f: impl FnOnce(&NativeCompositor)) {
+        comp.with_layer(LayerFx::new(p, 1.0, (10.0 * (1.0 - p), 0.0), 0.0, (0.0, 0.0)), f);
+    }
+
+    /// Title over subtitle of an alert card, sliding in one after the other.
+    #[allow(clippy::too_many_arguments)]
+    fn card_text(
+        comp: &NativeCompositor,
+        p: &PopupEventPayload,
+        title: &str,
+        span: (f32, f32),
+        cy: f32,
+        theme: &NotchTheme,
+        alpha: f32,
+        t: f32,
+    ) {
+        slide_in(comp, enter(t, 0.10, 0.5), |c| {
+            put(c, title, TextStyle::Compact, span, cy - 9.0, theme.text_primary, alpha, Align::Leading, false)
+        });
+        slide_in(comp, enter(t, 0.20, 0.5), |c| {
+            put(c, &p.subtitle, TextStyle::Caption, span, cy + 10.0, theme.text_secondary, alpha, Align::Leading, false)
+        });
+    }
+
+    /// Level ring at the right edge that sweeps up while `NN%` counts along. Returns where text must end.
+    #[allow(clippy::too_many_arguments)]
+    fn level_ring(
+        comp: &NativeCompositor,
+        level: u8,
+        right: f32,
+        cy: f32,
+        color: Rgba,
+        theme: &NotchTheme,
+        alpha: f32,
+        t: f32,
+    ) -> f32 {
+        let rr = 11.0;
+        let shown = level as f32 * enter(t, 0.2, 1.1);
+        comp.with_light_ink_remap(theme.is_light, || unsafe {
+            crate::render::pages::common::draw_arc_ring(comp, right - rr, cy, rr - 1.5, 3.0, shown / 100.0, color, alpha)
+        });
+        let w = comp.measure_text(&format!("{level}%"), TextStyle::Compact, true).ceil() + 2.0;
+        let edge = right - rr * 2.0 - cl::GAP;
+        put(comp, &format!("{shown:.0}%"), TextStyle::Compact, (edge - w, edge), cy, theme.text_primary, alpha, Align::Trailing, true);
+        edge - w - cl::GAP
     }
 
     // ------------------------------------------------------------------ round controls
-
-    /// Face of a [`control_button`].
-    pub enum Face<'a> {
-        Text(&'a str),
-        Icon(Icon),
-    }
 
     fn lbutton_down() -> bool {
         unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
@@ -1441,13 +1488,16 @@ mod win {
 
     /// Round (or capsule, by `r` size) control: FILL that springs to FILL_HOVER on hover, press scale
     /// 0.90 on mouse-down, springing back. `primary` = solid accent with black face.
-    /// `key` must be unique per button (it names the hover/press springs in `motion`).
+    /// `key` must be unique per button (it names the hover/press springs in `motion`). `t` is the
+    /// seconds since the button appeared: it pops in while its icon draws itself.
+    #[allow(clippy::too_many_arguments)]
     pub fn control_button(
         comp: &NativeCompositor,
         motion: &mut Motion,
         key: &str,
         r: HitRect,
-        face: Face<'_>,
+        icon: Icon,
+        t: f32,
         hover: Option<(f32, f32)>,
         alpha: f32,
         primary: Option<Rgba>,
@@ -1468,6 +1518,7 @@ mod win {
             }
         };
         let reduced = comp.reduced_motion.get();
+        let t = if reduced { CARD_SETTLED } else { t };
         let bounce_t = if press_t > 0.02 {
             press_t * 0.14
         } else if h > 0.02 && h < 0.98 {
@@ -1475,30 +1526,18 @@ mod win {
         } else {
             0.0
         };
-        comp.with_layer(LayerFx::new(alpha, s, (0.0, 0.0), 0.0, c), |cc| {
+        let (effect, et) = if t < 0.7 {
+            (SymbolEffect::DrawOn(enter(t, 0.15, 0.5)), 0.0)
+        } else if bounce_t > 0.0 {
+            (SymbolEffect::Bounce, bounce_t)
+        } else {
+            (SymbolEffect::None, 0.0)
+        };
+        let scale = s * (0.5 + 0.5 * spring_in(t, 0.0));
+        comp.with_layer(LayerFx::new(alpha * enter(t, 0.0, 0.25), scale, (0.0, 0.0), 0.0, c), |cc| {
             let rad = (r.bottom - r.top) * 0.5;
             cc.fill_squircle((r.left, r.top, r.right, r.bottom), rad, fill);
-            if primary.is_none() && h > 0.02 {
-                cc.stroke_squircle(
-                    (r.left, r.top, r.right, r.bottom),
-                    rad,
-                    1.0,
-                    colors::GLASS_SPECULAR.with_alpha(0.16 * h),
-                );
-            }
-            match face {
-                Face::Text(t) => cc.text(
-                    t,
-                    TextStyle::Caption,
-                    rect(r.left, r.top, r.right, r.bottom),
-                    ink,
-                    Align::Center,
-                ),
-                Face::Icon(i) => {
-                    let eff = if bounce_t > 0.0 { SymbolEffect::Bounce } else { SymbolEffect::None };
-                    icons::draw_animated(cc, i, c, icon_size::COMPACT, ink, 1.0, eff, bounce_t, reduced);
-                }
-            }
+            icons::draw_animated(cc, icon, c, icon_size::COMPACT, ink, 1.0, effect, et, reduced);
         });
     }
 }
@@ -1552,6 +1591,20 @@ mod tests {
         // Fully transparent / short input has no accent.
         assert!(accent_from_4x4(&vec![0u8; 64]).is_none());
         assert!(accent_from_4x4(&[0u8; 10]).is_none());
+    }
+
+    #[test]
+    fn popup_clock_restarts_for_a_new_or_returning_card() {
+        let card = crate::platform::system_hud::preview_charging_card;
+        let mut slot = None;
+        let mut since = |p: &PopupEventPayload, now: f32| {
+            ShownPopup::show(&mut slot, p, now);
+            slot.as_ref().unwrap().since
+        };
+        assert_eq!(since(&card(80), 10.0), 10.0);
+        assert_eq!(since(&card(80), 10.1), 10.0, "same card keeps its clock");
+        assert_eq!(since(&card(81), 10.2), 10.2, "another card starts over");
+        assert_eq!(since(&card(81), 20.0), 20.0, "the same card shown again starts over");
     }
 
     #[test]

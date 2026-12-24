@@ -1,5 +1,6 @@
 //! Clean-room macOS Tahoe Liquid Glass Dock runtime for Neux.
 
+pub mod alt_tab;
 pub mod apps;
 pub mod audio;
 pub mod dnd;
@@ -27,7 +28,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use neux_glass_wgpu::{
-    set_window_exclude_from_capture, GenieFrame, GlassError, GlassParams, GpuContext, UiQuad,
+    set_window_exclude_from_capture, write_rgba_png, GenieFrame, GlassError, GlassParams, GpuContext, UiQuad,
 };
 pub use runtime::DockRuntime;
 
@@ -52,11 +53,13 @@ pub enum DockMonitorMode {
     Cursor,
 }
 
-/// The 13 built-in visual theme swatches (Glass, Stone, and Solid categories).
+/// The 14 built-in visual theme swatches (Glass, Stone, and Solid categories).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DockThemePreset {
     // Glass themes
+    /// iOS-style lens glass.
+    LiquidGlass,
     #[default]
     TahoeClear,
     TahoeFrosted,
@@ -75,6 +78,13 @@ pub enum DockThemePreset {
     NordSolid,
 }
 
+impl DockThemePreset {
+    /// Whether this theme bends the desktop behind it like a real lens.
+    pub const fn is_lens(self) -> bool {
+        matches!(self, Self::LiquidGlass)
+    }
+}
+
 /// Configuration backing the "Dock Glass" Settings tab.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -89,6 +99,22 @@ pub struct DockGlassConfig {
     pub accent_hex: String,
     pub custom_start_icon: Option<String>,
     pub custom_app_icons: BTreeMap<String, String>,
+    /// Lens glass takes its appearance from what lies behind it: dark ink over a bright desktop,
+    /// white ink over a dark one. Set per surface at runtime, never stored.
+    #[serde(skip)]
+    pub over_light: bool,
+}
+
+impl DockGlassConfig {
+    /// Whether text on this glass is dark.
+    pub fn is_light(&self) -> bool {
+        themes::palette_for(self.theme).is_light || (self.theme.is_lens() && self.over_light)
+    }
+
+    /// The same glass over a bright (`true`) or dark backdrop.
+    pub fn over(&self, over_light: bool) -> Self {
+        Self { over_light, ..self.clone() }
+    }
 }
 
 impl Default for DockGlassConfig {
@@ -104,6 +130,7 @@ impl Default for DockGlassConfig {
             accent_hex: "#5AC8FA".to_string(),
             custom_start_icon: None,
             custom_app_icons: BTreeMap::new(),
+            over_light: false,
         }
     }
 }

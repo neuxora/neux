@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect, TextAlign, TextDrawItem,
-    TextWeight,
+    type_scale, with_alpha, PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect,
+    TextAlign, TextDrawItem, TextWeight,
 };
 use crate::sf_icons::SfIconKind;
 use crate::DockLiveSettingsEntry;
 
 pub const SPOTLIGHT_WIDTH: f32 = 620.0;
 pub const SPOTLIGHT_INPUT_HEIGHT: f32 = 56.0;
-pub const SPOTLIGHT_ROW_HEIGHT: f32 = 42.0;
+pub const SPOTLIGHT_ROW_HEIGHT: f32 = 48.0;
 pub const SPOTLIGHT_MAX_VISIBLE_ROWS: usize = 8;
 
 const PANEL_PAD: f32 = 8.0;
@@ -829,12 +829,12 @@ impl SpotlightState {
             theme.surface_bg,
             theme.border_color,
             1.0,
-            16.0,
+            theme.corner_radius,
         );
 
         // Magnifying glass glyph on left of search field
         dl.push_icon(
-            Rect::new(18.0, (SPOTLIGHT_INPUT_HEIGHT - 20.0) * 0.5, 20.0, 20.0),
+            Rect::new(20.0, (SPOTLIGHT_INPUT_HEIGHT - 22.0) * 0.5, 22.0, 22.0),
             SfIconKind::Spotlight,
             theme.text_secondary,
         );
@@ -846,9 +846,9 @@ impl SpotlightState {
             (self.query.clone(), theme.text_primary)
         };
         dl.push_text(TextDrawItem::new(
-            Rect::new(50.0, 0.0, layout.bounds.width - 110.0, SPOTLIGHT_INPUT_HEIGHT),
+            Rect::new(54.0, 0.0, layout.bounds.width - 118.0, SPOTLIGHT_INPUT_HEIGHT),
             input_text,
-            20.0,
+            type_scale::LARGE,
             input_color,
             TextAlign::Left,
             TextWeight::Regular,
@@ -858,7 +858,7 @@ impl SpotlightState {
             dl.push_text(TextDrawItem::new(
                 Rect::new(layout.bounds.width - 54.0, 0.0, 38.0, SPOTLIGHT_INPUT_HEIGHT),
                 "Esc",
-                11.5,
+                type_scale::BODY,
                 theme.text_muted,
                 TextAlign::Right,
                 TextWeight::Regular,
@@ -868,7 +868,7 @@ impl SpotlightState {
         if !layout.rows.is_empty() {
             // Hairline separator between search field and results
             dl.push_solid(
-                Rect::new(0.0, SPOTLIGHT_INPUT_HEIGHT, layout.bounds.width, 1.0),
+                Rect::new(20.0, SPOTLIGHT_INPUT_HEIGHT, layout.bounds.width - 40.0, 1.0),
                 theme.divider_color,
                 0.0,
             );
@@ -878,7 +878,7 @@ impl SpotlightState {
         let entry_dy = (1.0 - entry_t) * 8.0;
         let entry_alpha = 0.45 + 0.55 * entry_t;
 
-        // Draw gliding macOS Sequoia system blue highlight pill behind the active row
+        // Draw gliding highlight pill behind the active row
         let active_idx = self.hovered_index.unwrap_or(self.selected_index);
         if let Some((_, first_rect)) = layout.rows.first() {
             let pill_y = if self.selection_anim_initialized {
@@ -898,7 +898,13 @@ impl SpotlightState {
                 first_rect.width,
                 first_rect.height,
             );
-            dl.push_solid(pill_rect, [0.04, 0.52, 1.0, 0.90 * entry_alpha], 8.0);
+            let thumb = theme.thumb();
+            // Concentric with the panel corner.
+            dl.push_solid(
+                pill_rect,
+                with_alpha(thumb, thumb[3] * entry_alpha),
+                theme.corner_radius - PANEL_PAD,
+            );
         }
 
         for &(idx, raw_rect) in &layout.rows {
@@ -911,35 +917,39 @@ impl SpotlightState {
             let is_selected = idx == active_idx;
 
             if let Some(res) = self.results.get(idx) {
-                let icon_rect = Rect::new(rect.x + 10.0, rect.y + (rect.height - 24.0) * 0.5, 24.0, 24.0);
+                let icon_rect = Rect::new(rect.x + 10.0, rect.y + (rect.height - 32.0) * 0.5, 32.0, 32.0);
                 let glyph_color = if is_selected {
-                    [1.0, 1.0, 1.0, 0.98]
+                    theme.text_primary
                 } else {
                     theme.text_secondary
                 };
+                // Everything but apps gets a round glyph badge the size of an app icon.
+                if !matches!(res.kind, SpotlightResultKind::App(_)) {
+                    dl.push_solid(icon_rect, theme.fill(0.12), 16.0);
+                }
                 match &res.kind {
                     SpotlightResultKind::App(exe_path) => {
-                        dl.push_app_icon(icon_rect, res.title.clone(), exe_path.clone(), 5.0);
+                        dl.push_app_icon(icon_rect, res.title.clone(), exe_path.clone(), 8.0);
                     }
                     SpotlightResultKind::Window { .. } => {
-                        dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Monitor, glyph_color);
+                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Monitor, glyph_color);
                     }
                     SpotlightResultKind::File(_) | SpotlightResultKind::Clipboard(_) => {
-                        dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::FileShelf, glyph_color);
+                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::FileShelf, glyph_color);
                     }
                     SpotlightResultKind::Folder(_) => {
-                        dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Workspaces, glyph_color);
+                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Workspaces, glyph_color);
                     }
                     SpotlightResultKind::SystemCommand(_)
                     | SpotlightResultKind::Setting { .. } => {
-                        dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Settings, glyph_color);
+                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Settings, glyph_color);
                     }
                     SpotlightResultKind::Math { .. }
                     | SpotlightResultKind::Currency { .. }
                     | SpotlightResultKind::UnitConversion { .. }
                     | SpotlightResultKind::Url(_)
                     | SpotlightResultKind::WebSearch { .. } => {
-                        dl.push_icon(icon_rect.inset(3.0, 3.0), SfIconKind::Spotlight, glyph_color);
+                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Spotlight, glyph_color);
                     }
                 }
 
@@ -959,43 +969,38 @@ impl SpotlightState {
                 };
                 let cat_w = 88.0;
                 let cat_color = if is_selected {
-                    [1.0, 1.0, 1.0, 0.80]
+                    theme.text_secondary
                 } else {
                     theme.text_muted
                 };
                 dl.push_text(TextDrawItem::new(
                     Rect::new(rect.right() - cat_w - 12.0, rect.y, cat_w, rect.height),
                     category,
-                    11.5,
+                    type_scale::BODY,
                     cat_color,
                     TextAlign::Right,
                     TextWeight::Regular,
                 ));
 
-                let text_x = icon_rect.right() + 10.0;
+                let text_x = icon_rect.right() + 12.0;
                 let text_w = (rect.right() - cat_w - 18.0 - text_x).max(60.0);
-                let title_color = if is_selected {
-                    [1.0, 1.0, 1.0, 1.0]
-                } else {
-                    theme.text_primary
-                };
                 dl.push_text(TextDrawItem::new(
-                    Rect::new(text_x, rect.y + 4.0, text_w, 18.0),
+                    Rect::new(text_x, rect.y + 6.0, text_w, 18.0),
                     res.title.clone(),
-                    13.5,
-                    title_color,
+                    type_scale::LABEL,
+                    theme.text_primary,
                     TextAlign::Left,
                     TextWeight::Medium,
                 ));
                 let sub_color = if is_selected {
-                    [1.0, 1.0, 1.0, 0.78]
+                    theme.text_secondary
                 } else {
                     theme.text_muted
                 };
                 dl.push_text(TextDrawItem::new(
-                    Rect::new(text_x, rect.y + 22.0, text_w, 15.0),
+                    Rect::new(text_x, rect.y + 25.0, text_w, 15.0),
                     res.subtitle.clone(),
-                    11.0,
+                    type_scale::CAPTION,
                     sub_color,
                     TextAlign::Left,
                     TextWeight::Regular,

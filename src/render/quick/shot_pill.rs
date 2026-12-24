@@ -10,7 +10,7 @@ use crate::render::compositor::{rect, Align, NativeCompositor, PillRect};
 use crate::render::icons::{self, Icon};
 use crate::render::motion::Motion;
 use crate::render::tokens::{colors, compact_layout as cl, icon_size, TextStyle};
-use crate::render::ui_compact::{control_button, draw_art, Face};
+use crate::render::ui_compact::{control_button, draw_art};
 use crate::render::ui_expanded::HitRect;
 
 /// How long the pill stays (hover keeps it open).
@@ -127,17 +127,21 @@ pub fn draw(
     }
 
     let b = cl::BTN;
-    let chip_w = 52.0;
-    let shelf = HitRect::new(right - chip_w, cy - b * 0.5, right, cy + b * 0.5);
-    let text = HitRect::new(shelf.left - cl::BTN_GAP - chip_w, shelf.top, shelf.left - cl::BTN_GAP, shelf.bottom);
-    control_button(comp, motion, "shot.text", text, Face::Text("Text"), hover, alpha, None);
-    control_button(comp, motion, "shot.shelf", shelf, Face::Text("Shelf"), hover, alpha, Some(colors::BLUE));
+    let t = p.since.elapsed().as_secs_f32();
+    let shelf = HitRect::new(right - b, cy - b * 0.5, right, cy + b * 0.5);
+    let text = HitRect::new(shelf.left - cl::BTN_GAP - b, shelf.top, shelf.left - cl::BTN_GAP, shelf.bottom);
+    control_button(comp, motion, "shot.text", text, Icon::Scan, t - 0.15, hover, alpha, None);
+    control_button(comp, motion, "shot.shelf", shelf, Icon::Folder, t - 0.22, hover, alpha, Some(colors::BLUE));
     p.shelf_chip = shelf;
     p.text_chip = text;
 
     let label_l = boxr.2 + cl::GAP + 2.0;
     comp.text(
-        "Screenshot",
+        match hover {
+            Some((x, y)) if text.contains(x, y) => "Copy its text",
+            Some((x, y)) if shelf.contains(x, y) => "Add to Shelf",
+            _ => "Screenshot",
+        },
         TextStyle::Body,
         rect(label_l, cy - 9.0, text.left - cl::GAP, cy + 9.0),
         colors::TEXT_PRIMARY.fade(alpha),

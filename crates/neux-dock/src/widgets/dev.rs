@@ -23,9 +23,9 @@ pub enum BuildHealth {
 impl BuildHealth {
     pub fn badge(self) -> &'static str {
         match self {
-            Self::Passing => "PASS",
-            Self::Running => "RUN",
-            Self::Failing => "FAIL",
+            Self::Passing => "Passed",
+            Self::Running => "Running",
+            Self::Failing => "Failed",
             Self::Unknown => "N/A",
         }
     }

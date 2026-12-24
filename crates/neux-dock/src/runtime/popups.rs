@@ -1,13 +1,40 @@
+use super::overlays::system_animations_enabled;
 use super::*;
 
 const PREVIEW_THUMB_TEX_NAMESPACE: u64 = 0x5052_5657_0000_0000;
 const PREVIEW_REFRESH_INTERVAL_MS: u64 = 500;
+/// All of a backdrop, for `themes::backdrop_is_light`.
+pub(super) const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const POPUP_CLOSE_SECS: f32 = 0.16;
 
 impl DockApp {
+    /// Resize the open popup of widget `wid` when its content changed size.
+    pub(super) fn fit_widget_popup(&mut self, wid: String) {
+        let Some(model) = self.widgets.build_popup(&wid) else {
+            return;
+        };
+        let theme = PopupTheme::from_glass_config(&self.config.glass);
+        let new = build_widget_bento_layout(&model, &theme, None).draw_list.size;
+        let cur = self.popups.state().widget_size;
+        if (new[0] - cur[0]).abs() <= 1.0 && (new[1] - cur[1]).abs() <= 1.0 {
+            return;
+        }
+        self.popups.state_mut().widget_size = new;
+        if let Some((anchor, mon_rect)) = self.popup_anchor_ctx {
+            let kind = PopupKind::Widget(wid);
+            self.popups
+                .open_at(kind, self.config.edge, anchor, mon_rect, Instant::now());
+        }
+    }
+
     pub(super) fn sync_secondary_windows(&mut self) {
         let Some(gpu) = self.gpu.clone() else {
             return;
         };
+        // Lyrics can arrive, or go with the next song, while the player is open.
+        if matches!(self.popups.active_kind(), Some(PopupKind::Widget(w)) if w == "media") {
+            self.fit_widget_popup("media".to_string());
+        }
 
         // 1. Live Interactive Popup window
         if let (Some(kind), Some(placement)) = (
@@ -39,6 +66,22 @@ impl DockApp {
                         pw.width_px = win_w;
                         pw.height_px = win_h;
                         pw.logical_size = [placement.rect.width, placement.rect.height];
+                        if let Some(bd) = &pw.backdrop {
+                            let (bw, bh, px) = bd.crop(
+                                win_x - mon.bounds.left,
+                                win_y - mon.bounds.top,
+                                win_w,
+                                win_h,
+                            );
+                            pw.over_light = themes::backdrop_is_light(
+                                &px,
+                                bw,
+                                bh,
+                                WHOLE,
+                                Some(pw.over_light),
+                            );
+                            pw.glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
+                        }
                         self.popup_dirty = true;
                     }
                 }
@@ -46,12 +89,23 @@ impl DockApp {
             let needs_create = !same_kind;
             if needs_create {
                 self.popup_dirty = true;
-                if let Some(prev_pw) = self.popup_window.take() {
-                    if prev_pw.kind != kind {
-                        diag_log(&format!("POPUP close kind={:?}", prev_pw.kind));
-                    }
+                let prev_pw = self
+                    .popup_window
+                    .take()
+                    .or_else(|| self.closing_popup.take().map(|(pw, _)| pw));
+                if let Some(prev_pw) = &prev_pw {
+                    diag_log(&format!("POPUP close kind={:?}", prev_pw.kind));
                 }
                 if let Some(mon) = mon {
+                    // Captured before the popup exists, so it never blurs itself. When switching
+                    // popups the old one may still be on screen, so its backdrop is reused.
+                    let backdrop = if themes::popup_uses_backdrop(self.config.glass.theme) {
+                        prev_pw
+                            .and_then(|p| p.backdrop.filter(|_| p.monitor.handle == mon.handle))
+                            .or_else(|| DesktopBackdrop::capture(mon.bounds, themes::backdrop_shrink(self.config.glass.theme)))
+                    } else {
+                        None
+                    };
                     let scale = mon.scale_factor.max(1.0);
                     let pad = POPUP_SHADOW_PAD_LOGICAL;
                     let win_w = ((placement.rect.width + pad * 2.0) * scale).round().max(64.0) as u32;
@@ -81,7 +135,18 @@ impl DockApp {
                                     placement.rect.height,
                                     surface_cfg.alpha_mode
                                 ));
-                                let glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                let mut glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                let mut over_light = false;
+                                if let Some(bd) = &backdrop {
+                                    let (bw, bh, px) = bd.crop(
+                                        win_x - mon.bounds.left,
+                                        win_y - mon.bounds.top,
+                                        win_w,
+                                        win_h,
+                                    );
+                                    over_light = themes::backdrop_is_light(&px, bw, bh, WHOLE, None);
+                                    glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
+                                }
                                 let ui = UiRenderer::new(&gpu, surface_cfg.format);
                                 window.focus();
                                 self.popup_window = Some(PopupWindowSurface {
@@ -93,15 +158,18 @@ impl DockApp {
                                     ui,
                                     kind,
                                     monitor: mon,
+                                    backdrop,
+                                    over_light,
                                     x_px: win_x,
                                     y_px: win_y,
                                     width_px: win_w,
                                     height_px: win_h,
                                     logical_size: [placement.rect.width, placement.rect.height],
                                     opened_at: Instant::now(),
-                                    open_anim: if same_kind { 1.0 } else { 0.0 },
+                                    open_anim: if system_animations_enabled() { 0.0 } else { 1.0 },
                                     open_vel: 0.0,
                                     cursor_local_logical: None,
+                                    last_frame: None,
                                 });
                             }
                         }
@@ -110,6 +178,9 @@ impl DockApp {
             }
         } else if let Some(prev_pw) = self.popup_window.take() {
             diag_log(&format!("POPUP close kind={:?}", prev_pw.kind));
+            if prev_pw.last_frame.is_some() && system_animations_enabled() {
+                self.closing_popup = Some((prev_pw, Instant::now()));
+            }
             self.popups.trim_vram_if_needed(Some(gpu.as_ref()));
         }
 
@@ -198,6 +269,10 @@ impl DockApp {
                                         width_px: win_w,
                                         height_px: win_h,
                                         logical_size: desired_size,
+                                        backdrop: None,
+                                        backdrop_pos: (win_x, win_y),
+                                        backdrop_at: Instant::now(),
+                                        over_light: false,
                                         open_anim: prev_open_anim,
                                         open_vel: 0.0,
                                         cursor_local_logical: None,
@@ -260,7 +335,7 @@ impl DockApp {
                     });
 
                 if needs_create {
-                    self.active_preview = None;
+                    let previous = self.active_preview.take();
                     if let Some(grp) = self
                         .app_tracker
                         .groups()
@@ -315,20 +390,22 @@ impl DockApp {
                                         layout.cards.len(),
                                         thumbs.len()
                                     ));
-                                    self.active_preview = Some(ActiveInDockPreview {
-                                        app_id: active_app_id,
-                                        monitor_hwnd: mon_hwnd,
-                                        anchor_rect: anchor,
+                                    self.active_preview = Some(ActiveInDockPreview::new(
+                                        active_app_id,
+                                        grp.display_name.clone(),
+                                        mon_hwnd,
+                                        anchor,
                                         layout,
                                         thumbs,
-                                        last_refresh: now,
-                                    });
+                                        previous.as_ref(),
+                                    ));
                                 }
                             }
                         }
                     }
                 } else if needs_refresh {
                     if let Some(ap) = self.active_preview.as_mut() {
+                        ap.reopen();
                         ap.last_refresh = now;
                         for card in &ap.layout.cards {
                             if !card.minimized && card.hwnd != 0 {
@@ -342,33 +419,58 @@ impl DockApp {
                             }
                         }
                     }
+                } else if let Some(ap) = self.active_preview.as_mut() {
+                    ap.reopen();
                 }
-            } else if self.active_preview.is_some() {
-                self.active_preview = None;
+            } else {
+                ActiveInDockPreview::dismiss(&mut self.active_preview);
             }
         } else if self.active_preview.is_some() {
             self.preview_hysteresis.reset();
+            ActiveInDockPreview::dismiss(&mut self.active_preview);
+        }
+        if self.active_preview.as_ref().is_some_and(ActiveInDockPreview::is_gone) {
             self.active_preview = None;
+        }
+        // Whatever took the preview away, its last frame must be painted over.
+        let shown_on = self.active_preview.as_ref().map(|ap| ap.monitor_hwnd);
+        if self.preview_drawn_on != shown_on {
+            if let Some(ms) = self.preview_drawn_on.and_then(|h| self.surfaces.get_mut(&h)) {
+                ms.needs_redraw = true;
+            }
+            self.preview_drawn_on = shown_on;
         }
 
         // 3. Opt-in Alt+Tab Switcher overlay window
         if self.config.alt_tab_switcher && self.switcher.is_visible() {
             if self.switcher_window.is_none() {
-                if let Some(mon) = self.surfaces.values().next().map(|s| s.monitor.clone()) {
+                if let Some(mon) = self.switcher_monitor.clone() {
                     let scale = mon.scale_factor.max(1.0);
-                    let panel = self.switcher.layout().panel_rect;
+                    let panel = self.switcher.layout().window_rect();
                     if panel.w > 1.0 && panel.h > 1.0 {
                         let wx = mon.bounds.left + (panel.x * scale).round() as i32;
                         let wy = mon.bounds.top + (panel.y * scale).round() as i32;
                         let ww = (panel.w * scale).round().max(120.0) as u32;
                         let wh = (panel.h * scale).round().max(100.0) as u32;
+                        // Taken before the overlay exists, so it never blurs itself.
+                        let backdrop = if themes::palette_for(self.config.glass.theme).is_matte {
+                            None
+                        } else {
+                            crate::preview::capture_screen_region_bgra(
+                                wx,
+                                wy,
+                                ww as i32,
+                                wh as i32,
+                                themes::backdrop_shrink(self.config.glass.theme),
+                            )
+                        };
                         if let Ok(window) = NativeWindow::create(
                             "Neux Dock Switcher",
                             wx,
                             wy,
                             ww,
                             wh,
-                            false,
+                            true,
                             false,
                         ) {
                             let hwnd = window.hwnd();
@@ -377,9 +479,14 @@ impl DockApp {
                             {
                                 apply_capture_affinity(hwnd, self.config.hide_from_capture);
                                 if let Ok(surface_cfg) = surface_host.configure(&gpu, ww, wh) {
-                                    let glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                    let mut glass = GlassRenderer::new(&gpu, surface_cfg.format);
+                                    let mut over_light = false;
+                                    if let Some((bw, bh, px)) = &backdrop {
+                                        over_light =
+                                            themes::backdrop_is_light(px, *bw, *bh, WHOLE, None);
+                                        glass.upload_backdrop_bgra(&gpu, *bw, *bh, px);
+                                    }
                                     let ui = UiRenderer::new(&gpu, surface_cfg.format);
-                                    window.focus();
                                     self.switcher.sync_dwm_thumbnails(hwnd, scale);
                                     self.switcher_window = Some(SwitcherWindowSurface {
                                         _window: window,
@@ -388,6 +495,7 @@ impl DockApp {
                                         surface_cfg,
                                         glass,
                                         ui,
+                                        over_light,
                                         scale,
                                         width_px: ww,
                                         height_px: wh,
@@ -460,33 +568,53 @@ impl DockApp {
         }
     }
 
+    /// Fade a dismissed popup back toward the edge it opened from, then drop its window.
+    pub(super) fn render_closing_popup(&mut self, gpu: &GpuContext) {
+        let Some((pw, since)) = self.closing_popup.as_mut() else {
+            return;
+        };
+        let t = since.elapsed().as_secs_f32() / POPUP_CLOSE_SECS;
+        let Some(last) = pw.last_frame.as_ref().filter(|_| t < 1.0) else {
+            self.closing_popup = None;
+            return;
+        };
+        let alpha = (1.0 - t).powi(2);
+        let k = 1.0 - 0.05 * t * t;
+        let place = |p: [f32; 2]| {
+            [
+                last.pivot[0] + (p[0] - last.pivot[0]) * k,
+                last.pivot[1] + (p[1] - last.pivot[1]) * k,
+            ]
+        };
+        let mut glass = last.glass;
+        glass.rect_origin = place(glass.rect_origin);
+        glass.rect_size = glass.rect_size.map(|v| v * k);
+        glass.corner_radius *= k;
+        glass.opacity *= alpha;
+        glass.shadow_strength *= alpha;
+        let mut batches = last.batches.clone();
+        for q in batches.iter_mut().flat_map(|b| &mut b.quads) {
+            q.pos = place(q.pos);
+            q.size = q.size.map(|v| v * k);
+            q.corner_radius *= k;
+            q.color[3] *= alpha;
+            q.border_color[3] *= alpha;
+        }
+        let extra = last.extra;
+        present_popup(gpu, pw, &glass, &extra, &batches);
+    }
+
     pub(super) fn render_popup_window(
         &mut self,
         gpu: &GpuContext,
         dt: f32,
-        elapsed_secs: f32,
-        sheen: f32,
     ) {
         let Some(pw) = self.popup_window.as_mut() else {
             return;
         };
 
         // Silky macOS Sequoia underdamped spring for popup open (scale + slide + fade)
-        let mut open_spring_active = false;
-        if (1.0 - pw.open_anim).abs() > 0.002 || pw.open_vel.abs() > 0.01 {
-            open_spring_active = true;
-            let mut rem = dt.clamp(0.0, 0.05);
-            while rem > 0.0 {
-                let step = rem.min(0.004);
-                let accel = 320.0 * (1.0 - pw.open_anim) - 25.0 * pw.open_vel;
-                pw.open_vel += accel * step;
-                pw.open_anim += pw.open_vel * step;
-                rem -= step;
-            }
-        } else {
-            pw.open_anim = 1.0;
-            pw.open_vel = 0.0;
-        }
+        let open_spring_active = step_open_spring(&mut pw.open_anim, &mut pw.open_vel, dt);
         let popup_active_anim = open_spring_active
             || self.last_scroll_active
             || self.last_slide_active
@@ -517,7 +645,8 @@ impl DockApp {
             pad_px
         };
 
-        let popup_theme = PopupTheme::from_glass_config(&self.config.glass);
+        let glass_cfg = self.config.glass.over(pw.over_light);
+        let popup_theme = PopupTheme::from_glass_config(&glass_cfg);
         let cursor_popup_local = pw
             .cursor_local_logical
             .map(|[cx, cy]| [cx - POPUP_SHADOW_PAD_LOGICAL, cy - POPUP_SHADOW_PAD_LOGICAL])
@@ -545,60 +674,32 @@ impl DockApp {
             }
             _ => (self.popups.build_draw_list(&popup_theme), None, None, None),
         };
-        let Some(dl) = draw_list else {
+        let Some(mut dl) = draw_list else {
             return;
         };
+        dl.add_glass_rims(&popup_theme);
 
-        // True Translucent Smoked Obsidian Glass via SOLID_MATTE (ZERO duplicate DXGI capture!)
         let is_media_popup =
             matches!(self.popups.active_kind(), Some(PopupKind::Widget(wid)) if wid == "media");
         let anim_rect_w = panel_w_px * anim_scale;
         let anim_rect_h = panel_h_px * anim_scale;
         let anim_rect_x = pivot_x + (pad_px - pivot_x) * anim_scale;
         let anim_rect_y = pivot_y + (pad_px - pivot_y) * anim_scale + slide_y_px;
-        let mut glass_params = themes::build_glass_params(
-            &self.config.glass,
+        let (mut glass_params, extra) = themes::popup_material(
+            &glass_cfg,
             res_px,
             [anim_rect_x, anim_rect_y],
             [anim_rect_w, anim_rect_h],
             popup_theme.corner_radius * scale * anim_scale,
+            scale,
+            pw.backdrop.is_some(),
+            is_media_popup.then_some(self.media_ambient_palette),
         );
-        glass_params.tint_rgba = [0.11, 0.12, 0.14, 0.78];
-        glass_params.time = elapsed_secs;
-        glass_params.opacity = 0.78 * open_alpha;
-        glass_params.rim_intensity = glass_params.rim_intensity.max(0.38);
-        let extra = if is_media_popup {
-            let pal = self.media_ambient_palette;
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.24,
-                ambient_stop0: pal.primary,
-                ambient_stop1: pal.secondary,
-                ambient_stop2: pal.accent,
-                sheen_strength: sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        } else {
-            GlassExtendedParams {
-                mode: glass_mode::SOLID_MATTE,
-                ambient_strength: 0.10,
-                sheen_strength: sheen.max(0.35),
-                ..GlassExtendedParams::default()
-            }
-        };
+        glass_params.opacity *= open_alpha;
+        glass_params.shadow_strength *= open_alpha;
 
         // Scale and offset all PopupDrawList quads by (pad_px, pad_px)
-        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len() + 1);
-        // Razor-thin 1px outer rim around the translucent obsidian popup shell
-        solid_quads.push(
-            UiQuad::solid(
-                [pad_px, pad_px],
-                [panel_w_px, panel_h_px],
-                [0.0, 0.0, 0.0, 0.0],
-                popup_theme.corner_radius * scale,
-            )
-            .with_border(1.0 * scale, [1.0, 1.0, 1.0, 0.14 * pw.open_anim]),
-        );
+        let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len());
         for (idx, q) in dl.quads.iter().enumerate() {
             // Skip the outermost solid surface quad (index 0) so the frosted Liquid Glass
             // shader renders the translucent panel, top specular rim, and 2-layer shadow cleanly.
@@ -922,32 +1023,14 @@ impl DockApp {
             );
         }
 
-        let frame = match pw.surface_host.surface().get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                pw.surface_host
-                    .surface()
-                    .configure(gpu.device(), &pw.surface_cfg);
-                pw.surface_host.commit();
-                return;
-            }
-            _ => return,
-        };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = gpu
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("neux_dock_popup_encoder"),
+        if present_popup(gpu, pw, &glass_params, &extra, &batches) {
+            pw.last_frame = Some(PopupFrame {
+                glass: glass_params,
+                extra,
+                batches,
+                pivot: [pivot_x, pivot_y],
             });
-        pw.glass
-            .render_extended(gpu, &mut encoder, &view, &glass_params, &extra);
-        pw.ui
-            .render_batches(gpu, &mut encoder, &view, res_px, &batches);
-        gpu.queue().submit(std::iter::once(encoder.finish()));
-        gpu.queue().present(frame);
+        }
     }
 
     pub(super) fn toggle_detached_media(&mut self) {
@@ -1020,4 +1103,41 @@ fn query_window_rect_logical(hwnd: isize, mon: &MonitorDescriptor) -> Option<[f3
 #[cfg(not(windows))]
 fn query_window_rect_logical(_hwnd: isize, _mon: &MonitorDescriptor) -> Option<[f32; 4]> {
     None
+}
+
+/// Present one popup frame. False when the surface was not ready.
+fn present_popup(
+    gpu: &GpuContext,
+    pw: &mut PopupWindowSurface,
+    glass: &neux_glass_wgpu::GlassParams,
+    extra: &neux_glass_wgpu::GlassExtendedParams,
+    batches: &[UiDrawBatch],
+) -> bool {
+    let frame = match pw.surface_host.surface().get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(f)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+        wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+            pw.surface_host
+                .surface()
+                .configure(gpu.device(), &pw.surface_cfg);
+            pw.surface_host.commit();
+            return false;
+        }
+        _ => return false,
+    };
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = gpu
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("neux_dock_popup_encoder"),
+        });
+    pw.glass
+        .render_extended(gpu, &mut encoder, &view, glass, extra);
+    pw.ui
+        .render_batches(gpu, &mut encoder, &view, [pw.width_px as f32, pw.height_px as f32], batches);
+    gpu.queue().submit(std::iter::once(encoder.finish()));
+    gpu.queue().present(frame);
+    true
 }

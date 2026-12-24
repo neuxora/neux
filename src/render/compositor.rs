@@ -184,6 +184,18 @@ impl PillRect {
         self
     }
 
+    /// The pill on its way out through the top screen edge: `hide` 0 = at rest, 1 = gone. Below 0
+    /// (the overshoot when it comes back) a Notch stretches down, so it never leaves the edge.
+    pub fn tucked(mut self, hide: f32) -> Self {
+        let d = (self.bottom() + 12.0) * hide;
+        if self.classic_attached && d < 0.0 {
+            self.height -= d;
+        } else {
+            self.top -= d;
+        }
+        self
+    }
+
     /// Ear radius (0 for the Pill style).
     pub fn ears(&self) -> f32 {
         if self.classic_attached {
@@ -198,6 +210,18 @@ impl PillRect {
         let r = self.corner_radius;
         let radii = if self.classic_attached { [0.0, 0.0, r, r] } else { [r; 4] };
         squircle_path((self.left, self.top, self.right(), self.bottom()), radii, self.ears())
+    }
+
+    /// Edge light path. A Notch leaves out the edge that touches the screen top, so the glass
+    /// looks attached to it; a Pill is lit all around.
+    pub fn rim_outline(&self) -> Vec<Seg> {
+        let mut segs = self.outline();
+        if self.classic_attached {
+            if let Seg::Line(top_right) = segs[1] {
+                segs.splice(..2, [Seg::Move(top_right)]);
+            }
+        }
+        segs
     }
 
     pub fn right(&self) -> f32 {
@@ -273,34 +297,36 @@ mod win_impl {
     use crate::render::tokens::{liquid_glass, GlassStyle, NotchTheme, NotchThemeId, Rgba, TextStyle};
     use std::cell::{Cell, RefCell};
     use windows::core::{h, implement, Interface, GUID, HSTRING, PCWSTR};
-    use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
+    use windows::Foundation::Numerics::{Matrix3x2, Vector2};
     use windows::Foundation::{IPropertyValue, PropertyValue};
     use windows::Graphics::Effects::{
         IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
     };
+    use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
     use windows::System::DispatcherQueueController;
     use windows::UI::Composition::Desktop::DesktopWindowTarget;
     use windows::UI::Composition::{
         CompositionBrush, CompositionEffectSourceParameter, CompositionGeometricClip,
-        CompositionRoundedRectangleGeometry, Compositor, SpriteVisual,
+        CompositionPath, CompositionPathGeometry, Compositor, SpriteVisual,
     };
     use windows::UI::ViewManagement::UISettings;
-    use windows::Win32::Foundation::{BOOL, E_INVALIDARG, HWND};
+    use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_NOTIMPL, HWND};
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-        D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_COMPOSITE_MODE_SOURCE_OVER,
+        D2D1_FIGURE_END, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_COMPOSITE_MODE_SOURCE_OVER,
         D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
     };
     use windows::Win32::Graphics::Direct2D::{
-        CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1Shadow, D2D1CreateFactory,
-        ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
+        CLSID_D2D1ColorMatrix, CLSID_D2D1Composite, CLSID_D2D1GammaTransfer, CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation, CLSID_D2D1Shadow, D2D1CreateFactory,
+        ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory,
+        ID2D1Factory1, ID2D1Geometry,
         ID2D1GradientStopCollection, ID2D1Image, ID2D1Layer, ID2D1LinearGradientBrush,
         ID2D1PathGeometry, ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
         ID2D1StrokeStyle, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
         D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
         D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE,
+        D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
         D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
         D2D1_PROPERTY_TYPE_UNKNOWN, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
         D2D1_STROKE_STYLE_PROPERTIES1,
@@ -342,8 +368,8 @@ mod win_impl {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
     use windows::Win32::System::WinRT::Graphics::Direct2D::{
-        IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
-        GRAPHICS_EFFECT_PROPERTY_MAPPING,
+        IGeometrySource2DInterop, IGeometrySource2DInterop_Impl, IGraphicsEffectD2D1Interop,
+        IGraphicsEffectD2D1Interop_Impl, GRAPHICS_EFFECT_PROPERTY_MAPPING,
     };
     use windows::Win32::System::WinRT::{
         CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE,
@@ -490,17 +516,19 @@ mod win_impl {
         }
     }
 
-    /// WinRT `IGraphicsEffect` wrapping D2D1 GaussianBlur for real GPU Liquid Glass backdrop blur.
+    /// WinRT `IGraphicsEffect` node around a built-in D2D1 effect.
     #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
-    struct GlassBlurEffect {
+    struct GlassEffect {
         name: RefCell<HSTRING>,
-        sigma: f32,
-        source: IGraphicsEffectSource,
+        id: GUID,
+        /// Effect properties in D2D1 index order.
+        props: Vec<IPropertyValue>,
+        sources: Vec<IGraphicsEffectSource>,
     }
 
-    impl IGraphicsEffectSource_Impl for GlassBlurEffect_Impl {}
+    impl IGraphicsEffectSource_Impl for GlassEffect_Impl {}
 
-    impl IGraphicsEffect_Impl for GlassBlurEffect_Impl {
+    impl IGraphicsEffect_Impl for GlassEffect_Impl {
         fn Name(&self) -> windows::core::Result<HSTRING> {
             Ok(self.name.borrow().clone())
         }
@@ -510,9 +538,9 @@ mod win_impl {
         }
     }
 
-    impl IGraphicsEffectD2D1Interop_Impl for GlassBlurEffect_Impl {
+    impl IGraphicsEffectD2D1Interop_Impl for GlassEffect_Impl {
         fn GetEffectId(&self) -> windows::core::Result<GUID> {
-            Ok(CLSID_D2D1GaussianBlur)
+            Ok(self.id)
         }
         fn GetNamedPropertyMapping(
             &self,
@@ -523,120 +551,107 @@ mod win_impl {
             Err(E_INVALIDARG.into())
         }
         fn GetPropertyCount(&self) -> windows::core::Result<u32> {
-            Ok(3)
+            Ok(self.props.len() as u32)
         }
         fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
-            match index {
-                0 => PropertyValue::CreateSingle(self.sigma)?.cast(),
-                1 => PropertyValue::CreateUInt32(1)?.cast(), // D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED
-                2 => PropertyValue::CreateUInt32(1)?.cast(), // D2D1_BORDER_MODE_HARD
-                _ => Err(E_INVALIDARG.into()),
-            }
+            self.props.get(index as usize).cloned().ok_or_else(|| E_INVALIDARG.into())
         }
         fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
-            if index == 0 {
-                Ok(self.source.clone())
-            } else {
-                Err(E_INVALIDARG.into())
-            }
+            self.sources.get(index as usize).cloned().ok_or_else(|| E_INVALIDARG.into())
         }
         fn GetSourceCount(&self) -> windows::core::Result<u32> {
-            Ok(1)
+            Ok(self.sources.len() as u32)
         }
     }
 
-    /// WinRT `IGraphicsEffect` wrapping D2D1 Saturation so colors behind Liquid Glass glow vividly.
-    #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
-    struct GlassSaturationEffect {
-        name: RefCell<HSTRING>,
-        saturation: f32,
-        source: IGraphicsEffectSource,
-    }
-
-    impl IGraphicsEffectSource_Impl for GlassSaturationEffect_Impl {}
-
-    impl IGraphicsEffect_Impl for GlassSaturationEffect_Impl {
-        fn Name(&self) -> windows::core::Result<HSTRING> {
-            Ok(self.name.borrow().clone())
-        }
-        fn SetName(&self, name: &HSTRING) -> windows::core::Result<()> {
-            *self.name.borrow_mut() = name.clone();
-            Ok(())
-        }
-    }
-
-    impl IGraphicsEffectD2D1Interop_Impl for GlassSaturationEffect_Impl {
-        fn GetEffectId(&self) -> windows::core::Result<GUID> {
-            Ok(CLSID_D2D1Saturation)
-        }
-        fn GetNamedPropertyMapping(
-            &self,
-            _name: &PCWSTR,
-            _index: *mut u32,
-            _mapping: *mut GRAPHICS_EFFECT_PROPERTY_MAPPING,
-        ) -> windows::core::Result<()> {
-            Err(E_INVALIDARG.into())
-        }
-        fn GetPropertyCount(&self) -> windows::core::Result<u32> {
-            Ok(1)
-        }
-        fn GetProperty(&self, index: u32) -> windows::core::Result<IPropertyValue> {
-            if index == 0 {
-                PropertyValue::CreateSingle(self.saturation)?.cast()
-            } else {
-                Err(E_INVALIDARG.into())
-            }
-        }
-        fn GetSource(&self, index: u32) -> windows::core::Result<IGraphicsEffectSource> {
-            if index == 0 {
-                Ok(self.source.clone())
-            } else {
-                Err(E_INVALIDARG.into())
-            }
-        }
-        fn GetSourceCount(&self) -> windows::core::Result<u32> {
-            Ok(1)
-        }
-    }
-
+    /// Desktop behind the Notch -> blur -> saturation -> a veil that keeps the ink readable: white
+    /// where the desktop is dark, or black where it is bright. Like the Dock's lens it goes by
+    /// lightness, not channel by channel, so colours stay colours.
     fn build_liquid_glass_brush(
         compositor: &Compositor,
         host_backdrop: &CompositionBrush,
-        blur_sigma: f32,
-        saturation: f32,
-    ) -> Option<CompositionBrush> {
-        let src_param = CompositionEffectSourceParameter::Create(h!("Backdrop")).ok()?;
-        let src_iface: IGraphicsEffectSource = src_param.cast().ok()?;
-        let blur: IGraphicsEffectSource = GlassBlurEffect {
-            name: RefCell::new(HSTRING::from("Blur")),
-            sigma: blur_sigma,
-            source: src_iface,
+        style: GlassStyle,
+        light: bool,
+    ) -> windows::core::Result<CompositionBrush> {
+        let num = |v: f32| PropertyValue::CreateSingle(v)?.cast::<IPropertyValue>();
+        let int = |v: u32| PropertyValue::CreateUInt32(v)?.cast::<IPropertyValue>();
+        let flag = |v: bool| PropertyValue::CreateBoolean(v)?.cast::<IPropertyValue>();
+        let node = |name: &str, id: GUID, props: Vec<IPropertyValue>, sources: Vec<IGraphicsEffectSource>| -> IGraphicsEffectSource {
+            GlassEffect { name: RefCell::new(HSTRING::from(name)), id, props, sources }.into()
+        };
+        let array = |v: &[f32]| PropertyValue::CreateSingleArray(v)?.cast::<IPropertyValue>();
+        let (sigma, saturation) = style.backdrop_blur();
+        // The compositor only takes trees, so the desktop and its veil each get their own copy.
+        let frosted = |blur: &str, sat: &str| -> windows::core::Result<IGraphicsEffectSource> {
+            let src: IGraphicsEffectSource =
+                CompositionEffectSourceParameter::Create(h!("Backdrop"))?.cast()?;
+            // Balanced optimization, hard border.
+            let blur = node(blur, CLSID_D2D1GaussianBlur, vec![num(sigma)?, int(1)?, int(1)?], vec![src]);
+            Ok(node(sat, CLSID_D2D1Saturation, vec![num(saturation)?], vec![blur]))
+        };
+        // Lightness of the desktop as alpha: rows are the R, G, B, A inputs and the offset; then
+        // "straight alpha" and "clamp output".
+        let veil = liquid_glass::veil(light);
+        let mut matrix = [0.0f32; 20];
+        for (row, weight) in liquid_glass::LUMA.into_iter().enumerate() {
+            matrix[row * 4 + 3] = weight * veil.slope;
         }
-        .into();
-        let sat: IGraphicsEffect = GlassSaturationEffect {
-            name: RefCell::new(HSTRING::from("Sat")),
-            saturation,
-            source: blur,
+        matrix[19] = veil.start;
+        let luma = node(
+            "Luma",
+            CLSID_D2D1ColorMatrix,
+            vec![array(&matrix)?, int(2)?, flag(true)?],
+            vec![frosted("VeilBlur", "VeilSat")?],
+        );
+        // Amplitude, exponent, offset and "disabled" for R, G, B, A, then "clamp output". The
+        // colour is flat white or black; only the alpha follows the desktop.
+        let ink = if light { 1.0 } else { 0.0 };
+        let mut curve = Vec::with_capacity(17);
+        for (amplitude, exponent, offset) in
+            [(0.0, 1.0, ink), (0.0, 1.0, ink), (0.0, 1.0, ink), (veil.amplitude, veil.exponent, veil.offset)]
+        {
+            curve.extend([num(amplitude)?, num(exponent)?, num(offset)?, flag(false)?]);
         }
-        .into();
-        let factory = compositor.CreateEffectFactory(&sat).ok()?;
-        let brush = factory.CreateBrush().ok()?;
-        brush.SetSourceParameter(h!("Backdrop"), host_backdrop).ok()?;
-        brush.cast().ok()
+        curve.push(flag(true)?);
+        let veil = node("Veil", CLSID_D2D1GammaTransfer, curve, vec![luma]);
+        // Source over.
+        let glass: IGraphicsEffect =
+            node("Glass", CLSID_D2D1Composite, vec![int(0)?], vec![frosted("Blur", "Sat")?, veil]).cast()?;
+        let brush = compositor.CreateEffectFactory(&glass)?.CreateBrush()?;
+        brush.SetSourceParameter(h!("Backdrop"), host_backdrop)?;
+        brush.cast()
+    }
+    /// Hands a D2D path to the WinRT compositor.
+    #[implement(IGeometrySource2D, IGeometrySource2DInterop)]
+    struct ShellPath(ID2D1PathGeometry);
+
+    impl IGeometrySource2D_Impl for ShellPath_Impl {}
+
+    impl IGeometrySource2DInterop_Impl for ShellPath_Impl {
+        fn GetGeometry(&self) -> windows::core::Result<ID2D1Geometry> {
+            self.0.cast()
+        }
+        fn TryGetGeometryUsingFactory(
+            &self,
+            _factory: Option<&ID2D1Factory>,
+        ) -> windows::core::Result<ID2D1Geometry> {
+            Err(E_NOTIMPL.into())
+        }
     }
 
-    /// Optional WinRT `HostBackdropBrush` + GPU GaussianBlur/Saturation Liquid Glass backdrop
-    /// clipped to the morphing pill geometry.
+    /// Optional WinRT `HostBackdropBrush` Liquid Glass backdrop clipped to the morphing shell path.
     struct WinRtGlassBackdrop {
         _dq_controller: DispatcherQueueController,
-        _compositor: Compositor,
+        compositor: Compositor,
         _target: DesktopWindowTarget,
         sprite: SpriteVisual,
-        brush_regular: CompositionBrush,
-        brush_clear: CompositionBrush,
-        active_style: GlassStyle,
-        rect_geom: CompositionRoundedRectangleGeometry,
-        _clip: CompositionGeometricClip,
+        raw_backdrop: CompositionBrush,
+        /// `(style, light ink theme)` of the sprite's brush and whether it could be built.
+        active: Option<((GlassStyle, bool), bool)>,
+        path_geom: CompositionPathGeometry,
+        clip: CompositionGeometricClip,
+        /// Shell path and scale the clip was made from.
+        clipped: Option<(ID2D1PathGeometry, f32)>,
         visible: bool,
     }
 
@@ -663,79 +678,70 @@ mod win_impl {
                 let target = interop.CreateDesktopWindowTarget(hwnd, false).ok()?;
 
                 let raw_backdrop: CompositionBrush = compositor.CreateHostBackdropBrush().ok()?.cast().ok()?;
-                let brush_regular = build_liquid_glass_brush(
-                    &compositor,
-                    &raw_backdrop,
-                    liquid_glass::BLUR_SIGMA_REGULAR,
-                    liquid_glass::SATURATION_REGULAR,
-                )
-                .unwrap_or_else(|| raw_backdrop.clone());
-                let brush_clear = build_liquid_glass_brush(
-                    &compositor,
-                    &raw_backdrop,
-                    liquid_glass::BLUR_SIGMA_CLEAR,
-                    liquid_glass::SATURATION_CLEAR,
-                )
-                .unwrap_or(raw_backdrop);
-
                 let sprite = compositor.CreateSpriteVisual().ok()?;
-                sprite.SetBrush(&brush_regular).ok()?;
                 sprite.SetIsVisible(false).ok()?;
 
-                let rect_geom = compositor.CreateRoundedRectangleGeometry().ok()?;
-                let clip = compositor.CreateGeometricClipWithGeometry(&rect_geom).ok()?;
+                let path_geom = compositor.CreatePathGeometry().ok()?;
+                let clip = compositor.CreateGeometricClipWithGeometry(&path_geom).ok()?;
                 sprite.SetClip(&clip).ok()?;
                 target.SetRoot(&sprite).ok()?;
 
                 Some(Self {
                     _dq_controller: dq_controller,
-                    _compositor: compositor,
+                    compositor,
                     _target: target,
                     sprite,
-                    brush_regular,
-                    brush_clear,
-                    active_style: GlassStyle::Regular,
-                    rect_geom,
-                    _clip: clip,
+                    raw_backdrop,
+                    active: None,
+                    path_geom,
+                    clip,
+                    clipped: None,
                     visible: false,
                 })
             }
         }
 
-        fn update(&mut self, pill: &PillRect, effective_scale: f32, enabled: bool, style: GlassStyle) {
-            if !enabled {
+        /// Returns whether the glass is showing.
+        fn update(
+            &mut self,
+            shell: Option<ID2D1PathGeometry>,
+            effective_scale: f32,
+            style: GlassStyle,
+            light: bool,
+        ) -> bool {
+            let want = (style, light);
+            if shell.is_some() && self.active.map(|(key, _)| key) != Some(want) {
+                let built = build_liquid_glass_brush(&self.compositor, &self.raw_backdrop, style, light)
+                    .and_then(|b| self.sprite.SetBrush(&b))
+                    .is_ok();
+                self.active = Some((want, built));
+            }
+            // Without the tone curve white ink can vanish, so a failed brush means a solid shell.
+            let Some(shell) = shell.filter(|_| self.active.is_some_and(|(_, built)| built)) else {
                 if self.visible {
                     let _ = self.sprite.SetIsVisible(false);
                     self.visible = false;
                 }
-                return;
+                return false;
+            };
+            let clipped = Some((shell, effective_scale));
+            if self.clipped != clipped {
+                let _ = self.sprite.SetSize(Vector2::new(
+                    CANVAS_LOGICAL_W * effective_scale,
+                    CANVAS_LOGICAL_H * effective_scale,
+                ));
+                let _ = self.clip.SetScale(Vector2::new(effective_scale, effective_scale));
+                if let Some((shell, _)) = &clipped {
+                    let source: IGeometrySource2D = ShellPath(shell.clone()).into();
+                    let _ = CompositionPath::Create(&source).and_then(|p| self.path_geom.SetPath(&p));
+                }
+                self.clipped = clipped;
             }
-            if self.active_style != style {
-                let b = match style {
-                    GlassStyle::Regular => &self.brush_regular,
-                    GlassStyle::Clear => &self.brush_clear,
-                };
-                let _ = self.sprite.SetBrush(b);
-                self.active_style = style;
-            }
-            let x = pill.left * effective_scale;
-            let y = pill.top * effective_scale;
-            let w = pill.width * effective_scale;
-            let h = pill.height * effective_scale;
-            let r = pill.corner_radius * effective_scale;
-
-            let _ = self.sprite.SetOffset(Vector3::new(0.0, 0.0, 0.0));
-            let _ = self.sprite.SetSize(Vector2::new(
-                CANVAS_LOGICAL_W * effective_scale,
-                CANVAS_LOGICAL_H * effective_scale,
-            ));
-            let _ = self.rect_geom.SetOffset(Vector2::new(x, y));
-            let _ = self.rect_geom.SetSize(Vector2::new(w, h));
-            let _ = self.rect_geom.SetCornerRadius(Vector2::new(r, r));
             if !self.visible {
                 let _ = self.sprite.SetIsVisible(true);
                 self.visible = true;
             }
+            true
         }
     }
 
@@ -785,12 +791,14 @@ mod win_impl {
         /// When true (Frost light glass content pass), near-white monochrome ink/fills are remapped
         /// onto deep slate (`#0F172A`) so every page remains high-contrast on light frosted glass.
         light_ink_remap: Cell<bool>,
+        /// Whether the desktop behind the live glass is light; `None` while the shell is solid.
+        pub glass_over_light: Cell<Option<bool>>,
         /// At most one blurred layer per frame (design-spec §7).
         blur_used: Cell<bool>,
         blur_fx: RefCell<Option<ID2D1Effect>>,
         shadow_cache: RefCell<Option<ShadowCache>>,
-        /// Cached squircle `ID2D1PathGeometry` for the current pill dimensions.
-        shell_geom_cache: RefCell<Option<([f32; 6], ID2D1PathGeometry)>>,
+        /// Cached `(fill outline, rim path)` for the current pill dimensions.
+        shell_geom_cache: RefCell<Option<([f32; 6], (ID2D1PathGeometry, ID2D1PathGeometry))>>,
         /// Pre-built Liquid Glass gradient stop collections per `(GlassStyle, specular, rim_bounce)`.
         glass_stops_cache: RefCell<Option<GlassStopsCache>>,
         /// Cached ambient glow stop collection + brush keyed by `(color, alpha)`.
@@ -1061,6 +1069,7 @@ mod win_impl {
                     icon_formats: RefCell::new(std::collections::HashMap::new()),
                     reduced_motion: Cell::new(false),
                     light_ink_remap: Cell::new(false),
+                    glass_over_light: Cell::new(None),
                     blur_used: Cell::new(false),
                     blur_fx: RefCell::new(None),
                     shadow_cache: RefCell::new(None),
@@ -1175,13 +1184,12 @@ mod win_impl {
             pill: &PillRect,
             want_glass: bool,
             style: GlassStyle,
+            light: bool,
         ) -> bool {
-            if let Some(ref mut backdrop) = self.glass_backdrop {
-                backdrop.update(pill, self.effective_scale, want_glass, style);
-                want_glass
-            } else {
-                false
-            }
+            let shell = if want_glass { self.cached_shell_geometry(pill).ok() } else { None };
+            self.glass_backdrop
+                .as_mut()
+                .is_some_and(|b| b.update(shell, self.effective_scale, style, light))
         }
 
         /// Decode & cache SMTC album art bytes into a GPU `ID2D1Bitmap` via WIC.
@@ -1373,14 +1381,23 @@ mod win_impl {
         /// Reuse the shared scratch solid-color brush with `color` set (zero GPU allocation).
         /// Callers must not hold two simultaneous brushes of different colors from this helper.
         pub fn create_brush(&self, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush, String> {
+            let ink = self.remap_ink(Rgba::new(color.r, color.g, color.b, color.a));
             unsafe {
-                self.text_brush.SetColor(&color);
+                self.text_brush.SetColor(&ink.to_d2d());
             }
             Ok(self.text_brush.clone())
         }
 
         /// Closed Direct2D geometry from plain-data path segments.
         pub fn path_geometry(&self, segs: &[Seg]) -> Result<ID2D1PathGeometry, String> {
+            self.path_geometry_ending(segs, D2D1_FIGURE_END_CLOSED)
+        }
+
+        fn path_geometry_ending(
+            &self,
+            segs: &[Seg],
+            end: D2D1_FIGURE_END,
+        ) -> Result<ID2D1PathGeometry, String> {
             unsafe {
                 let geom = self
                     .d2d_factory
@@ -1395,7 +1412,7 @@ mod win_impl {
                     match *s {
                         Seg::Move(p) => {
                             if open {
-                                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                                sink.EndFigure(end);
                             }
                             sink.BeginFigure(pt(p), D2D1_FIGURE_BEGIN_FILLED);
                             open = true;
@@ -1409,7 +1426,7 @@ mod win_impl {
                     }
                 }
                 if open {
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                    sink.EndFigure(end);
                 }
                 sink.Close().map_err(|e| format!("sink Close failed: {e}"))?;
                 Ok(geom.into())
@@ -1417,6 +1434,14 @@ mod win_impl {
         }
 
         fn cached_shell_geometry(&self, pill: &PillRect) -> Result<ID2D1PathGeometry, String> {
+            self.cached_shell_geometries(pill).map(|(shell, _)| shell)
+        }
+
+        /// `(fill outline, rim path)` of the shell.
+        fn cached_shell_geometries(
+            &self,
+            pill: &PillRect,
+        ) -> Result<(ID2D1PathGeometry, ID2D1PathGeometry), String> {
             let key = [
                 pill.left,
                 pill.top,
@@ -1430,9 +1455,15 @@ mod win_impl {
                     return Ok(g.clone());
                 }
             }
-            let geom = self.path_geometry(&pill.outline())?;
-            *self.shell_geom_cache.borrow_mut() = Some((key, geom.clone()));
-            Ok(geom)
+            let shell = self.path_geometry(&pill.outline())?;
+            let rim = if pill.classic_attached {
+                self.path_geometry_ending(&pill.rim_outline(), D2D1_FIGURE_END_OPEN)?
+            } else {
+                shell.clone()
+            };
+            let geoms = (shell, rim);
+            *self.shell_geom_cache.borrow_mut() = Some((key, geoms.clone()));
+            Ok(geoms)
         }
 
         fn cached_squircle_geometry(
@@ -1576,7 +1607,7 @@ mod win_impl {
             hover_logical: Option<(f32, f32)>,
             reduced_motion: bool,
         ) {
-            let Ok(geom) = self.cached_shell_geometry(pill) else {
+            let Ok((geom, rim)) = self.cached_shell_geometries(pill) else {
                 return;
             };
             if let Some(sh) = pill.shadow {
@@ -1590,9 +1621,13 @@ mod win_impl {
             );
             unsafe {
                 self.text_brush.SetColor(&fill.to_d2d());
+                // Replace what is under the shell: its own shadow would darken clear glass.
+                self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 self.d2d_ctx.FillGeometry(&geom, &self.text_brush, None);
+                self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             }
-            if theme.shell_wash.a > 0.004 {
+            // Light glass gets its white from the tone curve alone, so it stays clear.
+            if theme.shell_wash.a > 0.004 && !(glass_active && theme.is_light) {
                 self.draw_pill_ambient_glow(pill, theme.shell_wash, theme.shell_wash.a);
             }
             if !glass_active {
@@ -1600,7 +1635,7 @@ mod win_impl {
                     unsafe {
                         self.text_brush.SetColor(&theme.neutral_rim.to_d2d());
                         self.d2d_ctx.DrawGeometry(
-                            &geom,
+                            &rim,
                             &self.text_brush,
                             1.1,
                             &self.round_stroke,
@@ -1629,7 +1664,7 @@ mod win_impl {
             }
 
             let cx = pill.left + pill.width * 0.5;
-            // 1. Top inner curved glass gloss gradient (clipped cleanly to the squircle outline).
+            // 1. Faint light from above.
             let gloss_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F { x: cx, y: pill.top },
                 endPoint: D2D_POINT_2F {
@@ -1643,7 +1678,7 @@ mod win_impl {
                 self.d2d_ctx.FillGeometry(&geom, &stops.gloss_brush, None);
             }
 
-            // 2. Curved inner lens refraction bevel (thick luminous band clipped strictly inside the squircle).
+            // 2. Curved glass edge: light that gathers at the rim and fades inwards.
             let diag_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                 startPoint: D2D_POINT_2F { x: pill.left, y: pill.top },
                 endPoint: D2D_POINT_2F { x: pill.right(), y: pill.bottom() },
@@ -1667,12 +1702,10 @@ mod win_impl {
                     layerOptions: D2D1_LAYER_OPTIONS1_NONE,
                 };
                 self.d2d_ctx.PushLayer(&params, None);
-                self.d2d_ctx.DrawGeometry(
-                    &geom,
-                    &stops.bevel_brush,
-                    liquid_glass::BEVEL_STROKE_W,
-                    &self.round_stroke,
-                );
+                for (width, strength) in liquid_glass::BEVEL_PASSES {
+                    stops.bevel_brush.SetOpacity(strength);
+                    self.d2d_ctx.DrawGeometry(&rim, &stops.bevel_brush, width, &self.round_stroke);
+                }
                 self.d2d_ctx.PopLayer();
                 let _ = std::mem::ManuallyDrop::into_inner(params.geometricMask);
             }
@@ -1682,7 +1715,7 @@ mod win_impl {
                 stops.rim_brush.SetStartPoint(diag_props.startPoint);
                 stops.rim_brush.SetEndPoint(diag_props.endPoint);
                 self.d2d_ctx.DrawGeometry(
-                    &geom,
+                    &rim,
                     &stops.rim_brush,
                     liquid_glass::RIM_STROKE_W,
                     &self.round_stroke,
@@ -1711,7 +1744,7 @@ mod win_impl {
                             stops.sheen_rim_brush.SetRadiusX(r);
                             stops.sheen_rim_brush.SetRadiusY(r);
                             self.d2d_ctx.DrawGeometry(
-                                &geom,
+                                &rim,
                                 &stops.sheen_rim_brush,
                                 liquid_glass::SHEEN_STROKE_W,
                                 &self.round_stroke,
@@ -1796,18 +1829,48 @@ mod win_impl {
             }
         }
 
+        /// Soft round glow: `color` at the center, fading to nothing at radius `r`.
+        pub fn draw_soft_glow(&self, c: (f32, f32), r: f32, color: Rgba) {
+            if color.a <= 0.004 || r <= 0.5 {
+                return;
+            }
+            let stop = |position, a| D2D1_GRADIENT_STOP { position, color: color.with_alpha(color.a * a).to_d2d() };
+            let stops = [stop(0.0, 1.0), stop(0.45, 0.45), stop(0.75, 0.12), stop(1.0, 0.0)];
+            let center = D2D_POINT_2F { x: c.0, y: c.1 };
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center,
+                gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                radiusX: r,
+                radiusY: r,
+            };
+            unsafe {
+                let Ok(stops) = ID2D1RenderTarget::CreateGradientStopCollection(
+                    &self.d2d_ctx,
+                    &stops,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                ) else {
+                    return;
+                };
+                if let Ok(brush) = self.d2d_ctx.CreateRadialGradientBrush(&props, None, &stops) {
+                    let rc = D2D_RECT_F { left: c.0 - r, top: c.1 - r, right: c.0 + r, bottom: c.1 + r };
+                    self.d2d_ctx.FillRectangle(&rc, &brush);
+                }
+            }
+        }
+
         /// Stroke a subtle 1 px context-aware rim around the island squircle outline.
         pub fn draw_pill_rim_glow(&self, pill: &PillRect, color: Rgba) {
             if color.a <= 0.004 {
                 return;
             }
-            let Ok(geom) = self.cached_shell_geometry(pill) else {
+            let Ok((_, rim)) = self.cached_shell_geometries(pill) else {
                 return;
             };
             unsafe {
                 self.text_brush.SetColor(&color.to_d2d());
                 self.d2d_ctx
-                    .DrawGeometry(&geom, &self.text_brush, 1.0, &self.round_stroke);
+                    .DrawGeometry(&rim, &self.text_brush, 1.0, &self.round_stroke);
             }
         }
 
@@ -1900,8 +1963,13 @@ mod win_impl {
             out
         }
 
+        /// The Notch palette for these settings and the desktop behind the glass.
+        pub fn notch_theme(&self, a: &crate::services::store::AppearanceSettings) -> NotchTheme {
+            NotchTheme::resolve_over(&a.theme_id, &a.accent_color, self.glass_over_light.get())
+        }
+
         #[inline]
-        fn remap_ink(&self, c: Rgba) -> Rgba {
+        pub(crate) fn remap_ink(&self, c: Rgba) -> Rgba {
             if !self.light_ink_remap.get() {
                 return c;
             }
@@ -2225,12 +2293,41 @@ mod win_impl {
             if color.a <= 0.003 {
                 return;
             }
-            let color = self.remap_ink(color);
+            // Groups and buttons on light glass are soft white, like the Dock's. Thin shapes are
+            // tracks and hairlines, which need ink.
+            let soft = self.glass_over_light.get() == Some(true)
+                && self.light_ink_remap.get()
+                && color.a < 0.24
+                && rect.3 - rect.1 > 8.0
+                && color.r.min(color.g).min(color.b) >= 0.92;
+            let color = if soft { color.with_alpha(color.a * 4.0) } else { self.remap_ink(color) };
             if let Some(g) = self.cached_squircle_geometry(rect, radius) {
                 unsafe {
                     self.text_brush.SetColor(&color.to_d2d());
                     self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
                 }
+            }
+        }
+
+        /// A small floating panel. On the glass Notch it is a clear piece of the same glass: it
+        /// replaces the content below it, so the desktop shows through. On a solid Notch it is `solid`.
+        pub fn fill_floating(&self, rect: (f32, f32, f32, f32), radius: f32, solid: Rgba, alpha: f32) {
+            let Some(light) = self.glass_over_light.get() else {
+                self.with_light_ink_remap(false, || self.fill_squircle(rect, radius, solid.fade(alpha)));
+                return;
+            };
+            let Some(g) = self.cached_squircle_geometry(rect, radius) else {
+                return;
+            };
+            let (fill, rim) = if light { (0.50, 0.75) } else { (0.14, 0.26) };
+            let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
+            unsafe {
+                self.text_brush.SetColor(&white.with_alpha(fill * alpha).to_d2d());
+                self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
+                self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                self.text_brush.SetColor(&white.with_alpha(rim * alpha).to_d2d());
+                self.d2d_ctx.DrawGeometry(&g, &self.text_brush, 0.8, &self.round_stroke);
             }
         }
 
@@ -2357,6 +2454,8 @@ mod win_impl {
                 self.d2d_ctx
                     .EndDraw(None, None)
                     .map_err(|e| format!("EndDraw failed: {e}"))?;
+                #[cfg(test)]
+                crate::render::snapshot::grab(&self.d2d_ctx);
                 self.swap_chain
                     .Present(1, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
                     .ok()
@@ -2487,6 +2586,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tucked_notch_leaves_through_the_top_and_never_detaches_from_it() {
+        let rest = PillRect::centered(300.0, 40.0, 16.0, 0.0, true);
+        assert_eq!(rest.tucked(0.0).bottom(), rest.bottom());
+        assert!(rest.tucked(1.0).bottom() < 0.0);
+        let over = rest.tucked(-0.05);
+        assert_eq!(over.top, 0.0);
+        assert!(over.height > rest.height);
+        assert!(PillRect::centered(300.0, 40.0, 16.0, 8.0, false).tucked(1.0).bottom() < 0.0);
+    }
+
+    #[test]
     fn pill_rect_clamps_to_nusa_max_active_region() {
         let p = PillRect::centered(900.0, 400.0, 28.0, 10.0, false);
         assert_eq!(p.width, MAX_ACTIVE_LOGICAL_W);
@@ -2512,6 +2622,17 @@ mod tests {
         assert_eq!((w, h), (1, 2));
         assert_eq!(px, vec![0, 0, 0, 0, 1, 2, 3, 255]);
         assert!(icon_bmp_to_pbgra(&bmp[..40]).is_none());
+    }
+
+    #[test]
+    fn notch_rim_leaves_the_screen_edge_unlit() {
+        let notch = PillRect::centered(300.0, 40.0, 16.0, 0.0, true);
+        let ear = notch.ears();
+        let rim = notch.rim_outline();
+        assert_eq!(rim[0], Seg::Move((notch.right() + ear, 0.0)));
+        assert!(!rim.iter().any(|s| matches!(s, Seg::Line((_, y)) if *y == 0.0)));
+        let pill = PillRect::centered(300.0, 40.0, 16.0, 8.0, false);
+        assert_eq!(pill.rim_outline(), pill.outline());
     }
 
     #[test]

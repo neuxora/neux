@@ -4,14 +4,14 @@ impl DockApp {
     pub(super) fn execute_switcher_action(&mut self, action: SwitcherAction) {
         match action {
             SwitcherAction::CommitSwitch(hwnd) | SwitcherAction::QuickSwitch(hwnd) => {
-                crate::switcher::activate_window(hwnd);
                 self.switcher_window = None;
+                crate::switcher::activate_window(hwnd);
+                self.note_foreground(hwnd);
             }
             SwitcherAction::CloseWindow(hwnd) => {
-                crate::switcher::close_window(hwnd);
-                if !self.switcher.is_visible() {
-                    self.switcher_window = None;
-                }
+                crate::apps::close_window(hwnd);
+                // The panel shrinks with its grid, so let the next sync rebuild the overlay.
+                self.switcher_window = None;
             }
             SwitcherAction::Cancelled => {
                 self.switcher_window = None;

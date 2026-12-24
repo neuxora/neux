@@ -8,13 +8,13 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Stable Release](https://img.shields.io/badge/Release-v1.3.2-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Stable Release](https://img.shields.io/badge/Release-v1.4.0-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-648%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-671%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.3.2 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.3.2.exe)**
+**[Download Windows Installer (v1.4.0 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.4.0.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -28,11 +28,12 @@
 
 ---
 
-## What's New in v1.3.2
+## What's New in v1.4.0
 
-- **Offline Kanji → Romaji:** Full Hepburn romaji for Kanji + Kana lyrics via an embedded IPADIC-derived reading table (138,075 entries, loaded lazily with no new dependencies). `夜に駆ける` → `yorunikakeru`, `日本語` → `nihongo`, with a safe fallback to kana-only if the table fails to load. NAIST/ICOT credit in **Settings → About** and `THIRD-PARTY-NOTICES.md`.
-- **Cleaner Notch & Dock Lyrics:** The expanded notch lyrics column shows two lines (current + next) at normal text sizes when romaji is present, compact lyrics shows the romaji line in `Both` mode, Dock LRC honors **Show lyrics** (clears when off, no stale lines), the **Line order** segmented control fits its labels, and the per-track offset chips were removed from the expanded notch (the **Settings → Media → Lyrics** offset slider and Reset remain).
-- **Faster Rendering & Lower Idle CPU:** Cached text layout/measure, Liquid Glass gradient brushes, and squircle geometry in the compositor; debounced animation safety timer; shared stroke and text caches in settings, onboarding, and update popup; and lightweight Dock audio ticks that skip unchanged palette extraction and LRC parsing. Measured on Xarr: expanded lyrics frame time −44%, compact lyrics −31%, settings render −42%, idle mascot CPU −15%.
+- **One Liquid Glass everywhere:** The Dock, its popups, Launchpad, Spotlight, Control Center, and the Notch share the same clear glass. Text turns dark or light to match the desktop behind it.
+- **New Alt+Tab and window previews:** A Neux window grid with live thumbnails in most-recently-used order, and larger Dock previews that spring open.
+- **Music without cut-off text:** The Dock player wraps long lyrics, titles, artists, and albums. Its pop-out window uses live glass that follows what is behind it.
+- **Calmer design, livelier motion:** Notch pages, Dock popups, Settings, and onboarding use soft groups and larger type. Alert cards animate again, and the Notch slides in and out of the screen edge. Everything follows reduced motion.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -43,12 +44,14 @@ Enable anytime in **Settings → Dock → Enable Neux Dock** (coexists seamlessl
 ![Neux Dock Core Panels](docs/screenshots/dock-popups-1.png)
 
 - **Divider-Free Unified Free Placement:** Drag any app, widget, Launchpad, Spotlight, Control Center, or Clock horizontally to place it anywhere on the Dock bar, with parabolic hover magnification and tactile hop/dip spring animations.
-- **Native Windows 11/10 System Tray Proxy:** A lightweight background `Shell_TrayWnd` proxy forwards every `Shell_NotifyIcon` call to Explorer while rendering live tray apps directly inside **Control Center** — left-click and right-click deliver authentic native Windows tray windows and context menus, plus a one-click **Windows ^** overflow button.
+- **Native Windows 11/10 System Tray Proxy:** A lightweight background `Shell_TrayWnd` proxy forwards every `Shell_NotifyIcon` call to Explorer while rendering live tray apps directly inside **Control Center** — left-click and right-click deliver authentic native Windows tray windows and context menus, plus a one-click **Windows** overflow button.
 - **Top-Center Spotlight & macOS Launchpad:** 620 px Spotlight Search anchored below the Dynamic Island (apps, files, math, URLs, commands), 6×3 Launchpad with custom profile avatar/name & power controls, and 2-way WASAPI Control Center audio sync with per-app volume mixer and detailed output devices.
 
 ![Neux Dock Modular Widgets](docs/screenshots/dock-popups-2.png)
 
 - **Modular Widgets & Expanded Context Menu:** Uncapped smooth-scrolling **Gaming Hub** with real Steam/Epic game icons, Dock-resizable **Photo & Animated GIF** widget (`Auto / 1:1 / 4:3 / 16:9` with single-slot GPU texture reuse), **Weather**, **Prayer Times**, **Virtual Desktops (Spaces)**, **Calendar**, **Notifications**, and right-click app menus with **New Window**, **Run as Administrator**, **Open File Location**, **Pin/Unpin**, **Minimize/Restore**, **Close Window**, and **End Task**.
+- **Alt+Tab Window Grid:** One live thumbnail per window in most-recently-used order, on the monitor under the cursor.
+- **Music Player with Synced Lyrics:** Transport controls, seek bar, and wrapped lyrics in the Dock, or popped out as a floating glass window you can drag anywhere.
 - **Invisible-Scrollbar Smooth Scrolling:** Exponential inertia wheel scrolling everywhere with zero cluttered scrollbar bars.
 
 ---
@@ -84,7 +87,7 @@ The compact island sits cleanly at the top center of your display and adapts aut
 - **Screenshot Pill:** Detects copied screenshots (`ClipboardImage`) and offers instant **Shelf** (save PNG directly to File Shelf) and **Text** (run WinRT offline OCR) chips.
 - **Smart Clipboard Pill:** Automatically classifies copied text — math expressions, currency amounts (with live conversion), URLs, and `@HH:MM` timed to-dos — and surfaces one-click action chips.
 - **System HUDs, Windows OSD Replacement & Status Cards:** Volume (with zero-flicker WASAPI interception, `2% / 4% / 5%` steps, and headset/wheel callback detection), Brightness (with native Windows 10/11 OSD suppression and fullscreen HUD peek), Caps Lock, and Input Language HUDs with rubber-band bounce at 0% / 100%, plus an **iOS MagSafe Charging Card**, **Bluetooth Device Battery Card** (friendly name + battery via `CM_Get_DevNode_PropertyW`), and **Wi-Fi Status Popup**.
-- **Celestial Liquid Glass Prayer Time Card:** A 6-second prayer alert card featuring 5 time-of-day sky themes (Subuh dawn, Dzuhur sky, Ashar amber, Maghrib sunset, Isya starry indigo), dual expanding aura ripple rings, animated crescent/sun and starlight, chime sound, and optional SMTC media auto-pause.
+- **Celestial Liquid Glass Prayer Time Card:** A 6-second prayer alert card featuring 5 time-of-day sky themes (Subuh dawn, Dzuhur sky, Ashar amber, Maghrib sunset, Isya starry indigo), a sun or moon that rises into the card, chime sound, and optional SMTC media auto-pause.
 
 ---
 
@@ -96,7 +99,7 @@ Hover (or click, if configured) the compact island to expand into your workspace
 
 1. **Music & LRCLIB Synced Lyrics + Audio Output Switcher**
    - Full Windows SMTC integration with WIC-decoded album art, adaptive ambient glow, interactive seek bar (`elapsed / -remaining`), and borderless transport controls.
-   - Multi-stage **LRCLIB** lyrics engine with YouTube Music metadata normalization, duration-aware strict matching, offline Japanese kana → Hepburn romaji and Korean Hangul → Revised Romanization, a **Settings → Media → Lyrics** group (display mode, line order, sync offset, tolerance, opacity), per-track offset chips, and a 2-column split lyrics view.
+   - Multi-stage **LRCLIB** lyrics engine with YouTube Music metadata normalization, duration-aware strict matching, offline Japanese Kanji and kana → Hepburn romaji and Korean Hangul → Revised Romanization, a **Settings → Media → Lyrics** group (display mode, line order, sync offset, tolerance, opacity), and a 2-column split lyrics view.
    - Inline **WASAPI Audio Output Switcher** to switch default Windows playback devices directly from the island without opening Windows Sound settings.
 2. **Shortcuts Control Center**
    - A 2×4 Liquid Glass tile grid with stateful active glows (Caffeine, Mute, Focus, Mirror).
@@ -251,7 +254,7 @@ Disabled by default for security. Enable **Settings → General → Local API** 
 - `timer`: `seconds` is an integer from `1` to `86400`; `label` is optional (up to 80 characters).
 - `page`: use either `direction` (`next` or `prev`) or `name` (one of `music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Unknown names are rejected.
 - `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
-- `ping`: replies with `{"ok":true,"version":"1.3.2"}` (the running Neux version) and does not change any state.
+- `ping`: replies with `{"ok":true,"version":"1.4.0"}` (the running Neux version) and does not change any state.
 
 **PowerShell Client:**
 
@@ -262,7 +265,7 @@ $writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($pipe)
 
 $writer.WriteLine('{"type":"ping"}')
-$reader.ReadLine()  # {"ok":true,"version":"1.3.2"}
+$reader.ReadLine()  # {"ok":true,"version":"1.4.0"}
 
 $writer.WriteLine('{"type":"timer","seconds":300,"label":"Tea"}')
 $reader.ReadLine()  # ok
@@ -294,7 +297,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.3.2.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.3.2.exe)**.
+Download and run **[Neux-Setup-1.4.0.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.4.0.exe)**.
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -319,13 +322,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for commit conventions, PR guidelines, an
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (648 tests across workspace)
+# Run the full unit test suite (671 tests across workspace)
 cargo test --workspace
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.3.2.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.4.0.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 

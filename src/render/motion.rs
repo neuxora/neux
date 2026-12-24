@@ -234,7 +234,12 @@ pub fn page_step(cur: usize, dir: i32, count: usize) -> usize {
 pub fn page_offsets(t: f32, dir: i32) -> (f32, f32, f32, f32) {
     let t = t.clamp(0.0, 1.0);
     let d = dir.signum() as f32;
-    (-d * PAGE_SLIDE_PX * t, 1.0 - t, d * PAGE_SLIDE_PX * (1.0 - t), t)
+    // Old page is mostly gone before the new one is readable, so the two never overprint.
+    let ease = |x: f32| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    (-d * PAGE_SLIDE_PX * t, 1.0 - ease(t / 0.5), d * PAGE_SLIDE_PX * (1.0 - t), ease((t - 0.25) / 0.75))
 }
 
 // ---- F6 liquid transitions ----
@@ -253,9 +258,43 @@ pub fn liquid_offsets(p: f32) -> (f32, f32) {
     (LIQUID_DW * b, LIQUID_DH * b)
 }
 
+// ---- Alert card choreography: progress from the seconds a card has been on screen ----
+
+/// Card time that stands for "everything settled" (used under reduced motion).
+pub const CARD_SETTLED: f32 = 60.0;
+
+/// Ease-out progress 0 -> 1 that starts after `delay` and takes `dur` seconds.
+pub fn enter(t: f32, delay: f32, dur: f32) -> f32 {
+    let x = ((t - delay) / dur).clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+/// Springy progress 0 -> 1 with one ~11% overshoot, at rest about a second after `delay`.
+pub fn spring_in(t: f32, delay: f32) -> f32 {
+    let x = (t - delay).max(0.0);
+    1.0 - (-5.5 * x).exp() * (8.0 * x).cos()
+}
+
+/// Soft swell (0..=1) that repeats every 1.8 s and dies out while the card is up.
+pub fn swell(t: f32) -> f32 {
+    let t = t.max(0.0);
+    (0.5 - 0.5 * (t * std::f32::consts::TAU / 1.8).cos()) * (-0.35 * t).exp()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_choreography_starts_hidden_and_settles() {
+        for f in [|t| enter(t, 0.1, 0.5), |t| spring_in(t, 0.1)] as [fn(f32) -> f32; 2] {
+            assert!(f(0.0).abs() < 1e-5 && f(0.1).abs() < 1e-5);
+            assert!((f(CARD_SETTLED) - 1.0).abs() < 1e-3);
+        }
+        let peak = (0..200).map(|i| spring_in(i as f32 / 100.0, 0.0)).fold(0.0, f32::max);
+        assert!(peak > 1.05 && peak < 1.2, "peak={peak}");
+        assert!(swell(0.9) > 0.6 && swell(0.0) < 1e-5 && swell(CARD_SETTLED) < 1e-3);
+    }
 
     #[test]
     fn liquid_zero_at_ends_and_bounded_peak() {
@@ -366,5 +405,9 @@ mod tests {
         assert_eq!((odx, oa, idx, ia), (-PAGE_SLIDE_PX, 0.0, 0.0, 1.0));
         let (odx, _, idx, _) = page_offsets(0.5, -1);
         assert_eq!((odx, idx), (PAGE_SLIDE_PX * 0.5, -PAGE_SLIDE_PX * 0.5));
+        for i in 0..=20 {
+            let (_, oa, _, ia) = page_offsets(i as f32 / 20.0, 1);
+            assert!(oa.min(ia) < 0.35, "pages overprint at t={}", i as f32 / 20.0);
+        }
     }
 }
