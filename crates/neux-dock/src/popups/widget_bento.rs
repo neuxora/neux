@@ -673,16 +673,16 @@ fn build_weather_bento(
 
     let (temp, condition, location, feels, humidity, wind) = parse_weather_fields(model);
 
-    let hourly_items: Vec<&PopupItem> = find_section(model, "HOURLY")
+    let hourly_items: Vec<&PopupItem> = find_section(model, "Hourly")
         .map(|s| s.items.iter().take(6).collect())
         .unwrap_or_default();
 
-    let forecast_items: Vec<&PopupItem> = find_section(model, "FORECAST")
+    let forecast_items: Vec<&PopupItem> = find_section(model, "Forecast")
         .or_else(|| {
             model.sections.iter().find(|s| {
                 !s.title
                     .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case("HOURLY"))
+                    .is_some_and(|t| t.eq_ignore_ascii_case("Hourly"))
             })
         })
         .map(|s| s.items.iter().take(5).collect())
@@ -990,10 +990,10 @@ fn build_sys_pulse_bento(
     let ram_item = telemetry_items.get(1);
     let net_item = telemetry_items.get(2);
 
-    let storage_items: Vec<&PopupItem> = find_section(model, "STORAGE")
+    let storage_items: Vec<&PopupItem> = find_section(model, "Storage")
         .map(|s| s.items.iter().take(4).collect())
         .unwrap_or_default();
-    let proc_items: Vec<&PopupItem> = find_section(model, "TOP PROCESSES")
+    let proc_items: Vec<&PopupItem> = find_section(model, "Top processes")
         .map(|s| s.items.iter().take(5).collect())
         .unwrap_or_default();
 
@@ -2265,8 +2265,8 @@ mod tests {
             })
             .collect();
         model.sections = vec![
-            PopupSection::new(Some("HOURLY"), hourly),
-            PopupSection::new(Some("FORECAST"), forecast),
+            PopupSection::new(Some("Hourly"), hourly),
+            PopupSection::new(Some("Forecast"), forecast),
         ];
 
         let theme = PopupTheme::default();
@@ -2328,19 +2328,19 @@ mod tests {
         })
         .collect();
 
-        if !model.sections.iter().any(|s| s.title.as_deref() == Some("STORAGE")) {
+        if !model.sections.iter().any(|s| s.title.as_deref() == Some("Storage")) {
             model
                 .sections
-                .push(PopupSection::new(Some("STORAGE"), vec![c_drive, d_drive]));
+                .push(PopupSection::new(Some("Storage"), vec![c_drive, d_drive]));
         }
         if !model
             .sections
             .iter()
-            .any(|s| s.title.as_deref() == Some("TOP PROCESSES"))
+            .any(|s| s.title.as_deref() == Some("Top processes"))
         {
             model
                 .sections
-                .push(PopupSection::new(Some("TOP PROCESSES"), procs));
+                .push(PopupSection::new(Some("Top processes"), procs));
         }
         if !model
             .footer_actions

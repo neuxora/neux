@@ -2383,7 +2383,7 @@ impl ControlCenterState {
         );
         dl.push_text(TextDrawItem::new(
             layout.sub_power_btn,
-            if power_on { "ON" } else { "OFF" },
+            if power_on { "On" } else { "Off" },
             type_scale::CAPTION,
             if power_on {
                 on_color(theme.accent)

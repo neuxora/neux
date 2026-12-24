@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use neux_dock::icons::{self, IconCache};
 use neux_dock::ios_icons::{IosIconCache, IosIconKind};
-use neux_dock::popups::{
+use neux_dock::popups::{NotificationItem, NotificationsState, 
     build_detached_media_layout, build_widget_bento_layout, AudioOutputDevice, CalendarEvent,
     CalendarState, ContextMenuState, ContextMenuTarget, ControlCenterState, LaunchpadApp,
     LaunchpadState, PopupDrawList, PopupTheme, Rect as PopupRect, SpotlightItem, SpotlightState,
@@ -919,6 +919,25 @@ fn render_all_9_popups_visual_qa() {
     let ctx_dl = ctx_menu.build_draw_list(&theme);
     qa.render_draw_list_to_png(&out_dir.join("16_context_menu.png"), &ctx_dl, None, None, None);
 
+    // 17. Notifications
+    let mut notes = NotificationsState::default();
+    for (id, app, title, body) in [
+        ("1", "Mail", "Tim Desain", "Rapat dipindah ke jam empat sore, ruangannya tetap sama seperti minggu lalu"),
+        ("2", "Mail", "Tagihan Desember", "Pembayaran berhasil"),
+        ("3", "Discord", "Rani", "Sudah sampai?"),
+    ] {
+        notes.push(NotificationItem {
+            id: id.into(),
+            app_name: app.into(),
+            title: title.into(),
+            body: body.into(),
+            timestamp_label: "5m".into(),
+            unread: id == "3",
+        });
+    }
+    let notes_dl = notes.build_draw_list(&theme);
+    qa.render_draw_list_to_png(&out_dir.join("17_notifications.png"), &notes_dl, None, None, None);
+
     for name in [
         "01_launchpad.png",
         "02_control_center.png",
@@ -936,6 +955,7 @@ fn render_all_9_popups_visual_qa() {
         "14_photo_gif.png",
         "15_tray_apps.png",
         "16_context_menu.png",
+        "17_notifications.png",
     ] {
         let p = out_dir.join(name);
         let meta = std::fs::metadata(&p)

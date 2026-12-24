@@ -186,8 +186,10 @@ fn settings_for(theme_id: &str) -> SettingsState {
 #[ignore = "writes PNGs for visual review"]
 fn visual_qa_notch() {
     let dir = isolate_app_data("notch");
-    const SCALE: f32 = 1.5;
-    let (w, h) = ((740.0 * SCALE) as u32, (320.0 * SCALE) as u32);
+    // `NEUX_VISUAL_QA_SCALE=1` renders at 100% DPI.
+    let scale: f32 =
+        std::env::var("NEUX_VISUAL_QA_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.5);
+    let (w, h) = ((740.0 * scale) as u32, (320.0 * scale) as u32);
     let hwnd: HWND = unsafe {
         CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW,
@@ -205,7 +207,7 @@ fn visual_qa_notch() {
         )
     }
     .expect("hidden window");
-    let mut comp = NativeCompositor::new(hwnd, w, h, SCALE).expect("compositor");
+    let mut comp = NativeCompositor::new(hwnd, w, h, scale).expect("compositor");
     comp.reduced_motion.set(true);
 
     let media = MediaState {

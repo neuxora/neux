@@ -294,8 +294,8 @@ impl DockWidget for WeatherWidget {
             .collect();
 
         model.sections = vec![
-            PopupSection::new(Some("HOURLY"), hourly_items),
-            PopupSection::new(Some("FORECAST"), forecast_items),
+            PopupSection::new(Some("Hourly"), hourly_items),
+            PopupSection::new(Some("Forecast"), forecast_items),
         ];
         model.footer_actions = vec![PopupButton::new(
             if self.use_fahrenheit {
@@ -370,9 +370,9 @@ mod tests {
 
         let popup = w.build_popup_model().expect("popup model");
         assert_eq!(popup.sections.len(), 2);
-        assert_eq!(popup.sections[0].title.as_deref(), Some("HOURLY"));
+        assert_eq!(popup.sections[0].title.as_deref(), Some("Hourly"));
         assert_eq!(popup.sections[0].items.len(), 6);
-        assert_eq!(popup.sections[1].title.as_deref(), Some("FORECAST"));
+        assert_eq!(popup.sections[1].title.as_deref(), Some("Forecast"));
         assert_eq!(popup.sections[1].items.len(), 5);
     }
 }

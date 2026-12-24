@@ -211,9 +211,9 @@ impl DockWidget for SysPulseWidget {
             .collect();
 
         model.sections = vec![
-            PopupSection::new(Some("TELEMETRY"), vec![cpu, ram, net]),
-            PopupSection::new(Some("STORAGE"), drive_items),
-            PopupSection::new(Some("TOP PROCESSES"), proc_items),
+            PopupSection::new(Some("Telemetry"), vec![cpu, ram, net]),
+            PopupSection::new(Some("Storage"), drive_items),
+            PopupSection::new(Some("Top processes"), proc_items),
         ];
         model.footer_actions = vec![
             PopupButton::primary("Clear RAM", WidgetAction::Trigger("clear_ram".into())),
@@ -299,9 +299,9 @@ mod tests {
 
         let popup = sp.build_popup_model().expect("popup");
         assert_eq!(popup.sections.len(), 3);
-        assert_eq!(popup.sections[0].title.as_deref(), Some("TELEMETRY"));
-        assert_eq!(popup.sections[1].title.as_deref(), Some("STORAGE"));
-        assert_eq!(popup.sections[2].title.as_deref(), Some("TOP PROCESSES"));
+        assert_eq!(popup.sections[0].title.as_deref(), Some("Telemetry"));
+        assert_eq!(popup.sections[1].title.as_deref(), Some("Storage"));
+        assert_eq!(popup.sections[2].title.as_deref(), Some("Top processes"));
         assert_eq!(popup.sections[0].items[0].sparkline.len(), MAX_HISTORY_SAMPLES);
         assert!(popup.sections[0].items[2].progress.is_some());
 

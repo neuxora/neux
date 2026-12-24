@@ -298,7 +298,7 @@ impl NotificationsState {
             theme.corner_radius,
         );
 
-        // Header title + Clear All pill
+        // Header title + Clear all pill
         dl.push_text(TextDrawItem::new(
             layout.title_rect,
             "Notifications",
@@ -320,7 +320,7 @@ impl NotificationsState {
             );
             dl.push_text(TextDrawItem::new(
                 btn,
-                "Clear All",
+                "Clear all",
                 type_scale::CAPTION,
                 theme.text_secondary,
                 TextAlign::Center,
@@ -331,7 +331,7 @@ impl NotificationsState {
         if self.items.is_empty() {
             dl.push_text(TextDrawItem::new(
                 layout.viewport,
-                "No Notifications",
+                "No notifications",
                 type_scale::LABEL,
                 theme.text_muted,
                 TextAlign::Center,
@@ -358,15 +358,13 @@ impl NotificationsState {
                 let item = self.items.iter().find(|n| n.id == card.id);
                 let is_hovered =
                     self.hovered.as_ref() == Some(&NotificationsHitTarget::Card(card.id.clone()));
-                dl.push_bordered(
+                dl.push_solid(
                     card.card_rect,
                     if is_hovered {
                         theme.card_hover_bg
                     } else {
                         theme.card_bg
                     },
-                    theme.border_color,
-                    1.0,
                     theme.card_radius,
                 );
 
@@ -376,20 +374,17 @@ impl NotificationsState {
                 dl.push_solid(
                     card.dismiss_btn,
                     if dismiss_hovered {
-                        theme.danger_soft
+                        theme.fill(0.20)
                     } else {
                         theme.fill(0.10)
                     },
                     9.0,
                 );
-                dl.push_text(TextDrawItem::new(
-                    card.dismiss_btn,
-                    "x",
-                    type_scale::CAPTION,
+                dl.push_icon(
+                    Rect::new(card.dismiss_btn.center_x() - 4.5, card.dismiss_btn.center_y() - 4.5, 9.0, 9.0),
+                    crate::sf_icons::SfIconKind::CloseX,
                     theme.text_secondary,
-                    TextAlign::Center,
-                    TextWeight::Bold,
-                ));
+                );
 
                 if let Some(item) = item {
                     if item.unread {

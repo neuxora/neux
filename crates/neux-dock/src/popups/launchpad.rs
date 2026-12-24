@@ -2489,7 +2489,7 @@ impl LaunchpadState {
             }
         }
 
-        // Soft red "Quit Neux" pill button to the left of Power icons (2-click confirm)
+        // "Quit Neux" pill to the left of the Power icons; red only while it asks for the second click
         {
             let qr = layout.quit_neux_button;
             let is_armed = self.pending_quit_confirm;
@@ -2497,15 +2497,15 @@ impl LaunchpadState {
             let bg = if is_armed {
                 with_alpha(theme.danger, 0.38)
             } else if is_hov {
-                with_alpha(theme.danger, 0.24)
+                theme.card_hover_bg
             } else {
-                with_alpha(theme.danger, 0.14)
+                theme.card_bg
             };
             dl.push_solid(qr, bg, qr.height * 0.5);
             dl.push_icon(
                 Rect::new(qr.x + 11.0, qr.center_y() - 6.0, 12.0, 12.0),
                 SfIconKind::CloseX,
-                theme.danger,
+                if is_armed { theme.danger } else { theme.text_secondary },
             );
             dl.push_text(TextDrawItem::new(
                 Rect::new(qr.x + 25.0, qr.y, qr.width - 31.0, qr.height),
