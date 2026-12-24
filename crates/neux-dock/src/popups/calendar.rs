@@ -1,22 +1,19 @@
 //! 2-column macOS Tahoe / Lucent-Obsidian Calendar & Agenda popup panel.
 //!
 //! Layout (`640x430`, `18px` outer padding, `16px` column gap):
-//! - Left column (`304px`): Month title (`16px` SemiBold) + `<` / `Today` / `>` pill
-//!   buttons, 7 weekday headers (`M T W T F S S`), 6x7 day grid (`40x40` cells,
-//!   glowing accent circle on Today, soft ring on Selected day, event indicator dot).
-//! - Right column (`284px`): Selected Date header + live clock badge, scrollable
-//!   event cards (`rgba(255,255,255,0.065)` with left accent bar, time + title +
-//!   location), and bottom Quick Add bar (`+ Quick event...` input + accent `Add`
-//!   pill button).
+//! - Left column (`304px`): Month title + `‹` / `Today` / `›` pill buttons, 7 weekday
+//!   headers (`M T W T F S S`), 6x7 day grid (`40x40` cells, accent circle on Today,
+//!   soft fill on Selected day, event indicator dot), and the local time.
+//! - Right column (`284px`): Selected Date header, one scrollable group of events (calendar
+//!   color bar, title, time + location), and the bottom quick-add bar.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Days, Local, NaiveDate, Timelike};
-use neux_glass_wgpu::{quad_flags, UiQuad};
 use serde::{Deserialize, Serialize};
 
-use super::{on_color, type_scale,
+use super::{on_color, type_scale, with_alpha,
     PopupAction, PopupDrawList, PopupKey, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
 };
 
@@ -31,7 +28,7 @@ const DAY_CELL_SIZE: f32 = 40.0;
 const DAY_CELL_GAP_X: f32 = 4.0;
 const DAY_CELL_GAP_Y: f32 = 8.0;
 const EVENT_CARD_HEIGHT: f32 = 54.0;
-const EVENT_CARD_GAP: f32 = 8.0;
+const EVENT_CARD_GAP: f32 = 0.0;
 const QUICK_ADD_HEIGHT: f32 = 38.0;
 
 const WEEKDAY_HEADERS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
@@ -633,19 +630,7 @@ impl CalendarState {
             theme.corner_radius,
         );
 
-        // Subtle vertical column divider
-        dl.push_solid(
-            Rect::new(
-                layout.left_column.right() + COLUMN_GAP * 0.5,
-                PANEL_PAD + 4.0,
-                1.0,
-                CALENDAR_HEIGHT - PANEL_PAD * 2.0 - 8.0,
-            ),
-            theme.divider_color,
-            0.5,
-        );
-
-        // Left column header: Month & year (16px SemiBold)
+        // Left column header: month and year
         let month_name = MONTH_NAMES
             .get((self.display_month.saturating_sub(1)) as usize)
             .copied()
@@ -653,16 +638,16 @@ impl CalendarState {
         dl.push_text(TextDrawItem::new(
             layout.month_label,
             format!("{month_name} {}", self.display_year),
-            type_scale::TITLE,
+            type_scale::LARGE,
             theme.text_primary,
             TextAlign::Left,
             TextWeight::SemiBold,
         ));
 
-        for (target, rect, label) in [
-            (CalendarHitTarget::PrevMonth, layout.prev_btn, "<"),
-            (CalendarHitTarget::TodayButton, layout.today_btn, "Today"),
-            (CalendarHitTarget::NextMonth, layout.next_btn, ">"),
+        for (target, rect, label, size) in [
+            (CalendarHitTarget::PrevMonth, layout.prev_btn, "‹", type_scale::LARGE),
+            (CalendarHitTarget::TodayButton, layout.today_btn, "Today", type_scale::LABEL),
+            (CalendarHitTarget::NextMonth, layout.next_btn, "›", type_scale::LARGE),
         ] {
             let hov = self.hovered == Some(target);
             dl.push_solid(
@@ -677,7 +662,7 @@ impl CalendarState {
             dl.push_text(TextDrawItem::new(
                 rect,
                 label,
-                type_scale::BODY,
+                size,
                 theme.text_primary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
@@ -689,8 +674,8 @@ impl CalendarState {
             dl.push_text(TextDrawItem::new(
                 *rect,
                 WEEKDAY_HEADERS[col],
-                type_scale::CAPTION,
-                theme.text_muted,
+                type_scale::BODY,
+                theme.text_secondary,
                 TextAlign::Center,
                 TextWeight::SemiBold,
             ));
@@ -704,14 +689,7 @@ impl CalendarState {
             let circle_rect = rect.inset(2.0, 2.0); // 36x36 circle inside 40x40 cell
 
             if cell.is_today {
-                let mut q = UiQuad::solid(
-                    [circle_rect.x, circle_rect.y],
-                    [circle_rect.width, circle_rect.height],
-                    theme.accent,
-                    circle_rect.width * 0.5,
-                );
-                q.glow_strength = 0.45;
-                dl.push_quad(q);
+                dl.push_solid(circle_rect, theme.accent, circle_rect.width * 0.5);
             } else if is_selected {
                 dl.push_solid(circle_rect, theme.accent_soft, circle_rect.width * 0.5);
             } else if is_hovered {
@@ -759,30 +737,24 @@ impl CalendarState {
             }
         }
 
-        // Compact live local clock strip below the 6x7 grid (cached across animation frames)
-        let formatted_now = cached_local_clock_string(self.use_24h, self.show_seconds);
-        dl.push_solid(layout.clock_rect, theme.card_bg, 10.0);
-        dl.push_text(TextDrawItem::new(
-            Rect::new(layout.clock_rect.x + 10.0, layout.clock_rect.y, 120.0, layout.clock_rect.height),
-            "Local Time",
-            type_scale::CAPTION,
-            theme.text_muted,
-            TextAlign::Left,
-            TextWeight::SemiBold,
-        ));
-        dl.push_text(TextDrawItem::new(
-            Rect::new(
-                layout.clock_rect.right() - 120.0,
-                layout.clock_rect.y,
-                110.0,
-                layout.clock_rect.height,
+        // Live local clock below the grid (cached across animation frames)
+        for (text, color, align) in [
+            ("Local time".to_string(), theme.text_secondary, TextAlign::Left),
+            (
+                cached_local_clock_string(self.use_24h, self.show_seconds),
+                theme.text_primary,
+                TextAlign::Right,
             ),
-            formatted_now,
-            type_scale::BODY,
-            theme.text_primary,
-            TextAlign::Right,
-            TextWeight::SemiBold,
-        ));
+        ] {
+            dl.push_text(TextDrawItem::new(
+                layout.clock_rect.inset(12.0, 0.0),
+                text,
+                type_scale::LABEL,
+                color,
+                align,
+                TextWeight::Medium,
+            ));
+        }
 
         // Right column: Selected Date header ("Wednesday, Dec 16") without chrono format-string parsing
         let selected_header_text = format_selected_date_header(self.selected_date);
@@ -795,39 +767,38 @@ impl CalendarState {
             TextWeight::SemiBold,
         ));
 
-        // Scrollable event cards
+        // Scrollable events in one group; the bar carries each event's calendar color
         let day_events = self.events_for_selected_date();
         if day_events.is_empty() {
-            let empty_card = Rect::new(
+            let empty = Rect::new(
                 layout.agenda_viewport.x,
                 layout.agenda_viewport.y,
                 layout.agenda_viewport.width,
                 64.0,
             );
-            dl.push_solid(empty_card, theme.card_bg, 12.0);
+            dl.push_solid(empty, theme.card_bg, theme.card_radius);
             dl.push_text(TextDrawItem::new(
-                Rect::new(empty_card.x + 14.0, empty_card.y + 12.0, empty_card.width - 28.0, 18.0),
-                "No scheduled events",
+                empty,
+                "No events",
                 type_scale::LABEL,
                 theme.text_secondary,
-                TextAlign::Left,
+                TextAlign::Center,
                 TextWeight::Medium,
             ));
-            dl.push_text(TextDrawItem::new(
-                Rect::new(empty_card.x + 14.0, empty_card.y + 34.0, empty_card.width - 28.0, 16.0),
-                "Type below to quick-add an event",
-                type_scale::CAPTION,
-                theme.text_muted,
-                TextAlign::Left,
-                TextWeight::Regular,
-            ));
         } else {
+            if let (Some((_, first)), Some((_, last))) =
+                (layout.agenda_rows.first(), layout.agenda_rows.last())
+            {
+                dl.push_solid(
+                    Rect::new(first.x, first.y, first.width, last.bottom() - first.y),
+                    theme.card_bg,
+                    theme.card_radius,
+                );
+            }
             for &(ev_idx, row) in &layout.agenda_rows {
                 if let Some(ev) = day_events.get(ev_idx) {
-                    dl.push_solid(row, theme.card_bg, 12.0);
-                    // Left accent bar
                     dl.push_solid(
-                        Rect::new(row.x + 8.0, row.y + 10.0, 3.5, row.height - 20.0),
+                        Rect::new(row.x + 12.0, row.y + 10.0, 3.5, row.height - 20.0),
                         ev.color_rgba,
                         1.75,
                     );
@@ -860,7 +831,7 @@ impl CalendarState {
             }
         }
 
-        // Bottom Quick Add bar: "+ Quick event..." borderless text input + accent "Add" pill
+        // Bottom quick-add bar: borderless text input + "Add" pill
         let input_hovered = self.hovered == Some(CalendarHitTarget::QuickAddInput);
         let input_bg = if self.quick_add_focused {
             theme.card_hover_bg
@@ -869,18 +840,18 @@ impl CalendarState {
         } else {
             theme.input_bg
         };
-        dl.push_solid(layout.quick_add_input, input_bg, 12.0);
+        dl.push_solid(layout.quick_add_input, input_bg, QUICK_ADD_HEIGHT * 0.5);
         let (input_label, input_color) = if self.quick_add_text.is_empty() {
-            ("+ Quick event...".to_string(), theme.text_muted)
+            ("Add an event".to_string(), theme.text_muted)
         } else if self.quick_add_focused {
             (format!("{}|", self.quick_add_text), theme.text_primary)
         } else {
             (self.quick_add_text.clone(), theme.text_primary)
         };
         dl.push_text(TextDrawItem::new(
-            layout.quick_add_input.inset(12.0, 0.0),
+            layout.quick_add_input.inset(16.0, 0.0),
             input_label,
-            type_scale::BODY,
+            type_scale::LABEL,
             input_color,
             TextAlign::Left,
             TextWeight::Regular,
@@ -888,37 +859,18 @@ impl CalendarState {
 
         let add_hovered = self.hovered == Some(CalendarHitTarget::QuickAddSubmit);
         let add_enabled = !self.quick_add_text.trim().is_empty();
-        let add_bg = if add_hovered {
-            [theme.accent[0], theme.accent[1], theme.accent[2], 0.95]
-        } else if add_enabled {
-            [theme.accent[0], theme.accent[1], theme.accent[2], 0.80]
-        } else {
-            [theme.accent[0], theme.accent[1], theme.accent[2], 0.32]
+        let (add_bg, add_ink) = match (add_enabled, add_hovered) {
+            (true, false) => (theme.accent, on_color(theme.accent)),
+            (true, true) => (with_alpha(theme.accent, 0.86), on_color(theme.accent)),
+            (false, false) => (theme.card_bg, theme.text_muted),
+            (false, true) => (theme.card_hover_bg, theme.text_muted),
         };
-        let mut add_quad = UiQuad {
-            pos: [layout.quick_add_btn.x, layout.quick_add_btn.y],
-            size: [layout.quick_add_btn.width, layout.quick_add_btn.height],
-            color: add_bg,
-            corner_radius: 12.0,
-            border_width: 0.0,
-            border_color: [0.0; 4],
-            glow_strength: if add_enabled { 0.30 } else { 0.0 },
-            flags: quad_flags::SOLID,
-            ..UiQuad::default()
-        };
-        if add_hovered {
-            add_quad.glow_strength = 0.45;
-        }
-        dl.push_quad(add_quad);
+        dl.push_solid(layout.quick_add_btn, add_bg, QUICK_ADD_HEIGHT * 0.5);
         dl.push_text(TextDrawItem::new(
             layout.quick_add_btn,
             "Add",
-            type_scale::BODY,
-            if add_enabled || add_hovered {
-                on_color(theme.accent)
-            } else {
-                theme.text_primary
-            },
+            type_scale::LABEL,
+            add_ink,
             TextAlign::Center,
             TextWeight::SemiBold,
         ));

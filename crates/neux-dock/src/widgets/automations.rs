@@ -119,7 +119,7 @@ impl DockWidget for AutomationsWidget {
                     rule.trigger_summary, rule.action_summary
                 ));
                 item.toggled = Some(rule.enabled);
-                item.badge = Some(if rule.enabled { "ON" } else { "OFF" }.into());
+                item.badge = Some(if rule.enabled { "On" } else { "Off" }.into());
                 item.secondary_action = Some(PopupButton::primary(
                     "Run Now",
                     WidgetAction::Trigger(format!("run:{}", rule.id)),

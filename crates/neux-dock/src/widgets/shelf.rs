@@ -315,7 +315,7 @@ impl DockWidget for ShelfWidget {
                         entry.name.clone(),
                         WidgetAction::SelectItem(path_str),
                     );
-                    row.badge = Some(if entry.is_dir { "DIR" } else { "FILE" }.to_string());
+                    row.badge = Some(if entry.is_dir { "Folder" } else { "File" }.to_string());
                     row.subtitle = if entry.is_dir {
                         None
                     } else {

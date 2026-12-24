@@ -172,10 +172,10 @@ impl DockWidget for ClipboardWidget {
             );
             item.pinned = entry.pinned;
             item.badge = Some(match entry.kind {
-                ClipboardKind::Text => "TEXT",
-                ClipboardKind::Link => "URL",
-                ClipboardKind::Code => "CODE",
-                ClipboardKind::ImageMeta => "IMG",
+                ClipboardKind::Text => "Text",
+                ClipboardKind::Link => "Link",
+                ClipboardKind::Code => "Code",
+                ClipboardKind::ImageMeta => "Image",
             }
             .into());
             item.secondary_action = Some(PopupButton::new(
