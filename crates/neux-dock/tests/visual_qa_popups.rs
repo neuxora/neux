@@ -319,6 +319,7 @@ fn wallpaper_rgba(w: u32, h: u32) -> Vec<u8> {
     let mut out = vec![0u8; (w * h * 4) as usize];
     let wf = w.max(1) as f32;
     let hf = h.max(1) as f32;
+    let showcase = std::env::var_os("NEUX_VISUAL_QA_SHOWCASE").is_some();
     for y in 0..h {
         let fy = y as f32 / hf;
         for x in 0..w {
@@ -348,6 +349,13 @@ fn wallpaper_rgba(w: u32, h: u32) -> Vec<u8> {
             br += 112.0 * g3;
             bg += 86.0 * g3;
             bb += 42.0 * g3;
+
+            // README images: just the wallpaper.
+            if showcase {
+                let i = ((y * w + x) * 4) as usize;
+                out[i..i + 4].copy_from_slice(&[br as u8, bg as u8, bb as u8, 255]);
+                continue;
+            }
 
             // Hard edges, so refraction and blur are visible: ribbons and a white window with text.
             let ribbon = ((x as f32 + y as f32 * 0.6) / 46.0) as u32 % 4;

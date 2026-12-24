@@ -114,11 +114,17 @@ fn save_over(name: &str, backdrop: impl Fn(usize) -> [u8; 3]) {
 }
 
 /// A busy desktop: a colorful wallpaper with a white window full of text on its right side, or
-/// all over when `bright`.
+/// all over when `bright`. `NEUX_VISUAL_QA_SHOWCASE` leaves a calm wallpaper for README images.
 fn desktop(w: usize, h: usize, bright: bool) -> Vec<[f32; 3]> {
+    let showcase = std::env::var_os("NEUX_VISUAL_QA_SHOWCASE").is_some();
     (0..w * h)
         .map(|i| {
             let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+            if showcase {
+                let glow = |cx: f32, cy: f32, k: f32| (-((x - cx).powi(2) + (y - cy).powi(2)) * k).exp();
+                let (teal, coral) = (glow(0.2, 0.2, 6.0), glow(0.8, 0.45, 5.0));
+                return [0.1 + 0.08 * x + 0.45 * coral, 0.12 + 0.3 * teal + 0.1 * coral, 0.3 + 0.28 * teal + 0.2 * coral];
+            }
             if bright && (0.36..0.44).contains(&x) && y < 0.3 {
                 return [0.95, 0.35, 0.3];
             }

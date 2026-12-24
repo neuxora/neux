@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-24
+
+### Added
+
+- **Liquid Glass theme for the Dock**: clear glass with edge refraction for the bar, every popup, Launchpad, Spotlight, and Control Center. Text turns dark over a bright desktop and light over a dark one.
+- **Neux Alt+Tab**: a grid with one live thumbnail per window in most-recently-used order, on the monitor under the cursor. Native Alt+Tab still works when the switcher is off.
+- New Dock window previews with larger thumbnails that spring open and fade out.
+- The Notch slides through the top edge of the screen when it hides, returns, and starts.
+- Tooltips on the reminder, OCR, and screenshot card buttons.
+
+### Changed
+
+- **Notch glass matches the Dock**: it reads the desktop behind it and picks light or dark text, and stays clear over light windows. Ask Neux, the audio picker, and the page switcher use the same glass.
+- **Dock music player**: larger, with long lyrics, titles, artists, and albums wrapped instead of cut off. The pop-out player uses live glass that follows what is behind it, and an open player resizes when lyrics arrive late.
+- Notch pages, Dock popups, Settings, onboarding, and the update window share calmer layouts: soft borderless groups, larger type, sentence-case labels, and one coloured primary action per view.
+- Notch alert cards have new motion: the sun or moon rises into the prayer card, the battery fills while its ring sweeps, Bluetooth and Wi-Fi draw themselves in, and the reminder bell rings twice. All of it follows reduced motion.
+- Text symbols on the Notch and Dock (arrows, chevrons, close marks) are now drawn as icons, and Notch card buttons are icons.
+- Quit Neux stays neutral and turns red only while asking for confirmation. Weather range bars share one weekly scale.
+
+### Fixed
+
+- Dock icons no longer turn into white squares when the texture cache is full.
+- The QR code, page switcher, and audio picker are readable in the light Notch theme.
+- Notch pages no longer overprint each other while switching.
+
 ## [1.3.2] - 2026-12-22
 
 ### Added
@@ -261,7 +286,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/neuxora/neux/releases/tag/v1.4.0
 [1.3.2]: https://github.com/neuxora/neux/releases/tag/v1.3.2
 [1.3.1]: https://github.com/neuxora/neux/releases/tag/v1.3.1
 [1.3.0]: https://github.com/neuxora/neux/releases/tag/v1.3.0
