@@ -20,7 +20,8 @@ pub struct MediaState {
 
 #[derive(Clone)]
 pub struct CachedAsset {
-    pub bytes: Vec<u8>,
+    /// Shared, because the Notch looks the playing cover up on every frame.
+    pub bytes: Arc<[u8]>,
     pub mime: &'static str,
 }
 
@@ -56,7 +57,7 @@ impl ArtCache {
                 }
                 order.push_back(key.clone());
             }
-            map.insert(key, CachedAsset { bytes, mime });
+            map.insert(key, CachedAsset { bytes: bytes.into(), mime });
         }
     }
 

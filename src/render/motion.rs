@@ -173,6 +173,14 @@ impl Motion {
     pub fn is_animating(&self) -> bool {
         self.map.values().any(|e| !e.settled())
     }
+
+    /// Like [`Motion::is_animating`], ignoring the equalizer and music pulse: those chase the audio
+    /// for as long as a song plays, and must not hold the frame loop at its transition rate.
+    pub fn is_transitioning(&self) -> bool {
+        self.map
+            .iter()
+            .any(|(key, e)| !e.settled() && !key.starts_with("c.eq") && !key.starts_with("pulse_"))
+    }
 }
 
 fn step_entry(e: &mut Entry, dt: f32, reduced: bool, fast: bool) {
@@ -322,6 +330,19 @@ mod tests {
         let mut m = Motion::new();
         assert_eq!(m.spring("a", 1.0, MotionPreset::Content), 1.0);
         assert!(!m.is_animating());
+    }
+
+    #[test]
+    fn audio_springs_animate_without_counting_as_a_transition() {
+        let mut m = Motion::new();
+        for target in [0.0, 1.0] {
+            m.spring("c.eq0", target, MotionPreset::Press);
+            m.spring("pulse_lvl", target, MotionPreset::Content);
+        }
+        assert!(m.is_animating() && !m.is_transitioning());
+        m.spring("bump", 0.0, MotionPreset::Bump);
+        m.spring("bump", 1.0, MotionPreset::Bump);
+        assert!(m.is_transitioning());
     }
 
     #[test]
