@@ -834,3 +834,271 @@ fn visual_qa_windows() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Raw RGBA frames into numbered PNGs. ffmpeg compresses them; our own writer only stores.
+fn png_sequence(dir: PathBuf, w: u32, h: u32, first: usize) -> std::process::Child {
+    std::fs::create_dir_all(&dir).expect("sequence dir");
+    std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-framerate", "60"])
+        .args(["-s", &format!("{w}x{h}"), "-i", "-", "-start_number", &first.to_string()])
+        .arg(dir.join("%04d.png"))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("ffmpeg on PATH")
+}
+
+/// The Notch for the promo video: the frame recipe of `render_frame` on a fixed clock, with alpha.
+/// `NEUX_PROMO_DIR` holds `notch-{dark,light}.bgra` (the wallpaper behind the canvas) and `cover.png`.
+#[test]
+#[ignore = "writes the promo video's Notch frames"]
+fn promo_frames() {
+    use crate::render::compositor::LayerFx;
+    use crate::render::motion::{liquid_offsets, MotionPreset, LIQUID_BLUR};
+    use crate::render::spring::{NotchSprings, SpringPreset};
+    use crate::render::ui_compact::{album_accent, compact_lyric_display, COMPACT_LYRIC_CHROME_W};
+    use std::io::Write;
+
+    let Some(io) = std::env::var_os("NEUX_PROMO_DIR").map(PathBuf::from) else { return };
+    let dir = isolate_app_data("promo");
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    const FPS: usize = 60;
+    const DT: f32 = 1.0 / FPS as f32;
+    let scale = 3.0f32;
+    let (w, h) = ((740.0 * scale) as u32, (320.0 * scale) as u32);
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, w!("STATIC"), w!("Neux promo"), WS_POPUP,
+            0, 0, w as i32, h as i32, None, None, None, None,
+        )
+    }
+    .expect("hidden window");
+    let mut comp = NativeCompositor::new(hwnd, w, h, scale).expect("compositor");
+
+    let mut settings = settings_for("");
+    settings.appearance.reduced_motion = false;
+    settings.music.show_lyrics = true;
+    settings.music.compact_lyrics = true;
+    let style = GlassStyle::parse(&settings.appearance.glass_style);
+    let cover = std::fs::read(io.join("cover.png")).expect("cover.png");
+    let art = comp.resolve_album_art(Some("promo"), Some(&cover));
+    assert!(art.is_some(), "cover decodes");
+    let accent = album_accent(&comp, Some("promo"), Some(&cover));
+
+    let lyrics = [
+        "Lampu kota mulai menyala",
+        "Kita pulang lewat jalan lama",
+        "Hujan reda, jendela terbuka",
+        "Malam ini belum mau selesai",
+        "Pelan-pelan, tak usah tergesa",
+        "Masih ada satu lagu lagi",
+    ];
+    // Seconds at which each line starts; the soundtrack runs at 120 BPM.
+    let cues = [3.5f32, 5.5, 7.0, 8.5, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0];
+    let file = crate::platform::shelf::ShelfItem {
+        id: "1".into(), kind: "file".into(), name: "Menu Kafe.pdf".into(), path: "Menu Kafe.pdf".into(),
+        size_bytes: 1_840_000, icon_hash: None, preview: None, added_at: 0,
+    };
+    let url = "http://192.168.1.20:8080/s/k7m2/Menu%20Kafe.pdf";
+    let qr = ShareSession {
+        url: url.into(), qr: encode_qr(url).expect("qr"), filename: "Menu Kafe.pdf".into(), file_size: 1_840_000,
+        expires_at: std::time::Instant::now() + std::time::Duration::from_secs(36_000), stop_tx: None,
+    };
+    let battery = BatteryStatus { percent: 82, has_battery: true, ..Default::default() };
+    let pages: Vec<String> =
+        ["music", "shortcuts", "shelf", "notes", "pomodoro", "todo", "water", "today", "widgets", "prayer"]
+            .map(String::from).to_vec();
+    let rt = PagesRuntime::new(&settings);
+
+    for (name, light, first, last) in [("dark", false, 0.0f32, 24.8f32), ("light", true, 23.4, 27.6)] {
+        comp.glass_over_light.set(Some(light));
+        let theme = comp.notch_theme(&settings.appearance);
+        assert_eq!(theme.is_light, light);
+        let bgra = std::fs::read(io.join(format!("notch-{name}.bgra"))).expect("wallpaper");
+        assert_eq!(bgra.len(), (w * h * 4) as usize);
+        let desk: Vec<[f32; 3]> =
+            bgra.chunks_exact(4).map(|p| [p[2], p[1], p[0]].map(|v| v as f32 / 255.0)).collect();
+        let behind = through_glass(&desk, w as usize, h as usize, style, light);
+        let accent = accent.unwrap_or(theme.accent);
+        let mut out = png_sequence(io.join(format!("notch-{name}")), w, h, (first * FPS as f32).round() as usize);
+        let mut sink = out.stdin.take().expect("ffmpeg stdin");
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+
+        let idle = tokens::PILL_COMPACT_IDLE.for_style(true);
+        let mut springs = NotchSprings::new(idle, 0.0);
+        let mut motion = Motion::new();
+        motion.snap("hide", 1.0);
+        let ctl = RefCell::new(Motion::new());
+        let (mut mode, mut target_w, mut target_h) = (1u8, idle.width, idle.height);
+        let (mut layout_key, mut lyric_key) = (1u8, usize::MAX);
+        let mut printed = false;
+
+        for f in 0..(last * FPS as f32).round() as usize {
+            let t = f as f32 * DT;
+            let within = |a: f32, b: f32| (a..b).contains(&t);
+            let playing = t >= 3.0;
+            let music_open = within(5.0, 9.8);
+            let shelf_open = within(11.2, 16.0);
+            let expanded = music_open || shelf_open;
+            let drop_active = within(11.2, 12.0);
+            let has_file = t >= 12.0;
+            let sharing = within(12.9, 16.0);
+            let page = if t < 10.5 { 0 } else { 2 };
+            let line = cues.iter().rposition(|c| t >= *c);
+            let words = |i: usize| lyrics[i % lyrics.len()];
+
+            let media = MediaState {
+                title: "Lampu Kota".into(), artist: "Nara Hilir".into(), album: "Jalan Malam".into(),
+                playing, has_session: playing, duration_ms: 214_000,
+                position_ms: 48_000 + ((t - 3.0).max(0.0) * 1000.0) as u64,
+                ..Default::default()
+            };
+            let shown = compact_lyric_display(true, true, line.map(words), &media.title);
+
+            // `compute_target_mode_and_pill` for the states this film visits.
+            let geom = if expanded {
+                PillGeometry {
+                    width: if page == 0 { tokens::PILL_EXPANDED_LYRICS_W } else { tokens::PILL_EXPANDED.width },
+                    height: if sharing { 212.0 } else { tokens::page_height(&pages[page]) },
+                    ..tokens::PILL_EXPANDED
+                }
+            } else if playing {
+                let text = comp.measure_text(shown, tokens::TextStyle::Compact, false);
+                PillGeometry {
+                    width: tokens::lyric_mode_width(text, COMPACT_LYRIC_CHROME_W),
+                    ..tokens::PILL_COMPACT_LYRICS
+                }
+            } else {
+                tokens::PILL_COMPACT_IDLE
+            }
+            .for_style(true);
+            let next = if expanded { 6 } else if playing { 0 } else { 1 };
+            if next != mode || (geom.width - target_w).abs() > 0.5 || (geom.height - target_h).abs() > 0.5 {
+                springs.transition_to(geom, next == 6, 0.0, SpringPreset::for_transition(mode, next));
+                (mode, target_w, target_h) = (next, geom.width, geom.height);
+            }
+            springs.step(DT, false, false);
+            motion.configure(false, false);
+            comp.reduced_motion.set(false);
+            let key = if expanded { u8::MAX } else { next };
+            if key != layout_key {
+                motion.snap("liquid", if key != u8::MAX && layout_key != u8::MAX { 0.0 } else { 1.0 });
+                layout_key = key;
+            }
+            motion.spring("hide", if within(1.0, 26.7) { 0.0 } else { 1.0 }, if t < 26.7 { MotionPreset::Bump } else { MotionPreset::Page });
+            let liquid = motion.spring("liquid", 1.0, MotionPreset::Content).clamp(0.0, 1.0);
+            motion.step(DT);
+            ctl.borrow_mut().configure(false, false);
+            ctl.borrow_mut().step(DT);
+            let bump = motion.spring("bump", within(4.75, 5.0) as u8 as f32, MotionPreset::Bump);
+
+            let hide = motion.value("hide");
+            let (ldw, ldh) = if expanded { (0.0, 0.0) } else { liquid_offsets(liquid) };
+            let pill = PillRect::centered(
+                springs.width.value * (1.0 + ldw) + tokens::BUMP_DW * bump,
+                springs.height.value * (1.0 + ldh) + tokens::BUMP_DH * bump,
+                springs.corner_radius.value,
+                springs.top_offset.value,
+                true,
+            )
+            .tucked(hide);
+            let present = (1.0 - hide).clamp(0.0, 1.0);
+            let expand_t = springs.expand_t();
+            let compact_a = (1.0 - expand_t * 1.8).clamp(0.0, 1.0) * present;
+            let expanded_a = ((expand_t - 0.35) / 0.65).clamp(0.0, 1.0) * present;
+
+            comp.begin_frame();
+            comp.draw_pill_shell(&pill, false, style, 0, &theme, None, false);
+            comp.end_frame().expect("mask");
+            let (_, _, mask) = LAST.with(|l| l.borrow_mut().take()).expect("mask");
+
+            comp.begin_frame();
+            comp.draw_pill_shell(&pill, true, style, settings.appearance.glass_tint, &theme, None, false);
+            let glow = if page == 0 && expanded_a > 0.05 { expanded_a } else if playing { compact_a } else { 0.0 };
+            if playing && glow > 0.01 {
+                comp.draw_pill_ambient_glow(&pill, accent, tokens::AMBIENT_GLOW_ALPHA * glow);
+            }
+            let musical = playing && !(expanded && page == 2);
+            comp.draw_pill_rim_glow(&pill, if musical { accent.with_alpha(0.30) } else { theme.neutral_rim });
+            let cx = pill.left + pill.width * 0.5;
+            if compact_a > 0.02 {
+                let fx = CompactFx::compute(&mut motion, &FxInput {
+                    hud: false, popup: false, music: playing, minimal: false, playing,
+                    display: if playing { shown } else { "" }, t, art_accent: Some(accent), pulse: None,
+                });
+                let vm = CompactViewModel {
+                    settings: &settings, media: &media, battery: &battery, active_hud: None, active_popup: None,
+                    hud_level_anim: 0.0, synced_lyric_line: Some(shown), clock_text: "19:20",
+                    date_text: "Sab 26 Des", anim_time_secs: t, opacity: compact_a, ring_progress: None,
+                    focus_label: None,
+                    idle_progress: playing.then(|| (media.position_ms as f32 / media.duration_ms as f32, accent)),
+                    sys_pulse_text: None, mood_w: None, caffeine_active: false, mascot_idle: false,
+                    pointer_inside: false, mascot_gaze: (0.0, 0.0), mascot_reaction: None, fx: &fx,
+                };
+                let (e, lq) = (1.0 - compact_a, 1.0 - liquid);
+                let layer = LayerFx::new(1.0 - 0.5 * lq, 1.0 - 0.08 * e, (0.0, 0.0), LIQUID_BLUR * e.max(lq),
+                    (cx, pill.top + pill.height * 0.5));
+                comp.with_layer(layer, |c| draw_compact_pill(c, &pill, &vm, art.as_ref()));
+            }
+            if expanded_a > 0.05 {
+                if line != (lyric_key != usize::MAX).then_some(lyric_key) {
+                    lyric_key = line.unwrap_or(usize::MAX);
+                    ctl.borrow_mut().snap("lyric", 0.0);
+                }
+                let lyric_t = ctl.borrow_mut().spring("lyric", 1.0, MotionPreset::Content);
+                let row = |i: Option<usize>| i.map(|i| LyricWindowLine { primary: words(i), secondary: None });
+                let dots: Vec<f32> = (0..pages.len()).map(|i| (i == page) as u8 as f32).collect();
+                // The pointer rests on "QR Share", then presses it.
+                let button = (cx + 151.0, 47.0);
+                let vm = ExpandedViewModel {
+                    settings: &settings, media: &media, position_ms: media.position_ms,
+                    lyric_lines: [row(line.and_then(|i| i.checked_sub(1))), row(line), row(line.map(|i| i + 1))],
+                    plain_lyrics: Vec::new(), visible_pages: &pages, active_page_idx: page,
+                    hover_logical: within(12.5, 12.95).then_some(button),
+                    opacity: expanded_a, outgoing: None, dot_stretch: &dots, indicator_hover: 0.0,
+                    dock_t: 0.0, dock_icons: &vec![0.0; pages.len()], play_morph: 1.0,
+                    shelf_items: if has_file { std::slice::from_ref(&file) } else { &[] },
+                    clip_items: &[], shelf_tab: 0, clipboard_enabled: true, drop_active,
+                    pages: &rt.view(false), today_view: None, widgets_view: None, prayer_view: None,
+                    icons: &comp.icon_bitmaps, fx: &ctl, press: within(12.78, 12.9).then_some(button),
+                    accent, lyric_t, time_secs: t, marquee_secs: 0.0, list_scroll: 0, battery: &battery,
+                    clock_text: "19:20", header_date: "Sab 26 Des 2026", music_lyrics_open: page == 0,
+                    music_muted: false, notes_view: None, audio_picker_open: false, audio_devices: &[],
+                    mirror_overlay: None, qr_overlay: sharing.then_some(&qr),
+                    shortcut_states: ShortcutStates::default(),
+                };
+                let e = expanded_a;
+                let layer = LayerFx::new(e, 0.88 + 0.12 * e, (0.0, 0.0), 10.0 * (1.0 - e), (cx, pill.top));
+                let hits = comp.with_layer(layer, |c| draw_expanded_notch(c, &pill, &vm, art.as_ref()));
+                if has_file && t > 12.4 && !printed {
+                    printed = true;
+                    let r = hits.shelf_qr_btn;
+                    println!("QR Share: {:?}, pill left {}", (r.left, r.top, r.right, r.bottom), pill.left);
+                    assert!(r.contains(button.0, button.1), "the pointer misses QR Share");
+                }
+            }
+            comp.end_frame().expect("frame");
+            let (_, _, px) = LAST.with(|l| l.borrow_mut().take()).expect("frame");
+            if f < (first * FPS as f32).round() as usize {
+                continue;
+            }
+            for (i, o) in rgba.chunks_exact_mut(4).enumerate() {
+                let (c, m) = (&px[i * 4..i * 4 + 4], mask[i * 4 + 3] as f32 / 255.0);
+                if c[3] == 0 && m == 0.0 {
+                    o.fill(0);
+                    continue;
+                }
+                let under = m * (1.0 - c[3] as f32 / 255.0);
+                let a = c[3] as f32 / 255.0 + under;
+                for k in 0..3 {
+                    let v = c[2 - k] as f32 / 255.0 + behind[i][k] * under;
+                    o[k] = (v / a.max(1e-4) * 255.0 + 0.5).min(255.0) as u8;
+                }
+                o[3] = (a * 255.0 + 0.5).min(255.0) as u8;
+            }
+            sink.write_all(&rgba).expect("frame to ffmpeg");
+        }
+        drop(sink);
+        assert!(out.wait().expect("ffmpeg").success());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
