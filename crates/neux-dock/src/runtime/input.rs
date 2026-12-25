@@ -152,7 +152,7 @@ impl DockApp {
                                 self.popup_anchor_monitor = Some(mon);
                                 let _ = self.popups.open_at(
                                     PopupKind::ContextMenu,
-                                    self.config.edge,
+                                    self.popup_edge(),
                                     anchor,
                                     mon_rect,
                                     Instant::now(),
@@ -343,143 +343,24 @@ impl DockApp {
                 diag_log(&format!("CLICK item={}", hit.id));
                 ActiveInDockPreview::dismiss(&mut self.active_preview);
                 self.preview_hysteresis.reset();
+                let at = PopupAt { edge: self.config.edge, mon, anchor };
                 match &hit.kind {
                     DockItemKind::Launchpad => {
                         self.bounces.trigger_hop(&hit.id);
                         self.ensure_start_menu_indexed();
-                        self.popup_anchor_monitor = Some(mon);
-                        let _ = self.popups.toggle(
-                            PopupKind::Launchpad,
-                            self.config.edge,
-                            anchor,
-                            mon_rect,
-                            Instant::now(),
-                        );
+                        self.toggle_popup(PopupKind::Launchpad, at);
                     }
                     DockItemKind::Spotlight => {
                         self.bounces.trigger_hop(&hit.id);
-                        self.ensure_start_menu_indexed();
-                        self.ensure_file_index_started();
-                        self.sync_spotlight_running_windows();
-                        self.fallback_last_query.clear();
-                        self.popup_anchor_monitor = Some(mon);
-                        let _ = self.popups.toggle(
-                            PopupKind::Spotlight,
-                            self.config.edge,
-                            anchor,
-                            mon_rect,
-                            Instant::now(),
-                        );
-                        if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
-                            self.popups.state_mut().spotlight.recompute_results();
-                        }
+                        self.toggle_spotlight(at);
                     }
                     DockItemKind::ControlCenter => {
                         self.bounces.trigger_hop(&hit.id);
-                        let (wifi_on, bt_on) = os_actions::query_radio_states();
-                        let night_light = os_actions::query_night_light_enabled();
-                        let airplane = os_actions::query_airplane_mode_enabled();
-                        let cc = &mut self.popups.state_mut().control_center;
-                        cc.page = crate::popups::ControlCenterPage::Main;
-                        cc.wifi_password_ssid = None;
-                        cc.wifi_password_input.clear();
-                        if let Some(w) = wifi_on {
-                            cc.wifi_enabled = w;
-                        }
-                        if let Some(b) = bt_on {
-                            cc.bluetooth_enabled = b;
-                        }
-                        cc.night_light_enabled = night_light;
-                        cc.airplane_mode_enabled = airplane;
-                        if let Some(b_pct) = os_actions::get_display_brightness() {
-                            cc.brightness = b_pct as f32 / 100.0;
-                        }
-                        if let Ok((vol, muted)) = audio::get_master_volume() {
-                            cc.master_volume = vol.clamp(0.0, 1.0);
-                            cc.master_muted = muted;
-                        }
-                        if let Ok((mic_muted, mic_level)) = audio::get_mic_state() {
-                            cc.mic_muted = mic_muted;
-                            cc.mic_level = mic_level.clamp(0.0, 1.0);
-                        }
-                        if let Ok(outputs) = audio::list_audio_output_devices() {
-                            cc.audio_outputs = outputs
-                                .into_iter()
-                                .map(|d| crate::popups::AudioOutputDevice {
-                                    id: d.id,
-                                    name: d.name,
-                                    detail: d.detail,
-                                    is_default: d.is_default,
-                                })
-                                .collect();
-                        }
-                        if let Ok(inputs) = audio::list_audio_input_devices() {
-                            cc.audio_inputs = inputs
-                                .into_iter()
-                                .map(|d| crate::popups::AudioOutputDevice {
-                                    id: d.id,
-                                    name: d.name,
-                                    detail: d.detail,
-                                    is_default: d.is_default,
-                                })
-                                .collect();
-                        }
-                        if let Ok(sessions) = audio::list_app_audio_sessions() {
-                            cc.app_sessions = sessions
-                                .into_iter()
-                                .filter(|s| s.is_active)
-                                .take(4)
-                                .map(|s| crate::popups::AppAudioRow {
-                                    pid: s.pid,
-                                    name: s.display_name,
-                                    exe_path: s.exe_path,
-                                    volume: s.volume.clamp(0.0, 1.0),
-                                    muted: s.muted,
-                                })
-                                .collect();
-                        }
-                        cc.tray_apps = crate::tray_apps::list_running_tray_apps();
-                        // Refresh Wi-Fi SSID & Hotspot state asynchronously without blocking popup open
-                        let (wtx, wrx) = mpsc::channel();
-                        self.wifi_scan_rx = Some(wrx);
-                        let _ = std::thread::Builder::new()
-                            .name("neux-wifi-scan".to_string())
-                            .spawn(move || {
-                                let _ = wtx.send(os_actions::list_wifi_networks());
-                            });
-                        let (htx, hrx) = mpsc::channel();
-                        self.hotspot_state_rx = Some(hrx);
-                        let _ = std::thread::Builder::new()
-                            .name("neux-hotspot-query".to_string())
-                            .spawn(move || {
-                                let _ = htx.send(os_actions::query_hotspot_enabled());
-                            });
-                        let (ptx, prx) = mpsc::channel();
-                        self.power_plan_rx = Some(prx);
-                        let _ = std::thread::Builder::new()
-                            .name("neux-power-plan-query".to_string())
-                            .spawn(move || {
-                                let _ = ptx.send(os_actions::query_power_plan());
-                            });
-                        self.popup_anchor_monitor = Some(mon);
-                        let _ = self.popups.toggle(
-                            PopupKind::ControlCenter,
-                            self.config.edge,
-                            anchor,
-                            mon_rect,
-                            Instant::now(),
-                        );
+                        self.toggle_control_center(crate::popups::ControlCenterPage::Main, at);
                     }
                     DockItemKind::Clock => {
                         self.bounces.trigger_hop(&hit.id);
-                        self.popup_anchor_monitor = Some(mon);
-                        let _ = self.popups.toggle(
-                            PopupKind::Calendar,
-                            self.config.edge,
-                            anchor,
-                            mon_rect,
-                            Instant::now(),
-                        );
+                        self.toggle_popup(PopupKind::Calendar, at);
                     }
                     DockItemKind::App { app_id, .. } => {
                         if let Some(action) = self.app_tracker.activate_group(app_id) {
@@ -520,7 +401,7 @@ impl DockApp {
                             _ => "",
                         };
                         let cmd = self.widgets.dispatch_action(wid, &WidgetAction::Click);
-                        self.execute_widget_command(cmd, Some((mon, anchor, mon_rect)));
+                        self.execute_widget_command(cmd, Some(at));
                     }
                 }
             }
@@ -599,6 +480,127 @@ impl DockApp {
         }
     }
 
+    /// Open `kind` at `at`, or close it when it is already open. The menu bar closes its own popups
+    /// before it gets here, so from there one always opens, even over the same kind.
+    pub(super) fn toggle_popup(&mut self, kind: PopupKind, at: PopupAt) {
+        let mon_rect = at.mon_rect();
+        let now = Instant::now();
+        if self.config.menu_bar.enabled && at.edge == DockEdge::Top && kind != PopupKind::Spotlight {
+            self.popups.open_at(kind, at.edge, at.anchor, mon_rect, now);
+        } else {
+            let _ = self.popups.toggle(kind, at.edge, at.anchor, mon_rect, now);
+        }
+        self.popup_anchor_monitor = Some(at.mon);
+    }
+
+    pub(super) fn toggle_spotlight(&mut self, at: PopupAt) {
+        if self.app_tracker.is_dirty() {
+            let _ = self.app_tracker.refresh();
+        }
+        self.ensure_start_menu_indexed();
+        self.ensure_file_index_started();
+        self.sync_spotlight_running_windows();
+        self.fallback_last_query.clear();
+        self.toggle_popup(PopupKind::Spotlight, at);
+        if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
+            self.popups.state_mut().spotlight.recompute_results();
+        }
+    }
+
+    pub(super) fn toggle_control_center(
+        &mut self,
+        page: crate::popups::ControlCenterPage,
+        at: PopupAt,
+    ) {
+        let (wifi_on, bt_on) = os_actions::query_radio_states();
+        let night_light = os_actions::query_night_light_enabled();
+        let airplane = os_actions::query_airplane_mode_enabled();
+        let cc = &mut self.popups.state_mut().control_center;
+        cc.page = page;
+        cc.wifi_scanning |= page == crate::popups::ControlCenterPage::Wifi;
+        cc.wifi_password_ssid = None;
+        cc.wifi_password_input.clear();
+        if let Some(w) = wifi_on {
+            cc.wifi_enabled = w;
+        }
+        if let Some(b) = bt_on {
+            cc.bluetooth_enabled = b;
+        }
+        cc.night_light_enabled = night_light;
+        cc.airplane_mode_enabled = airplane;
+        if let Some(b_pct) = os_actions::get_display_brightness() {
+            cc.brightness = b_pct as f32 / 100.0;
+        }
+        if let Ok((vol, muted)) = audio::get_master_volume() {
+            cc.master_volume = vol.clamp(0.0, 1.0);
+            cc.master_muted = muted;
+        }
+        if let Ok((mic_muted, mic_level)) = audio::get_mic_state() {
+            cc.mic_muted = mic_muted;
+            cc.mic_level = mic_level.clamp(0.0, 1.0);
+        }
+        if let Ok(outputs) = audio::list_audio_output_devices() {
+            cc.audio_outputs = outputs
+                .into_iter()
+                .map(|d| crate::popups::AudioOutputDevice {
+                    id: d.id,
+                    name: d.name,
+                    detail: d.detail,
+                    is_default: d.is_default,
+                })
+                .collect();
+        }
+        if let Ok(inputs) = audio::list_audio_input_devices() {
+            cc.audio_inputs = inputs
+                .into_iter()
+                .map(|d| crate::popups::AudioOutputDevice {
+                    id: d.id,
+                    name: d.name,
+                    detail: d.detail,
+                    is_default: d.is_default,
+                })
+                .collect();
+        }
+        if let Ok(sessions) = audio::list_app_audio_sessions() {
+            cc.app_sessions = sessions
+                .into_iter()
+                .filter(|s| s.is_active)
+                .take(4)
+                .map(|s| crate::popups::AppAudioRow {
+                    pid: s.pid,
+                    name: s.display_name,
+                    exe_path: s.exe_path,
+                    volume: s.volume.clamp(0.0, 1.0),
+                    muted: s.muted,
+                })
+                .collect();
+        }
+        cc.tray_apps = crate::tray_apps::list_running_tray_apps();
+        // Refresh Wi-Fi SSID & Hotspot state asynchronously without blocking popup open
+        let (wtx, wrx) = mpsc::channel();
+        self.wifi_scan_rx = Some(wrx);
+        let _ = std::thread::Builder::new()
+            .name("neux-wifi-scan".to_string())
+            .spawn(move || {
+                let _ = wtx.send(os_actions::list_wifi_networks());
+            });
+        let (htx, hrx) = mpsc::channel();
+        self.hotspot_state_rx = Some(hrx);
+        let _ = std::thread::Builder::new()
+            .name("neux-hotspot-query".to_string())
+            .spawn(move || {
+                let _ = htx.send(os_actions::query_hotspot_enabled());
+            });
+        let (ptx, prx) = mpsc::channel();
+        self.power_plan_rx = Some(prx);
+        let _ = std::thread::Builder::new()
+            .name("neux-power-plan-query".to_string())
+            .spawn(move || {
+                let _ = ptx.send(os_actions::query_power_plan());
+            });
+        self.toggle_popup(PopupKind::ControlCenter, at);
+    }
+
     fn handle_scroll(&mut self, hwnd: isize, delta_y: f32) {
         if delta_y.abs() < f32::EPSILON {
             return;
@@ -665,6 +667,11 @@ impl DockApp {
     }
 
     pub(super) fn handle_native_event(&mut self, event: NativeEvent) {
+        // The menu bar draws itself; do not redraw the Dock for it.
+        if self.menu_bars.owns(event.hwnd()) {
+            self.handle_menu_bar_event(event);
+            return;
+        }
         self.popup_dirty = true;
         for ms in self.surfaces.values_mut() {
             ms.needs_redraw = true;

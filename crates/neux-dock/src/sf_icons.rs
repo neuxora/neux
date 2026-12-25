@@ -65,6 +65,7 @@ pub enum SfIconKind {
     Folder = 43,
     WifiLow = 44,
     WifiMedium = 45,
+    ChevronUp = 46,
 }
 
 /// Ordered list of every `SfIconKind` variant (used by tests and diagnostics).
@@ -115,6 +116,7 @@ pub const ALL_SF_ICONS: &[SfIconKind] = &[
     SfIconKind::Folder,
     SfIconKind::WifiLow,
     SfIconKind::WifiMedium,
+    SfIconKind::ChevronUp,
 ];
 
 /// Premultiplied BGRA8 rasterized SF-Symbol bitmap ready for `UiRenderer::upload_texture_bgra`.
@@ -1086,6 +1088,9 @@ mod platform {
                 // 1-bar Wi-Fi signal strength
                 c.rt.FillEllipse(&c.circle(12.0, 18.4, 1.55), c.brush);
                 c.draw_arc(12.0, 18.4, 4.6, -135.0, -45.0, 1.85);
+            }
+            SfIconKind::ChevronUp => {
+                c.stroke_polyline(&[(5.6, 15.2), (12.0, 8.8), (18.4, 15.2)], false, 2.3);
             }
             SfIconKind::WifiMedium => {
                 // 2-bar Wi-Fi signal strength

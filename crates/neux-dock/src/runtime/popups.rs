@@ -23,8 +23,18 @@ impl DockApp {
         if let Some((anchor, mon_rect)) = self.popup_anchor_ctx {
             let kind = PopupKind::Widget(wid);
             self.popups
-                .open_at(kind, self.config.edge, anchor, mon_rect, Instant::now());
+                .open_at(kind, self.popup_edge(), anchor, mon_rect, Instant::now());
         }
+    }
+
+    /// The edge the open popup hangs from.
+    pub(super) fn popup_edge(&self) -> DockEdge {
+        self.popups.placement().map_or(self.config.edge, |p| p.edge)
+    }
+
+    /// Whether the open popup hangs from the menu bar, not from the Dock.
+    pub(super) fn popup_from_bar(&self) -> bool {
+        self.config.menu_bar.enabled && self.popup_edge() == DockEdge::Top
     }
 
     pub(super) fn sync_secondary_windows(&mut self) {
@@ -45,10 +55,18 @@ impl DockApp {
                 .popup_anchor_monitor
                 .clone()
                 .or_else(|| self.surfaces.values().next().map(|s| s.monitor.clone()));
-            let same_kind = self.popup_window.as_ref().is_some_and(|pw| pw.kind == kind);
+            // On another monitor the scale and the backdrop differ, so start over there.
+            let same_kind = self.popup_window.as_ref().is_some_and(|pw| {
+                pw.kind == kind && mon.as_ref().is_none_or(|m| m.handle == pw.monitor.handle)
+            });
             let needs_resize = self.popup_window.as_ref().is_some_and(|pw| {
+                let scale = pw.monitor.scale_factor.max(1.0);
+                let x = (pw.x_px - pw.monitor.bounds.left) as f32 / scale + POPUP_SHADOW_PAD_LOGICAL;
+                let y = (pw.y_px - pw.monitor.bounds.top) as f32 / scale + POPUP_SHADOW_PAD_LOGICAL;
                 (pw.logical_size[0] - placement.rect.width).abs() > 1.0
                     || (pw.logical_size[1] - placement.rect.height).abs() > 1.0
+                    || (x - placement.rect.x).abs() > 1.0
+                    || (y - placement.rect.y).abs() > 1.0
             });
             if same_kind && needs_resize {
                 if let (Some(pw), Some(mon)) = (self.popup_window.as_mut(), mon.as_ref()) {
@@ -627,7 +645,8 @@ impl DockApp {
         let open_t = pw.open_anim;
         let open_alpha = open_t.clamp(0.0, 1.0);
         let anim_scale = (0.90 + 0.10 * open_t).clamp(0.85, 1.04);
-        let slide_dir = if pw.kind == PopupKind::Spotlight {
+        let from_top = self.popups.placement().is_some_and(|p| p.edge == DockEdge::Top);
+        let slide_dir = if from_top || pw.kind == PopupKind::Spotlight {
             -1.0
         } else {
             1.0

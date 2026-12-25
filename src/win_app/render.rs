@@ -410,6 +410,7 @@ impl AppState {
             );
             // Re-render immediately so the resized swapchain shows crisp centered content
             self.ensure_anim_timer();
+            self.push_dock_notch();
         }
     }
 

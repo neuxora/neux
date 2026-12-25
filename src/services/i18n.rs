@@ -227,6 +227,12 @@ define_strings! {
 
     // Dock rows
     row_enable_neux_dock,
+    row_menu_bar,
+    info_menu_bar,
+    row_menu_bar_battery,
+    row_menu_bar_wifi,
+    row_menu_bar_tray,
+    row_menu_bar_spotlight,
     row_hide_windows_taskbar,
     row_show_top_dynamic_island,
     row_screen_edge,
@@ -785,6 +791,12 @@ pub(crate) const EN: Strings = Strings {
 
     // Dock rows
     row_enable_neux_dock: "Enable Neux Dock",
+    row_menu_bar: "Show menu bar",
+    info_menu_bar: "Shows the active app, status icons and the clock along the top edge. A Dock at the top moves to the bottom.",
+    row_menu_bar_battery: "Battery in menu bar",
+    row_menu_bar_wifi: "Wi-Fi in menu bar",
+    row_menu_bar_tray: "Tray apps in menu bar",
+    row_menu_bar_spotlight: "Spotlight in menu bar",
     row_hide_windows_taskbar: "Hide Windows taskbar",
     row_show_top_dynamic_island: "Show top Dynamic Island",
     row_screen_edge: "Screen edge",
@@ -1343,6 +1355,12 @@ pub(crate) const ID: Strings = Strings {
 
     // Dock rows
     row_enable_neux_dock: "Aktifkan Neux Dock",
+    row_menu_bar: "Tampilkan menu bar",
+    info_menu_bar: "Menampilkan aplikasi aktif, ikon status, dan jam di tepi atas. Dock yang ada di atas pindah ke bawah.",
+    row_menu_bar_battery: "Baterai di menu bar",
+    row_menu_bar_wifi: "Wi-Fi di menu bar",
+    row_menu_bar_tray: "Aplikasi tray di menu bar",
+    row_menu_bar_spotlight: "Spotlight di menu bar",
     row_hide_windows_taskbar: "Sembunyikan taskbar Windows",
     row_show_top_dynamic_island: "Tampilkan Dynamic Island atas",
     row_screen_edge: "Tepi layar",

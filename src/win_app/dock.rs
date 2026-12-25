@@ -144,7 +144,7 @@ impl AppState {
     }
 
     pub(super) fn sync_dock_runtime(&mut self) {
-        if self.settings.dock.enabled {
+        if self.settings.dock.active() {
             let mut cfg = self.settings.dock.clone();
             cfg.hide_from_capture = self.settings.general.hide_from_capture;
             cfg.widgets.photo_gif = self.settings.general.photo_gif_enabled;
@@ -158,6 +158,7 @@ impl AppState {
                     dnd_enabled: Some(self.dock_dnd_active),
                     scenario_profile: Some(self.applied_scenario.clone()),
                     settings_entries: Some(self.build_dock_settings_entries()),
+                    notch: Some(self.build_dock_notch()),
                     ..Default::default()
                 });
             } else {
@@ -419,9 +420,34 @@ impl AppState {
             scenario_profile: Some(self.applied_scenario.clone()),
             media_audio_level: None,
             media_progress: None,
+            notch: Some(self.build_dock_notch()),
         };
         if let Some(dock) = &self.dock {
             dock.update_live_data(data);
+        }
+    }
+
+    /// The space the menu bar keeps free. It is the widest compact Notch, so the items stay put
+    /// while the Notch grows and shrinks with lyrics.
+    fn build_dock_notch(&self) -> neux_dock::DockLiveNotch {
+        self.monitor_ctrl
+            .last_geometry()
+            .filter(|_| self.settings.general.island_enabled)
+            .map(|g| neux_dock::DockLiveNotch {
+                center_x: g.x + g.width / 2,
+                top: g.y,
+                width: (f64::from(crate::render::tokens::LYRIC_W_MAX) * g.effective_scale).ceil()
+                    as i32,
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn push_dock_notch(&self) {
+        if let Some(dock) = &self.dock {
+            dock.update_live_data(neux_dock::DockLiveData {
+                notch: Some(self.build_dock_notch()),
+                ..Default::default()
+            });
         }
     }
 

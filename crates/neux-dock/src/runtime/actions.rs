@@ -476,7 +476,7 @@ impl DockApp {
     pub(super) fn execute_widget_command(
         &mut self,
         cmd: WidgetCommand,
-        anchor_ctx: Option<(MonitorDescriptor, PopupRect, PopupRect)>,
+        at: Option<PopupAt>,
     ) {
         match cmd {
             WidgetCommand::None => {}
@@ -490,7 +490,7 @@ impl DockApp {
                 }
             }
             WidgetCommand::OpenPopup(widget_id) => {
-                if let Some((mon, anchor, mon_rect)) = anchor_ctx {
+                if let Some(at) = at {
                     if let Some(model) = self.widgets.build_popup(widget_id) {
                         let layout = build_widget_bento_layout(
                             &model,
@@ -499,20 +499,13 @@ impl DockApp {
                         );
                         self.popups.state_mut().widget_size = layout.draw_list.size;
                     }
-                    self.popup_anchor_monitor = Some(mon);
-                    self.popup_anchor_ctx = Some((anchor, mon_rect));
+                    self.popup_anchor_ctx = Some((at.anchor, at.mon_rect()));
                     diag_log(&format!(
                         "WIDGET_CMD OpenPopup widget={widget_id} size={:.0}x{:.0}",
                         self.popups.state().widget_size[0],
                         self.popups.state().widget_size[1]
                     ));
-                    let _ = self.popups.toggle(
-                        PopupKind::Widget(widget_id.to_string()),
-                        self.config.edge,
-                        anchor,
-                        mon_rect,
-                        Instant::now(),
-                    );
+                    self.toggle_popup(PopupKind::Widget(widget_id.to_string()), at);
                 }
             }
             WidgetCommand::ClosePopup => {
@@ -584,7 +577,7 @@ impl DockApp {
             }
             WidgetCommand::Batch(cmds) => {
                 for c in cmds {
-                    self.execute_widget_command(c, anchor_ctx.clone());
+                    self.execute_widget_command(c, at.clone());
                 }
             }
         }

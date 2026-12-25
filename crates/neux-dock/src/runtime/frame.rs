@@ -121,7 +121,8 @@ impl DockApp {
         let genie_frames = self.genie.step(dt);
         let all_hidden = !self.surfaces.is_empty()
             && self.surfaces.values().all(|s| s.was_fully_hidden)
-            && self.popup_window.is_none();
+            && self.popup_window.is_none()
+            && self.closing_popup.is_none();
         self.last_widgets_dirty = if all_hidden {
             false
         } else {
@@ -181,8 +182,9 @@ impl DockApp {
         // Track currently hovered running app across all monitors for unified in-dock preview
         let mut next_preview_hover: Option<(String, isize, RectF)> = None;
         let mut snapshot_dock_done = false;
-        let any_popup_or_switcher_open =
-            self.popup_window.is_some() || self.switcher_window.is_some();
+        // A popup of the menu bar leaves a hidden Dock hidden.
+        let any_popup_or_switcher_open = (self.popup_window.is_some() && !self.popup_from_bar())
+            || self.switcher_window.is_some();
 
         for ms in self.surfaces.values_mut() {
             let mon_scale = ms.monitor.scale_factor.max(1.0);
@@ -923,8 +925,18 @@ impl DockApp {
         }
     }
 
+    /// Whether there is anything besides the menu bar to draw: the Dock, or a popup of the bar.
+    pub(super) fn wants_frames(&self) -> bool {
+        (self.config.enabled && !self.surfaces.is_empty())
+            || (!self.menu_bars.is_empty()
+                && (self.popups.is_open()
+                    || self.popup_window.is_some()
+                    || self.closing_popup.is_some()
+                    || self.spotlight_toggle_flag.load(Ordering::SeqCst)))
+    }
+
     pub(super) fn next_frame_delay(&self) -> Duration {
-        if !self.config.enabled || self.surfaces.is_empty() {
+        if !self.wants_frames() {
             return Duration::from_millis(250);
         }
         let any_dock_hover_moving = self.surfaces.values().any(|s| {

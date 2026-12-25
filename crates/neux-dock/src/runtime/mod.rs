@@ -14,6 +14,7 @@ mod dock_items;
 mod frame;
 mod input;
 mod lifecycle;
+mod menu_bar;
 mod overlays;
 mod popups;
 mod preview_panel;
@@ -37,7 +38,7 @@ use neux_glass_wgpu::{
     GlassRenderer, GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
 
-use crate::apps::{AppClickAction, AppTracker, PidExeCache};
+use crate::apps::{AppClickAction, AppTracker, ForegroundApp, PidExeCache};
 use crate::audio;
 use crate::dnd::{DockDropEvent, DockDropRegistration, DockDropSink, DropZone};
 use crate::genie::GenieAnimator;
@@ -254,6 +255,27 @@ struct GenieWindowSurface {
     height_px: u32,
 }
 
+/// Where a popup opens: the edge it hangs from and the item it belongs to, in logical pixels of
+/// its monitor.
+#[derive(Clone)]
+struct PopupAt {
+    edge: DockEdge,
+    mon: MonitorDescriptor,
+    anchor: PopupRect,
+}
+
+impl PopupAt {
+    fn mon_rect(&self) -> PopupRect {
+        let scale = self.mon.scale_factor.max(1.0);
+        PopupRect::new(
+            0.0,
+            0.0,
+            self.mon.bounds.width().max(320) as f32 / scale,
+            self.mon.bounds.height().max(240) as f32 / scale,
+        )
+    }
+}
+
 struct DockApp {
     _running: Arc<AtomicBool>,
     shared_config: Arc<RwLock<DockConfig>>,
@@ -266,6 +288,7 @@ struct DockApp {
     text_rasterizer: Option<TextRasterizer>,
     icon_rasterizer: Option<SfIconRasterizer>,
     surfaces: HashMap<isize, MonitorSurface>,
+    menu_bars: menu_bar::MenuBars,
     popup_window: Option<PopupWindowSurface>,
     /// A dismissed popup finishing its fade-out.
     closing_popup: Option<(PopupWindowSurface, Instant)>,

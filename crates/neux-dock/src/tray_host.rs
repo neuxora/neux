@@ -297,6 +297,31 @@ pub fn ensure_started() {
     }
 }
 
+/// Run `f` while `FindWindow("Shell_TrayWnd")` finds Explorer's taskbar instead of our proxy.
+///
+/// `SHAppBarMessage` shares the reserved rectangle with the process that owns the window it finds,
+/// so forwarding `ABM_SETPOS` from the proxy hands Explorer a handle it cannot open.
+///
+/// ponytail: a tray icon update sent during `f` reaches Explorer but not our icon list.
+#[cfg(windows)]
+pub(crate) fn with_explorer_taskbar_first<T>(f: impl FnOnce() -> T) -> T {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let host = HWND(HOST_HWND.load(Ordering::SeqCst) as *mut std::ffi::c_void);
+    let place = |after: HWND| {
+        if !host.0.is_null() {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = unsafe { SetWindowPos(host, after, 0, 0, 0, 0, flags) };
+        }
+    };
+    place(HWND_BOTTOM);
+    let result = f();
+    place(HWND_TOPMOST);
+    result
+}
+
 #[cfg(windows)]
 mod platform {
     use std::ffi::c_void;

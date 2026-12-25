@@ -483,6 +483,18 @@ pub fn unregister_emergency_hotkey(hwnd: isize) {
     platform::unregister_emergency_hotkey(hwnd)
 }
 
+/// Reserve `rect` along the top of its monitor for window `hwnd`, the way a taskbar does. Explorer
+/// keeps the space free, moves maximized windows, and drops the claim if the process dies. Safe to
+/// repeat for the same window.
+pub fn reserve_top_edge(hwnd: isize, rect: ScreenRect) {
+    platform::reserve_top_edge(hwnd, rect)
+}
+
+/// Give back the space claimed with [`reserve_top_edge`].
+pub fn release_edge(hwnd: isize) {
+    platform::release_edge(hwnd)
+}
+
 /// Enumerate all active display monitors with physical bounds, work area, and DPI.
 pub fn enumerate_monitors() -> Vec<MonitorDescriptor> {
     platform::enumerate_monitors()
@@ -524,7 +536,8 @@ mod platform {
         MOD_SHIFT,
     };
     use windows::Win32::UI::Shell::{
-        SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
+        SHAppBarMessage, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE,
+        ABS_AUTOHIDE, APPBARDATA,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
@@ -591,6 +604,40 @@ mod platform {
         };
         unsafe {
             let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+        }
+    }
+
+    pub fn reserve_top_edge(hwnd: isize, rect: ScreenRect) {
+        let mut abd = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: HWND(hwnd as *mut c_void),
+            // Explorer's notices need an id. Nothing listens: the bar checks its monitor itself.
+            uCallbackMessage: 0x8000 + 102,
+            uEdge: ABE_TOP,
+            rc: RECT {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            ..Default::default()
+        };
+        crate::tray_host::with_explorer_taskbar_first(|| unsafe {
+            // ABM_NEW fails when the window is already registered, and ABM_SETPOS always reports
+            // success, so the caller checks the work area instead.
+            let _ = SHAppBarMessage(ABM_NEW, &mut abd);
+            let _ = SHAppBarMessage(ABM_SETPOS, &mut abd);
+        });
+    }
+
+    pub fn release_edge(hwnd: isize) {
+        let mut abd = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: HWND(hwnd as *mut c_void),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = SHAppBarMessage(ABM_REMOVE, &mut abd);
         }
     }
 
@@ -793,6 +840,8 @@ mod platform {
     pub fn set_windows_taskbars_visible(_visible: bool) {}
     pub fn rehide_visible_taskbars() {}
     pub fn set_work_area(_rect: ScreenRect) {}
+    pub fn reserve_top_edge(_hwnd: isize, _rect: ScreenRect) {}
+    pub fn release_edge(_hwnd: isize) {}
     pub fn register_emergency_hotkey(_hwnd: isize) -> bool {
         false
     }
