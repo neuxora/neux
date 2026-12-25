@@ -7,8 +7,8 @@ const MRU_CAPACITY: usize = 64;
 impl DockApp {
     /// Consume keyboard-hook commands and advance the Alt+Tab session. Runs every loop turn.
     pub(super) fn poll_alt_tab(&mut self) {
-        let armed =
-            self.config.enabled && self.config.alt_tab_switcher && !self.surfaces.is_empty();
+        // Works without the Dock. With no GPU to draw on, Windows keeps Alt+Tab.
+        let armed = self.config.alt_tab_switcher && self.gpu.is_some();
         alt_tab::set_armed(if armed { current_thread_id() } else { 0 });
         if !armed {
             if self.switcher.is_active() {

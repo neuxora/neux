@@ -794,7 +794,11 @@ impl AppState {
                     self.shutdown_dock_and_restore_shell();
                     if self.settings.dock.active() {
                         if let Err(e) = self.settings_store.update_patch(serde_json::json!({
-                            "dock": { "enabled": false, "menu_bar": { "enabled": false } }
+                            "dock": {
+                                "enabled": false,
+                                "alt_tab_switcher": false,
+                                "menu_bar": { "enabled": false }
+                            }
                         })) {
                             crate::services::log::error(
                                 "store",

@@ -167,6 +167,10 @@ fn run_dock_thread(
         app.reload_config_if_dirty();
         app.drain_live_data();
         app.poll_alt_tab();
+        if !app.config.has_bar() {
+            // Spotlight belongs to the Dock and the menu bar, not to a lone Alt+Tab.
+            app.spotlight_toggle_flag.store(false, Ordering::SeqCst);
+        }
         if app.wants_frames() {
             app.sync_secondary_windows();
             app.tick_and_render_all();
@@ -261,7 +265,7 @@ impl DockApp {
         diag_log_reset();
         diag_log("START");
         shell::install_panic_restore_hook();
-        if initial_cfg.active() {
+        if initial_cfg.has_bar() {
             crate::tray_host::ensure_started();
         }
         let default_file_manager = os_actions::detect_default_file_manager();
@@ -453,7 +457,9 @@ impl DockApp {
         }
 
         // The menu bar shows the tray too, with or without the Dock.
-        crate::tray_host::ensure_started();
+        if self.config.has_bar() {
+            crate::tray_host::ensure_started();
+        }
         let Some(gpu) = self.ensure_gpu() else {
             return;
         };

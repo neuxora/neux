@@ -446,8 +446,9 @@ impl MenuBarSurface {
     ) {
         let scale = self.monitor.scale_factor.max(1.0);
         let res = [self.surface_cfg.width as f32, self.surface_cfg.height as f32];
-        let frosted = self.backdrop.is_some() && themes::popup_uses_backdrop(config.glass.theme);
-        let glass_cfg = config.glass.over(self.over_light && frosted);
+        let glass_cfg = config.menu_bar_glass();
+        let frosted = self.backdrop.is_some() && themes::popup_uses_backdrop(glass_cfg.theme);
+        let glass_cfg = glass_cfg.over(self.over_light && frosted);
 
         // The panel reaches past the window on three sides, so only its bottom edge shows.
         let bleed = 40.0 * scale;
@@ -589,11 +590,11 @@ fn bar_text(scale: f32, item: BarItem) -> TextStyle {
     TextStyle::new(FONT_PX * scale).weight(weight).tabular(true)
 }
 
+/// Taken for solid themes too: a bar that captures would include cannot look again once the theme
+/// changes to glass.
 fn capture_behind(monitor: &MonitorDescriptor, config: &DockConfig) -> Option<DesktopBackdrop> {
-    let theme = config.glass.theme;
-    themes::popup_uses_backdrop(theme)
-        .then(|| DesktopBackdrop::capture(bar_rect(monitor), themes::backdrop_shrink(theme)))
-        .flatten()
+    let shrink = themes::backdrop_shrink(config.menu_bar_glass().theme);
+    DesktopBackdrop::capture(bar_rect(monitor), shrink)
 }
 
 impl MenuBars {
@@ -852,7 +853,9 @@ impl DockApp {
         let open = self.menu_bars.open;
         let notch_space = self.menu_bars.notch;
         // Without capture exclusion the bar would see itself, so it keeps its first look.
-        let resample = periodic && excluded_from_capture(self.config.hide_from_capture);
+        let resample = periodic
+            && excluded_from_capture(self.config.hide_from_capture)
+            && themes::popup_uses_backdrop(self.config.menu_bar_glass().theme);
         let notch = if periodic { notch_hwnd() } else { None };
 
         // The first frame of a slide comes after a long sleep, so a step is at most one frame.

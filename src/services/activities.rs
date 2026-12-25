@@ -14,9 +14,10 @@ pub const MAX_TIMER_SECONDS: u64 = 86_400;
 /// Longest accepted timer label (characters).
 pub const MAX_TIMER_LABEL_CHARS: usize = 80;
 /// Settings sections accepted by the CLI and Local API (canonical titles).
-pub const SETTINGS_SECTIONS: [&str; 7] = [
+pub const SETTINGS_SECTIONS: [&str; 8] = [
     "General",
     "Dock",
+    "Menu Bar",
     "Notch",
     "Media",
     "Productivity",

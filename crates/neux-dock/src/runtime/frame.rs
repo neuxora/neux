@@ -194,11 +194,9 @@ impl DockApp {
             .or(self.closing_popup.as_ref().map(|(pw, _)| pw))
             .filter(|pw| pw.kind == PopupKind::Launchpad)
             .map(|pw| pw.monitor.handle);
-        // A popup of the menu bar leaves a hidden Dock hidden, and so does Launchpad.
-        let any_popup_or_switcher_open = (self.popup_window.is_some()
-            && launchpad_on.is_none()
-            && !self.popup_from_bar())
-            || self.switcher_window.is_some();
+        // A popup of the menu bar leaves a hidden Dock hidden, and so do Launchpad and Alt+Tab.
+        let dock_popup_open =
+            self.popup_window.is_some() && launchpad_on.is_none() && !self.popup_from_bar();
 
         let launchpad_moving = self.launchpad_moving();
         for ms in self.surfaces.values_mut() {
@@ -242,7 +240,7 @@ impl DockApp {
                                 && ly <= (tr.bottom() - oy + 20.0)
                         }));
 
-                if on_edge || in_dock_zone || any_popup_or_switcher_open {
+                if on_edge || in_dock_zone || dock_popup_open {
                     if !ms.auto_hide_revealed {
                         diag_log("AUTO_HIDE reveal");
                     }
@@ -958,9 +956,12 @@ impl DockApp {
         }
     }
 
-    /// Whether there is anything besides the menu bar to draw: the Dock, or a popup of the bar.
+    /// Whether there is anything besides the menu bar to draw: the Dock, Alt+Tab, or a popup of
+    /// the bar.
     pub(super) fn wants_frames(&self) -> bool {
         (self.config.enabled && !self.surfaces.is_empty())
+            || self.switcher.is_active()
+            || self.switcher_window.is_some()
             || (!self.menu_bars.is_empty()
                 && (self.popups.is_open()
                     || self.popup_window.is_some()

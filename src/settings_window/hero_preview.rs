@@ -1,4 +1,4 @@
-//! Sticky Live Hero Preview Cards for all 7 Settings tabs (macOS Sequoia / iOS 26 style).
+//! Sticky Live Hero Preview Cards for every Settings tab (macOS Sequoia / iOS 26 style).
 //!
 //! Each section gets a unique vibrant mesh-gradient wallpaper, live reactive preview bound to
 //! `SettingsState`, a bottom-left frosted status pill, and a bottom-right clickable mode switcher.
@@ -23,6 +23,7 @@ use crate::render::tokens::{GlassStyle, Rgba};
 
 pub const GENERAL_MODES: [&str; 3] = ["Normal", "Work", "Gaming"];
 pub const DOCK_MODES: [&str; 4] = ["Bar", "Hover", "Control", "Start"];
+pub const MENU_BAR_MODES: [&str; 3] = ["Bar", "Menu", "Control"];
 pub const MEDIA_MODES: [&str; 3] = ["Expanded", "Compact", "Lyrics"];
 pub const PRODUCTIVITY_MODES: [&str; 5] = ["Shortcuts", "Pomodoro", "To-Do", "Water", "Shelf"];
 pub const WIDGETS_MODES: [&str; 3] = ["Widgets", "Prayer", "Ask Neux"];
@@ -33,6 +34,7 @@ pub fn switcher_labels(section: Section) -> &'static [&'static str] {
     match section {
         Section::General => &GENERAL_MODES,
         Section::Dock => &DOCK_MODES,
+        Section::MenuBar => &MENU_BAR_MODES,
         Section::Notch => &["Idle", "Mascot", "Music", "HUD", "Popup", "Activity"],
         Section::Media => &MEDIA_MODES,
         Section::Productivity => &PRODUCTIVITY_MODES,
@@ -46,7 +48,7 @@ pub fn switcher_rect(area: Rect, section: Section) -> Rect {
     let labels = switcher_labels(section);
     let desired_w = match section {
         Section::About => 116.0,
-        Section::General | Section::Media | Section::Widgets => 214.0,
+        Section::General | Section::MenuBar | Section::Media | Section::Widgets => 214.0,
         Section::Dock => 242.0,
         Section::Notch => sections::PREVIEW_SWITCHER_W,
         Section::Productivity => 296.0,
@@ -149,6 +151,7 @@ pub fn draw_hero_card(p: &Painter, area: Rect, section: Section, ctx: &HeroCtx<'
     let caption = match section {
         Section::General => draw_general_hero(p, area, ctx),
         Section::Dock => draw_dock_hero(p, area, ctx),
+        Section::MenuBar => draw_menu_bar_hero(p, area, ctx),
         Section::Notch => draw_notch_hero(p, area, ctx),
         Section::Media => draw_media_hero(p, area, ctx),
         Section::Productivity => draw_productivity_hero(p, area, ctx),
@@ -195,6 +198,7 @@ fn draw_mesh_wallpaper(p: &Painter, area: Rect, section: Section) {
     let (c0, c1, c2, c3, orb1, orb2) = match section {
         Section::General => (0x0F172A, 0x1D4ED8, 0x0284C7, 0x0D9488, 0x38BDF8, 0x818CF8),
         Section::Dock => (0x0B253A, 0x0F766E, 0x2563EB, 0x4F46E5, 0x2DD4BF, 0x60A5FA),
+        Section::MenuBar => (0x172554, 0x4338CA, 0x7C3AED, 0xDB2777, 0x818CF8, 0xF472B6),
         Section::Notch => (0x1E1B4B, 0x6D28D9, 0xDB2777, 0xF97316, 0x22D3EE, 0x38BDF8),
         Section::Media => (0x2A0F2E, 0x9D174D, 0x7E22CE, 0xEC4899, 0xFB7185, 0xC084FC),
         Section::Productivity => (0x062C27, 0x047857, 0x0891B2, 0x0284C7, 0x34D399, 0x22D3EE),
@@ -508,6 +512,121 @@ fn draw_dock_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
     p.text("9:41", clk, &p.f.small_center, clk_fg);
 
     format!("{} \u{00B7} {} \u{00B7} {}px", swatch.label, edge_label, bar_size.round() as i32)
+}
+
+/// The menu bar along the top of the card, with the Notch in it. The popups wear the Dock's theme,
+/// as the real ones do.
+fn draw_menu_bar_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
+    use neux_dock::themes;
+    let swatch = |path: &str| {
+        let id = sections::active_theme(ctx.json, path);
+        DOCK_THEMES.iter().find(|t| t.id == id).unwrap_or(&DOCK_THEMES[0])
+    };
+    let fill = |s: &sections::DockThemeSwatch| {
+        let preset = themes::preset_from_id(s.id).unwrap_or_default();
+        if preset.is_lens() {
+            Rgba::hex(0xFFFFFF, 0.16)
+        } else {
+            Rgba::hex(s.bg_hex, if themes::popup_uses_backdrop(preset) { 0.66 } else { 0.95 })
+        }
+    };
+    let ink = |s: &sections::DockThemeSwatch| {
+        Rgba::hex(if s.light_surface { 0x1C1C1E } else { 0xFFFFFF }, 0.95)
+    };
+    let shown = |key: &str| bool_at(ctx.json, key, true);
+
+    let theme = swatch(sections::MENU_BAR_THEME);
+    let bar = Rect::new(area.x, area.y, area.w, 26.0);
+    let cy = bar.y + bar.h * 0.5;
+    let fg = ink(theme);
+    p.fill_rr(bar, 0.0, fill(theme));
+
+    // Lit capsule behind the item whose popup is open.
+    let lit = |x: f32, w: f32| p.fill_rr(Rect::new(x, bar.y + 3.0, w, bar.h - 6.0), 5.0, fg.with_alpha(0.18));
+
+    let files = Rect::new(bar.x + 32.0, bar.y, 34.0, bar.h);
+    if ctx.mode_idx == 1 {
+        lit(files.x - 6.0, files.w + 10.0);
+    }
+    p.icon(Icon::Folder, (bar.x + 18.0, cy), 12.0, fg, 1.0);
+    p.text("Files", files, &p.f.small, fg);
+    p.text("Window", Rect::new(files.right() + 10.0, bar.y, 54.0, bar.h), &p.f.small, fg);
+
+    if shown("/general/islandEnabled") {
+        let cx = area.x + area.w * 0.5;
+        p.squircle(
+            (cx - 46.0, bar.y, cx + 46.0, bar.bottom() - 3.0),
+            [0.0, 0.0, 9.0, 9.0],
+            0.0,
+            Rgba::hex(0x000000, 1.0),
+        );
+    }
+
+    // From right to left: the clock and Control Center always show.
+    let clock = if bool_at(ctx.json, "/dock/widgets/clock_24h", false) { "09:41" } else { "9:41 AM" };
+    let clock_w = 50.0;
+    p.text(clock, Rect::new(bar.right() - 12.0 - clock_w, bar.y, clock_w, bar.h), &p.f.small_right, fg);
+    let mut x = bar.right() - 12.0 - clock_w - 14.0;
+    let control_x = x;
+    if ctx.mode_idx == 2 {
+        lit(x - 10.0, 20.0);
+    }
+    for dy in [-2.8f32, 2.8] {
+        p.stroke_rr(Rect::new(x - 5.5, cy + dy - 2.2, 11.0, 4.4), 2.2, fg, 1.0);
+        p.fill_circle(x + dy.signum() * 3.3, cy + dy, 1.4, fg);
+    }
+    for (key, icon) in [
+        ("/dock/menu_bar/show_spotlight", Icon::Search),
+        ("/dock/menu_bar/show_wifi", Icon::Wifi),
+        ("/dock/menu_bar/show_battery", Icon::battery(80, false)),
+        ("/dock/menu_bar/show_tray", Icon::ChevronUp),
+    ] {
+        if shown(key) {
+            x -= 22.0;
+            p.icon(icon, (x, cy), 12.0, fg, 1.0);
+        }
+    }
+
+    let dock = swatch(sections::DOCK_THEME);
+    let popup = |r: Rect| {
+        p.fill_rr(Rect::new(r.x, r.y + 2.0, r.w, r.h), 9.0, Rgba::hex(0x000000, 0.28));
+        p.fill_rr(r, 9.0, fill(dock));
+    };
+    let popup_fg = ink(dock);
+    match ctx.mode_idx {
+        1 => {
+            let menu = Rect::new(files.x - 6.0, bar.bottom() + 4.0, 116.0, 50.0);
+            popup(menu);
+            for (i, label) in ["New Window", "Hide", "Quit"].iter().enumerate() {
+                let row = Rect::new(menu.x + 10.0, menu.y + 3.0 + i as f32 * 15.0, menu.w - 20.0, 14.0);
+                p.text(label, row, &p.f.small, popup_fg);
+            }
+        }
+        2 => {
+            let cc = Rect::new(control_x - 76.0, bar.bottom() + 4.0, 130.0, 50.0);
+            popup(cc);
+            for (i, (color, icon)) in
+                [(0x0A84FF, Icon::Wifi), (0x5E5CE6, Icon::Bluetooth), (0xBF5AF2, Icon::Moon)].iter().enumerate()
+            {
+                let c = (cc.x + 24.0 + i as f32 * 41.0, cc.y + 16.0);
+                p.fill_circle(c.0, c.1, 9.0, Rgba::hex(*color, 0.95));
+                p.icon(*icon, c, 9.5, Rgba::hex(0xFFFFFF, 1.0), 1.0);
+            }
+            let track = Rect::new(cc.x + 12.0, cc.y + 33.0, cc.w - 24.0, 8.0);
+            p.fill_rr(track, 4.0, popup_fg.with_alpha(0.22));
+            p.fill_rr(Rect::new(track.x, track.y, track.w * 0.64, track.h), 4.0, popup_fg);
+        }
+        _ => {}
+    }
+
+    let state = if !bool_at(ctx.json, "/dock/menu_bar/enabled", false) {
+        " \u{00B7} Off"
+    } else if bool_at(ctx.json, sections::MENU_BAR_FOLLOWS_DOCK, true) {
+        " \u{00B7} Dock theme"
+    } else {
+        ""
+    };
+    format!("{}{state}", theme.label)
 }
 
 fn draw_notch_hero(p: &Painter, area: Rect, ctx: &HeroCtx<'_>) -> String {
