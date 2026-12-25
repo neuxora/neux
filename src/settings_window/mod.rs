@@ -43,7 +43,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+    DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -121,9 +121,11 @@ const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20)
 const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
 const DWMWA_BORDER_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(34);
 const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
-/// Animation frame timer (springs, smooth inertia scroll, icon effects, preview).
-const TIMER_ANIM: usize = 1;
-const ANIM_FRAME_MS: u32 = 8;
+/// Frame timer of the slow mascot preview. Everything else repaints at the refresh rate of the display.
+const TIMER_MASCOT: usize = 1;
+const MASCOT_FRAME_MS: u32 = 16;
+/// Longest step of the first frame after the window stood still.
+const FIRST_FRAME_SECS: f32 = 0.008;
 /// Duration of one-shot SF Symbols-style icon animations (sidebar badges & search bar).
 const ICON_ANIM_DUR_SECS: f32 = 0.55;
 /// Duration of dropdown checkmark `DrawOn` reveal.
@@ -665,6 +667,8 @@ struct Win {
     /// Keyed springs (design-spec §7): toggle knobs, segmented capsule, sidebar highlight, preview.
     motion: Motion,
     last_frame: Instant,
+    /// The last frame asked for another one right away.
+    repainting: bool,
     /// Per-row spring value: toggle 0..1 / segmented fractional index (refreshed each frame).
     anim: Vec<f32>,
     /// Per-page-row visibility toggle spring (Pages section).
@@ -885,9 +889,7 @@ impl Win {
     }
 
     fn start_anim_timer(&self) {
-        unsafe {
-            let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
-        }
+        self.invalidate();
     }
 
     fn trigger_side_anim(&mut self, idx: usize) {
@@ -2146,7 +2148,11 @@ impl Win {
         let (reduced, fast) = (flag(self, "/appearance/reducedMotion"), flag(self, "/appearance/fastAnimation"));
         self.reduced_motion = reduced;
         self.motion.configure(reduced, fast);
-        let dt = self.last_frame.elapsed().as_secs_f32();
+        let mut dt = self.last_frame.elapsed().as_secs_f32();
+        if !self.repainting {
+            // The first frame after a pause: the pause itself is not animation time.
+            dt = dt.min(FIRST_FRAME_SECS);
+        }
         self.last_frame = Instant::now();
         self.motion.step(dt);
 
@@ -2671,15 +2677,19 @@ impl Win {
             crate::render::snapshot::grab(&p.ctx);
             let _ = self.gfx.swap.Present(0, DXGI_PRESENT(0));
             let _ = self.gfx.dcomp.Commit();
-            // Keep frames coming only while a spring, smooth scroll, icon effect, or live mascot hero preview is active (idle = 0 % CPU).
-            if self.motion.is_animating()
+            // One frame per refresh. `Present(1)` returns at once for this swap chain.
+            let _ = DwmFlush();
+            // Keep frames coming only while something moves (idle = 0 % CPU). Input goes before WM_PAINT.
+            self.repainting = self.motion.is_animating()
                 || self.has_active_icon_anims()
-                || self.scroll_animating
-                || mascot_hero_anim
-            {
-                let _ = SetTimer(self.hwnd, TIMER_ANIM, ANIM_FRAME_MS, None);
+                || self.scroll_animating;
+            if self.repainting {
+                self.invalidate();
+            }
+            if mascot_hero_anim {
+                let _ = SetTimer(self.hwnd, TIMER_MASCOT, MASCOT_FRAME_MS, None);
             } else {
-                let _ = KillTimer(self.hwnd, TIMER_ANIM);
+                let _ = KillTimer(self.hwnd, TIMER_MASCOT);
             }
         }
     }
@@ -3677,6 +3687,7 @@ pub fn open(store: Arc<SettingsStore>, bus: EventBus) -> Result<(), String> {
             close_requested: false,
             motion: Motion::new(),
             last_frame: Instant::now(),
+            repainting: false,
             anim: Vec::new(),
             page_anim: Vec::new(),
             side_pos: 0.0,
@@ -3758,7 +3769,7 @@ pub(crate) fn render_sections_for_test(mut each: impl FnMut(&str)) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_DESTROY {
-        let _ = KillTimer(hwnd, TIMER_ANIM);
+        let _ = KillTimer(hwnd, TIMER_MASCOT);
         // Not borrowed here: DestroyWindow is only ever called after the handler borrow is released.
         WIN.with(|c| {
             if let Ok(mut b) = c.try_borrow_mut() {
@@ -3791,8 +3802,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         active_lang = w.lang();
         match msg {
             WM_PAINT => {
-                w.render();
+                // Before `render`, which asks for the next frame.
                 let _ = ValidateRect(hwnd, None);
+                w.render();
                 result = Some(LRESULT(0));
             }
             WM_NCHITTEST => {
@@ -3890,7 +3902,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 w.invalidate();
                 result = Some(LRESULT(0));
             }
-            WM_TIMER if wparam.0 == TIMER_ANIM => {
+            WM_TIMER if wparam.0 == TIMER_MASCOT => {
                 w.invalidate();
                 result = Some(LRESULT(0));
             }
