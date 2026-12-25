@@ -14,6 +14,7 @@ mod dock_items;
 mod frame;
 mod input;
 mod lifecycle;
+mod menu_bar;
 mod overlays;
 mod popups;
 mod preview_panel;
@@ -37,11 +38,11 @@ use neux_glass_wgpu::{
     GlassRenderer, GpuContext, SnapshotOptions, UiDrawBatch, UiQuad, UiRenderer,
 };
 
-use crate::apps::{AppClickAction, AppTracker, PidExeCache};
+use crate::apps::{AppClickAction, AppTracker, ForegroundApp, PidExeCache};
 use crate::audio;
 use crate::dnd::{DockDropEvent, DockDropRegistration, DockDropSink, DropZone};
 use crate::genie::GenieAnimator;
-use crate::icons::{self, IconCache};
+use crate::icons::{self, IconCache, IconLoader, IconRgba};
 use crate::ios_icons::{IosIconCache, IosIconKind};
 use crate::layout::{
     self, BounceTracker, DockItemInput, DockItemKind, DockLayoutParams, DockLayoutResult, RectF,
@@ -195,6 +196,8 @@ struct PopupWindowSurface {
 struct PopupFrame {
     glass: neux_glass_wgpu::GlassParams,
     extra: neux_glass_wgpu::GlassExtendedParams,
+    /// A second glass panel, between the first batch and the others
+    card: Option<(neux_glass_wgpu::GlassParams, neux_glass_wgpu::GlassExtendedParams)>,
     batches: Vec<UiDrawBatch>,
     pivot: [f32; 2],
 }
@@ -254,6 +257,27 @@ struct GenieWindowSurface {
     height_px: u32,
 }
 
+/// Where a popup opens: the edge it hangs from and the item it belongs to, in logical pixels of
+/// its monitor.
+#[derive(Clone)]
+struct PopupAt {
+    edge: DockEdge,
+    mon: MonitorDescriptor,
+    anchor: PopupRect,
+}
+
+impl PopupAt {
+    fn mon_rect(&self) -> PopupRect {
+        let scale = self.mon.scale_factor.max(1.0);
+        PopupRect::new(
+            0.0,
+            0.0,
+            self.mon.bounds.width().max(320) as f32 / scale,
+            self.mon.bounds.height().max(240) as f32 / scale,
+        )
+    }
+}
+
 struct DockApp {
     _running: Arc<AtomicBool>,
     shared_config: Arc<RwLock<DockConfig>>,
@@ -266,6 +290,7 @@ struct DockApp {
     text_rasterizer: Option<TextRasterizer>,
     icon_rasterizer: Option<SfIconRasterizer>,
     surfaces: HashMap<isize, MonitorSurface>,
+    menu_bars: menu_bar::MenuBars,
     popup_window: Option<PopupWindowSurface>,
     /// A dismissed popup finishing its fade-out.
     closing_popup: Option<(PopupWindowSurface, Instant)>,
@@ -275,6 +300,8 @@ struct DockApp {
     popup_anchor_monitor: Option<MonitorDescriptor>,
     popup_anchor_ctx: Option<(PopupRect, PopupRect)>,
     popup_dragging_left: bool,
+    /// The tray icon clicked last. The panel stays open for a moment, for a double click.
+    tray_click: Option<(String, Instant)>,
     widget_drag: Option<(isize, String, [f32; 2], bool)>,
     current_workspace_index: usize,
     active_preview: Option<ActiveInDockPreview>,
@@ -288,6 +315,11 @@ struct DockApp {
     default_file_manager: os_actions::DefaultFileManager,
     app_tracker: AppTracker,
     icon_cache: IconCache,
+    /// Icons of Launchpad. All of them while it is open, the first page of them otherwise.
+    launchpad_icons: HashMap<String, IconRgba>,
+    launchpad_loader: Option<IconLoader>,
+    /// Launchpad shows a gap where an icon is still loading.
+    launchpad_waits: bool,
     ios_icons: IosIconCache,
     widgets: WidgetRegistry,
     media_album_art: Option<(u64, u32, u32, Vec<u8>)>,

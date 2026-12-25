@@ -501,12 +501,11 @@ impl MediaWidget {
         if !self.track.playing {
             return [0.22, 0.22, 0.22];
         }
-        let amp = (0.28 + self.wave_amp * 0.72).clamp(0.2, 1.0);
-        [
-            (0.25 + 0.75 * ((self.wave_phase * 1.0).sin() * 0.5 + 0.5) * amp).clamp(0.18, 1.0),
-            (0.25 + 0.75 * ((self.wave_phase * 1.35 + 1.4).sin() * 0.5 + 0.5) * amp).clamp(0.18, 1.0),
-            (0.25 + 0.75 * ((self.wave_phase * 0.85 + 2.7).sin() * 0.5 + 0.5) * amp).clamp(0.18, 1.0),
-        ]
+        // The loudness sets the height; the phase only keeps the bars from moving as one.
+        [(1.0, 0.0), (1.35, 1.4), (0.85, 2.7)].map(|(speed, offset)| {
+            let sway = (self.wave_phase * speed + offset).sin() * 0.5 + 0.5;
+            0.18 + 0.82 * self.wave_amp * (0.45 + 0.55 * sway)
+        })
     }
 }
 
@@ -540,21 +539,24 @@ impl DockWidget for MediaWidget {
         }
 
         let target_amp = if self.track.playing {
-            self.target_audio_level.max(0.32)
+            self.target_audio_level
         } else {
             0.0
         };
         let amp_delta = target_amp - self.wave_amp;
         if amp_delta.abs() > 0.002 {
-            self.wave_amp += amp_delta * (dt * 12.0).min(1.0);
+            // Up with the beat, down a little slower.
+            let rate = if amp_delta > 0.0 { 28.0 } else { 12.0 };
+            self.wave_amp += amp_delta * (dt * rate).min(1.0);
             dirty = true;
         } else {
             self.wave_amp = target_amp;
         }
 
         if self.track.playing {
-            self.wave_phase = (self.wave_phase + dt * (5.2 + self.wave_amp * 4.0))
-                % std::f32::consts::TAU;
+            // 20 turns are whole turns for every bar, so none of them jumps here.
+            self.wave_phase = (self.wave_phase + dt * (6.0 + self.wave_amp * 6.0))
+                % (std::f32::consts::TAU * 20.0);
             self.track.position_ms = (self.track.position_ms + (dt * 1000.0) as u64)
                 .min(self.track.duration_ms.max(self.track.position_ms));
             dirty = true;
@@ -726,6 +728,10 @@ impl DockWidget for MediaWidget {
         }
     }
 
+    fn audio_wave(&self) -> Option<(f32, [f32; 3])> {
+        self.track.playing.then(|| (self.wave_amp, self.eq_bar_heights()))
+    }
+
     fn bar_pill_text(&self) -> Option<String> {
         if self.track.title.is_empty() {
             None
@@ -837,6 +843,25 @@ mod tests {
         widget.on_live_data(&data);
         assert!((widget.target_audio_level - 0.75).abs() < 1e-6);
         assert!(widget.track.title.is_empty());
+    }
+
+    #[test]
+    fn equalizer_follows_the_loudness() {
+        let mut widget = MediaWidget::default();
+        assert_eq!(widget.audio_wave(), None);
+        widget.track.playing = true;
+        let mut peak = |level: f32| {
+            widget.set_audio_level(level);
+            for _ in 0..30 {
+                widget.tick(0.033);
+            }
+            let (amp, bars) = widget.audio_wave().unwrap();
+            assert!((amp - level).abs() < 0.02, "{amp} for {level}");
+            assert!(bars.iter().all(|b| (0.17..=1.0).contains(b)), "{bars:?}");
+            bars.into_iter().fold(0.0, f32::max)
+        };
+        assert!(peak(1.0) > 0.5);
+        assert!(peak(0.0) < 0.21);
     }
 
     #[test]

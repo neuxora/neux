@@ -483,6 +483,18 @@ pub fn unregister_emergency_hotkey(hwnd: isize) {
     platform::unregister_emergency_hotkey(hwnd)
 }
 
+/// Reserve `rect` along the top of its monitor for window `hwnd`, the way a taskbar does. Explorer
+/// keeps the space free, moves maximized windows, and drops the claim if the process dies. Safe to
+/// repeat for the same window.
+pub fn reserve_top_edge(hwnd: isize, rect: ScreenRect) {
+    platform::reserve_top_edge(hwnd, rect)
+}
+
+/// Give back the space claimed with [`reserve_top_edge`].
+pub fn release_edge(hwnd: isize) {
+    platform::release_edge(hwnd)
+}
+
 /// Enumerate all active display monitors with physical bounds, work area, and DPI.
 pub fn enumerate_monitors() -> Vec<MonitorDescriptor> {
     platform::enumerate_monitors()
@@ -524,11 +536,12 @@ mod platform {
         MOD_SHIFT,
     };
     use windows::Win32::UI::Shell::{
-        SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
+        SHAppBarMessage, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE,
+        ABS_AUTOHIDE, APPBARDATA,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, ShowWindow,
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, ShowWindow,
         SystemParametersInfoW, GWL_STYLE, SPIF_SENDCHANGE, SPI_SETWORKAREA, SW_HIDE, SW_SHOW,
         WS_CAPTION, WS_THICKFRAME,
     };
@@ -591,6 +604,40 @@ mod platform {
         };
         unsafe {
             let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+        }
+    }
+
+    pub fn reserve_top_edge(hwnd: isize, rect: ScreenRect) {
+        let mut abd = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: HWND(hwnd as *mut c_void),
+            // Explorer's notices need an id. Nothing listens: the bar checks its monitor itself.
+            uCallbackMessage: 0x8000 + 102,
+            uEdge: ABE_TOP,
+            rc: RECT {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            ..Default::default()
+        };
+        crate::tray_host::with_explorer_taskbar_first(|| unsafe {
+            // ABM_NEW fails when the window is already registered, and ABM_SETPOS always reports
+            // success, so the caller checks the work area instead.
+            let _ = SHAppBarMessage(ABM_NEW, &mut abd);
+            let _ = SHAppBarMessage(ABM_SETPOS, &mut abd);
+        });
+    }
+
+    pub fn release_edge(hwnd: isize) {
+        let mut abd = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: HWND(hwnd as *mut c_void),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = SHAppBarMessage(ABM_REMOVE, &mut abd);
         }
     }
 
@@ -751,14 +798,11 @@ mod platform {
                 return false;
             }
 
-            // Exclude any maximized desktop work window (including custom-titlebar Electron/IDE
-            // apps that cover the full screen when Windows taskbar auto-hide is enabled).
-            // True fullscreen games and F11 video players are not WS_MAXIMIZE and strip caption/frame.
+            // Exclude desktop work windows, also custom-titlebar ones that cover the screen when
+            // maximized. Being maximized proves nothing: Chromium keeps that state in fullscreen
+            // and only strips the caption and the frame.
             let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-            if IsZoomed(fg).as_bool()
-                || (style & WS_CAPTION.0) == WS_CAPTION.0
-                || (style & WS_THICKFRAME.0) != 0
-            {
+            if (style & WS_CAPTION.0) == WS_CAPTION.0 || (style & WS_THICKFRAME.0) != 0 {
                 return false;
             }
 
@@ -793,6 +837,8 @@ mod platform {
     pub fn set_windows_taskbars_visible(_visible: bool) {}
     pub fn rehide_visible_taskbars() {}
     pub fn set_work_area(_rect: ScreenRect) {}
+    pub fn reserve_top_edge(_hwnd: isize, _rect: ScreenRect) {}
+    pub fn release_edge(_hwnd: isize) {}
     pub fn register_emergency_hotkey(_hwnd: isize) -> bool {
         false
     }

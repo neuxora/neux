@@ -662,6 +662,45 @@ impl DesktopBackdrop {
     }
 }
 
+/// Shrink a BGRA image to one pixel per `cell` x `cell` block and smooth it, so that stretched
+/// back to full size it is a soft blur.
+pub fn soften_bgra(w: u32, h: u32, px: &[u8], cell: u32) -> (u32, u32, Vec<u8>) {
+    let (cw, ch) = (w.div_ceil(cell).max(1), h.div_ceil(cell).max(1));
+    // Mean of the pixels in `[x0, x1) x [y0, y1)`
+    let mean = |src: &[u8], sw: u32, [x0, x1]: [u32; 2], [y0, y1]: [u32; 2]| {
+        let mut sum = [0u32; 4];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * sw + x) * 4) as usize;
+                (0..4).for_each(|c| sum[c] += src[i + c] as u32);
+            }
+        }
+        let n = ((x1 - x0) * (y1 - y0)).max(1);
+        sum.map(|s| ((s + n / 2) / n) as u8)
+    };
+    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+    for y in 0..ch {
+        for x in 0..cw {
+            let (x0, y0) = (x * cell, y * cell);
+            out.extend(mean(px, w, [x0, (x0 + cell).min(w)], [y0, (y0 + cell).min(h)]));
+        }
+    }
+    for _ in 0..2 {
+        let src = std::mem::take(&mut out);
+        for y in 0..ch {
+            for x in 0..cw {
+                out.extend(mean(
+                    &src,
+                    cw,
+                    [x.saturating_sub(1), (x + 2).min(cw)],
+                    [y.saturating_sub(1), (y + 2).min(ch)],
+                ));
+            }
+        }
+    }
+    (cw, ch, out)
+}
+
 /// Captures a live window thumbnail using Win32 `PrintWindow(..., PW_RENDERFULLCONTENT)`
 /// cropped to `DWMWA_EXTENDED_FRAME_BOUNDS` and downscaled to premultiplied BGRA8 within
 /// `(max_w, max_h)`. Returns `None` for minimized, hung, invisible, or blank windows.
@@ -1041,6 +1080,17 @@ pub use platform::PreviewFlyout;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn softened_backdrop_shrinks_and_keeps_its_brightness() {
+        // Left half black, right half white, with a size no multiple of the cell
+        let (w, h) = (50u32, 30u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|i| [if i % w < 25 { 0 } else { 255 }; 4]).collect();
+        let (cw, ch, out) = soften_bgra(w, h, &px, 8);
+        assert_eq!((cw, ch, out.len()), (7, 4, 7 * 4 * 4));
+        assert_eq!((out[0], out[(6 * 4) as usize]), (0, 255));
+        assert!(out[3 * 4] > 60 && out[3 * 4] < 200, "the edge between them is gone");
+    }
 
     fn sample_windows(n: usize) -> Vec<PreviewWindowInfo> {
         (0..n)

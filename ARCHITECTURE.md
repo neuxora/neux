@@ -8,7 +8,7 @@ The Cargo workspace (`Cargo.toml`, resolver 2) contains three crates:
 
 | Crate | Path | Role |
 | :--- | :--- | :--- |
-| `neux` | root (`src/`) | Binary `neux.exe` (version 1.4.1): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
+| `neux` | root (`src/`) | Binary `neux.exe` (version 1.5.0): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
 | `neux-dock` | `crates/neux-dock` | Dock runtime, popups, widgets, system tray proxy, OS actions, layout, themes, text/icon rasterization. Depends on `neux-glass-wgpu`. |
 | `neux-glass-wgpu` | `crates/neux-glass-wgpu` | Shared `wgpu` 31 + WGSL rendering engine: Liquid Glass blur/composite, UI quad pass, Genie warp, DXGI desktop capture, and offscreen PNG snapshots. |
 
@@ -25,7 +25,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 | `events.rs` | `AppEvent` (including `from_command` for CLI commands), `EventBus`, `OverlayRuntimeState`, `TrayCommand`, `PreviewKind`, `WM_APP_WAKE` / `WM_APP_TRAY`. |
 | `media.rs` | SMTC (`GlobalSystemMediaTransportControlsSessionManager`) watcher, transport controls, and album-art cache. |
 | `audio_devices.rs` | WASAPI output device enumeration and default endpoint switching. |
-| `audio_pulse.rs` | WASAPI shared-mode loopback RMS envelope for Music Pulse. |
+| `audio_pulse.rs` | Output device peak meter envelope for Music Pulse. |
 | `system_hud.rs` | Volume, brightness, Caps Lock, and input-language HUD watchers; battery, Wi-Fi, Bluetooth, and prayer card payloads. |
 | `windows_osd.rs` | Windows native volume/brightness OSD suppression and direct WASAPI volume control. |
 | `input_hook.rs` | Global hotkeys (`Ctrl+Alt+Space`, `Ctrl+Alt+T`, Spotlight) and `WH_KEYBOARD_LL` listener for volume keys and HUDs. |
@@ -116,9 +116,9 @@ Native first-run onboarding window (`560x440` logical px) rendered with Direct2D
 
 | Module | Responsibility |
 | :--- | :--- |
-| `runtime.rs` | `DockRuntime`: dedicated thread, shared `GpuContext`, monitor dock windows, popups, hover previews, Alt+Tab switcher, and Genie overlays. |
+| `runtime/` | `DockRuntime`: dedicated thread, shared `GpuContext`, monitor dock windows, menu bar (`menu_bar.rs`), popups, hover previews, Alt+Tab switcher, and Genie overlays. |
 | `popups/` | `mod.rs` (`PopupDrawList`, hit-testing), `launchpad.rs`, `spotlight.rs`, `control_center.rs`, `calendar.rs`, `notifications.rs`, `context_menu.rs`, `widget_bento.rs`. |
-| `widgets/` | `mod.rs` (`DockWidget` trait, `WidgetRegistry`), `media.rs`, `shelf.rs`, `weather.rs`, `prayer.rs`, `sys_pulse.rs`, `tray_apps.rs`, `workspace.rs`, `clipboard.rs`, `games.rs`, `dev.rs`, `revenue.rs`, `social.rs`, `automations.rs`, `photo_gif.rs`, `ask_neux.rs`. |
+| `widgets/` | `mod.rs` (`DockWidget` trait, `WidgetRegistry`), `media.rs`, `shelf.rs`, `weather.rs`, `prayer.rs`, `sys_pulse.rs`, `tray_apps.rs`, `battery.rs`, `workspace.rs`, `clipboard.rs`, `games.rs`, `dev.rs`, `revenue.rs`, `social.rs`, `automations.rs`, `photo_gif.rs`, `ask_neux.rs`. |
 | `tray_host.rs` | `Shell_TrayWnd` proxy: forwards `Shell_NotifyIcon` calls to Explorer and records live tray icons. |
 | `tray_apps.rs` | Tray application scanner/activator (`NotifyIconSettings` registry + process snapshot). |
 | `os_actions.rs` | Win32 OS action executors (media keys, clipboard, brightness, power, etc.) and local game library scanner. |
@@ -240,7 +240,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 
 ## Testing Strategy
 
-- **Unit tests** live inline in `#[cfg(test)]` modules across the workspace. The suite contains 677 test functions: 486 in the root `src/`, 179 in `crates/neux-dock` (177 unit plus 2 integration tests in `tests/`), and 12 in `crates/neux-glass-wgpu`. Run them with `cargo test --workspace` (671 pass, 6 ignored by default).
+- **Unit tests** live inline in `#[cfg(test)]` modules across the workspace. The suite contains 701 test functions: 489 in the root `src/`, 200 in `crates/neux-dock` (198 unit plus 2 integration tests in `tests/`), and 12 in `crates/neux-glass-wgpu`. Run them with `cargo test --workspace` (693 pass, 8 ignored by default).
 - Pure logic is deliberately separated from Win32 so it can be tested without a live desktop: settings migration and sanitization, updater SemVer/JSON parsing and asset selection, activity/CLI command parsing and TTLs, `WM_COPYDATA` command payload parsing, local API line parsing, spring physics, font selection, Dock layout, popup draw lists and hit-testing, prayer calculations, and more.
 - **Visual QA test**: `crates/neux-dock/tests/visual_qa_popups.rs` contains `render_all_9_popups_visual_qa`, marked `#[ignore]`. It renders nine Dock popups through the real `wgpu` DX12 `GlassRenderer` + `UiRenderer` + DirectWrite `TextRasterizer` + `SfIconRasterizer` + `IosIconCache` pipeline into PNGs over a dark desktop backdrop. Run it explicitly with:
   ```powershell

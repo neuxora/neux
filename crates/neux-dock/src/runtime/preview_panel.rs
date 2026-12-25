@@ -496,4 +496,316 @@ mod tests {
             }
         }
     }
+
+    /// Raw RGBA frames into numbered PNGs through ffmpeg, starting at the film's frame number.
+    fn png_sequence(dir: PathBuf, w: u32, h: u32, first: usize) -> std::process::Child {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-framerate", "60"])
+            .args(["-s", &format!("{w}x{h}"), "-i", "-", "-start_number", &first.to_string()])
+            .arg(dir.join("%04d.png"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("ffmpeg on PATH")
+    }
+
+    /// The Dock, window preview and Alt+Tab for the promo video, drawn by the recipes of `frame.rs`
+    /// and `overlays.rs` on a fixed clock. `NEUX_PROMO_DIR` holds the coded desktop as raw backdrops,
+    /// the window and icon stills, and `cursor.txt` with one pointer position per frame.
+    #[test]
+    #[ignore = "writes the promo video's Dock frames"]
+    fn promo_dock_frames() {
+        use crate::layout::compute_dock_layout;
+        use crate::preview::fit_thumbnail_rect;
+        use crate::switcher::{compute_grid_layout, SwitcherItem, SwitcherRect};
+        use std::io::Write;
+
+        let Some(io) = std::env::var_os("NEUX_PROMO_DIR").map(PathBuf::from) else { return };
+        let read = |name: String| std::fs::read(io.join(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let image = |name: String| icons::load_image_wic(&io.join(&name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let cursor: Vec<[f32; 2]> = String::from_utf8(read("cursor.txt".into()))
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let mut n = l.split(' ').map(|v| v.parse::<f32>().unwrap());
+                [n.next().unwrap(), n.next().unwrap()]
+            })
+            .collect();
+
+        let gpu = GpuContext::new().unwrap();
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut text = TextRasterizer::new().unwrap();
+        let mut sf = SfIconRasterizer::new().unwrap();
+        let mut ios = IosIconCache::new();
+        const DT: f32 = 1.0 / 60.0;
+        let scale = 3.0f32;
+        let config = DockConfig::default();
+        let base_cfg = DockGlassConfig { theme: DockThemePreset::LiquidGlass, ..Default::default() };
+        let accent = themes::parse_hex_rgba(&base_cfg.accent_hex, 0.92);
+        let apps = [
+            ("files", "Berkas", "Dokumen", 480.0f32, 268.0f32),
+            ("notes", "Catatan", "Daftar kerja", 400.0, 290.0),
+            ("photo", "Foto", "Pantai sore.jpg", 560.0, 360.0),
+            ("sheet", "Lembar", "Penjualan Mei", 480.0, 310.0),
+        ];
+        let app_icons: HashMap<&str, icons::IconRgba> =
+            apps.iter().map(|a| (a.0, image(format!("icon-{}.png", a.0)))).collect();
+        let cover = image("cover.png".into());
+        let shown = |t: f32| if t < 20.1 { "dark" } else if t < 22.1 { "photo" } else if t < 22.9 { "notes" } else { "dark" };
+
+        // --- Bar and preview: the bottom 320 logical pixels of the desktop ---
+        let (w, h) = (3840u32, 960u32);
+        let (ox, oy) = (0.0f32, 400.0f32);
+        let res = [w as f32, h as f32];
+        for (dir, first, last) in [("dark", 1.4f32, 2.7f32), ("dark", 16.0, 24.8), ("light", 23.4, 27.6)] {
+            let mut glass = GlassRenderer::new(&gpu, format);
+            let mut ui = UiRenderer::new(&gpu, format);
+            let (f0, f1) = ((first * 60.0).round() as usize, (last * 60.0).round() as usize);
+            let mut out = png_sequence(io.join(format!("dock-{dir}")), w, h, f0);
+            let mut sink = out.stdin.take().unwrap();
+            let mut preview_out = None;
+            let mut preview: Option<ActiveInDockPreview> = None;
+            let mut backdrop = String::new();
+            let mut cfg = base_cfg.clone();
+            let mut velocity = [0.0f32; 2];
+            for f in f0..f1 {
+                let t = f as f32 * DT;
+                let want = if dir == "light" { "light" } else { shown(t) };
+                if backdrop != want {
+                    backdrop = want.into();
+                    let bgra = read(format!("dock-{want}.bgra"));
+                    glass.upload_backdrop_bgra(&gpu, w, h, &bgra);
+                    let bar = [0.28, 0.78, 0.44, 0.19];
+                    cfg = base_cfg.over(themes::backdrop_is_light(&bgra, w, h, bar, None));
+                    println!("dock over {want}: light ink {}", cfg.is_light());
+                }
+                let contrast = themes::contrast_tokens(&cfg);
+                let ease = |a: f32, b: f32| 1.0 - (1.0 - ((t - a) / (b - a)).clamp(0.0, 1.0)).powi(4);
+                let hide = if t < 10.0 { 1.0 - ease(1.5, 2.4) } else { ((t - 26.7) / 0.4).clamp(0.0, 1.0).powi(3) };
+                // The Dock window ends above its previews, so it sees the pointer only near the bar.
+                let at = cursor[f];
+                let near = at[1] > 640.0 && at[1] < 720.0;
+                let grow = ((at[1] - 640.0) / 12.0).clamp(0.0, 1.0);
+                let prev = cursor[f - 1];
+                velocity = [0, 1].map(|i| {
+                    let v = ((at[i] - prev[i]) / DT).clamp(-1200.0, 1200.0);
+                    if near { velocity[i] * 0.7 + v * 0.3 } else { velocity[i] * 0.85 }
+                });
+                let input = |id: &str, kind| DockItemInput {
+                    id: id.into(), label: id.into(), kind, base_main_span: 0.0, magnifiable: true,
+                };
+                let running = (16.15..22.9).contains(&t);
+                let focus = if t < 20.0 { "" } else if t < 22.1 { "photo" } else { "notes" };
+                let widget = |id: &str| input(id, DockItemKind::Widget { widget_id: id.into() });
+                let mut items = vec![input("launchpad", DockItemKind::Launchpad), input("spotlight", DockItemKind::Spotlight)];
+                items.extend(apps.iter().map(|a| input(a.0, DockItemKind::App {
+                    app_id: a.0.into(), pinned: true, running, focused: running && a.0 == focus, window_count: running as _,
+                })));
+                items.extend([input("media", DockItemKind::MediaPill), widget("weather"),
+                    input("control", DockItemKind::ControlCenter), input("clock", DockItemKind::Clock)]);
+                let layout = compute_dock_layout(&DockLayoutParams {
+                    edge: DockEdge::Bottom,
+                    monitor_size_logical: [1280.0, 720.0],
+                    bar_size_logical: config.bar_size,
+                    floating_margin_logical: config.floating_margin,
+                    hide_progress: hide,
+                    hover_magnification: config.hover_magnification,
+                    magnification_scale: 1.0 + (config.magnification_scale - 1.0) * grow,
+                    cursor_logical: near.then_some(at),
+                    drag_insertion_index: None,
+                }, &items, None);
+                if f == f0 {
+                    let xs: Vec<_> = layout.items.iter().map(|i| (i.id.as_str(), i.base_rect.x + i.base_rect.w * 0.5)).collect();
+                    println!("bar {:?}, icons {xs:?}", layout.tray_rect);
+                }
+
+                let tray = layout.tray_rect;
+                let mut params = themes::build_glass_params(&cfg, res, [(tray.x - ox) * scale, (tray.y - oy) * scale],
+                    [tray.w * scale, tray.h * scale], layout.corner_radius * scale);
+                params.time = t;
+                params.cursor_pos = if near { [(at[0] - ox) * scale, (at[1] - oy) * scale] } else { [-1000.0; 2] };
+                let extra = GlassExtendedParams {
+                    cursor_velocity: velocity.map(|v| v * scale),
+                    ambient_strength: 0.14,
+                    ..themes::glass_extra(&cfg, scale, false)
+                };
+
+                let (mut base, mut content, mut over) = (Vec::new(), Vec::new(), Vec::new());
+                for item in &layout.items {
+                    let r = item.visual_rect;
+                    let (vx, vy, vw, vh) = ((r.x - ox) * scale, (r.y - oy) * scale, r.w * scale, r.h * scale);
+                    let pad = (vw * 0.07).max(2.0);
+                    let isz = (vw.min(vh) - pad * 2.0).max(20.0);
+                    let kind = match &item.kind {
+                        DockItemKind::App { app_id, .. } => {
+                            let (tex, icon) = (hash_str_u64(app_id), &app_icons[app_id.as_str()]);
+                            if !ui.has_texture(tex) {
+                                ui.upload_texture_bgra(&gpu, tex, icon.width, icon.height, &icon.pixels);
+                            }
+                            content.push(UiDrawBatch::textured(tex, vec![UiQuad::textured([vx, vy], [vw, vh], [0.0; 2], [1.0; 2], 0.0)]));
+                            None
+                        }
+                        DockItemKind::MediaPill => {
+                            let tex = hash_str_u64("cover");
+                            if !ui.has_texture(tex) {
+                                ui.upload_texture_bgra(&gpu, tex, cover.width, cover.height, &cover.pixels);
+                            }
+                            let q = UiQuad::textured([vx + pad, vy + pad], [isz; 2], [0.0; 2], [1.0; 2], (isz * 0.22).clamp(6.0 * scale, 16.0 * scale));
+                            content.push(UiDrawBatch::textured(tex, vec![q]));
+                            None
+                        }
+                        DockItemKind::Clock => {
+                            let (ix, iy, rad, head) = (vx + pad, vy + pad, (isz * 0.22).clamp(6.0 * scale, 16.0 * scale), (isz * 0.30).round());
+                            base.push(UiQuad::solid([ix, iy], [isz; 2], [0.97, 0.97, 0.98, 0.98], rad));
+                            base.push(UiQuad::solid([ix, iy], [isz, head], [0.92, 0.24, 0.22, 1.0], rad * 0.65));
+                            for (s, size, color, y, hh) in [
+                                ("DEC", (isz * 0.19).clamp(7.5 * scale, 13.0 * scale), [1.0, 1.0, 1.0, 0.98], iy + 0.5, head),
+                                ("26", (isz * 0.44).clamp(13.0 * scale, 28.0 * scale), [0.11, 0.12, 0.14, 0.98], iy + head - 1.0, isz - head),
+                            ] {
+                                let style = TextStyle::new(size).weight(FontWeight::Bold).align(TextAlign::Center)
+                                    .color(color).max_size(isz, hh).tabular(s == "26").ellipsis(false);
+                                push_rasterized_text(&gpu, &mut ui, Some(&mut text), s, &style, [ix, y, isz, hh], TextAlign::Center, &mut content);
+                            }
+                            None
+                        }
+                        DockItemKind::Launchpad => Some(IosIconKind::Launchpad),
+                        DockItemKind::Spotlight => Some(IosIconKind::Spotlight),
+                        DockItemKind::ControlCenter => Some(IosIconKind::ControlCenter),
+                        DockItemKind::FileShelf => Some(IosIconKind::Shelf),
+                        DockItemKind::Widget { .. } => Some(IosIconKind::WeatherPartly),
+                    };
+                    if let Some(bmp) = kind.and_then(|k| ios.get(k)) {
+                        if !ui.has_texture(bmp.tex_id) {
+                            ui.upload_texture_bgra(&gpu, bmp.tex_id, bmp.width, bmp.height, &bmp.pixels_bgra);
+                        }
+                        content.push(UiDrawBatch::textured(bmp.tex_id, vec![UiQuad::textured([vx, vy], [vw, vh], [0.0; 2], [1.0; 2], 0.0)]));
+                    }
+                    if let Some(dot) = &item.running_dot {
+                        over.push(UiQuad::circle([(dot.center[0] - ox) * scale, (dot.center[1] - oy) * scale],
+                            (dot.radius * 2.0 * scale).max(3.5), if dot.focused { accent } else { contrast.indicator_dot })
+                            .with_glow(dot.glow_strength));
+                    }
+                }
+                let mut batches = vec![UiDrawBatch::solid(base)];
+                batches.append(&mut content);
+                batches.push(UiDrawBatch::solid(over));
+                batches.retain(|b| !b.quads.is_empty());
+                let px = neux_glass_wgpu::render_frame_to_rgba(&gpu, w, h, &mut glass, &params, &extra, &mut ui, &batches,
+                    SnapshotOptions::transparent()).unwrap();
+                sink.write_all(&px).unwrap();
+
+                if (18.72..20.25).contains(&t) {
+                    let ap = preview.get_or_insert_with(|| {
+                        let b = layout.items.iter().find(|i| i.id == "photo").unwrap().base_rect;
+                        let anchor = PreviewRect::new(b.x, b.y, b.w, b.h);
+                        let info = PreviewWindowInfo { hwnd: 1, title: apps[2].2.into(), minimized: false, aspect_ratio: 560.0 / 360.0 };
+                        let l = compute_flyout_layout(anchor, PreviewRect::new(0.0, 0.0, 1280.0, 720.0), DockEdge::Bottom, &[info]);
+                        println!("preview {:?}, card {:?}", l.flyout_rect, l.cards[0].card_rect);
+                        let i = image("win-photo.png".into());
+                        let thumbs = HashMap::from([(1isize, (0x9001u64, i.width, i.height, i.pixels.to_vec(), true))]);
+                        let mut ap = ActiveInDockPreview::new("photo".into(), "Foto".into(), 1, anchor, l, thumbs, None);
+                        ap.anim = 0.0;
+                        ap
+                    });
+                    ap.step(DT);
+                    if t >= 20.05 {
+                        ap.closing_since = Instant::now().checked_sub(Duration::from_secs_f32(t - 20.05));
+                    }
+                    let theme = PopupTheme::from_glass_config(&cfg);
+                    let (mut gp, ge) = ap.glass(&cfg, res, [ox, oy], scale, true);
+                    gp.frost = params.frost;
+                    let b = ap.draw(&gpu, &mut ui, Some(&mut text), Some(&mut sf), Some(&app_icons["photo"]), &theme,
+                        [ox, oy], scale, Some(at));
+                    let px = neux_glass_wgpu::render_frame_to_rgba(&gpu, w, h, &mut glass, &gp, &ge, &mut ui, &b,
+                        SnapshotOptions::transparent()).unwrap();
+                    let child = preview_out.get_or_insert_with(|| png_sequence(io.join("preview"), w, h, f));
+                    child.stdin.as_mut().unwrap().write_all(&px).unwrap();
+                }
+            }
+            drop(sink);
+            assert!(out.wait().unwrap().success());
+            if let Some(mut c) = preview_out {
+                drop(c.stdin.take());
+                assert!(c.wait().unwrap().success());
+            }
+        }
+
+        // --- Alt+Tab: 1120x320 logical pixels in the middle of the desktop ---
+        let (w, h) = (3360u32, 960u32);
+        let (ox, oy) = (80.0f32, 200.0f32);
+        let res = [w as f32, h as f32];
+        let mut glass = GlassRenderer::new(&gpu, format);
+        let mut ui = UiRenderer::new(&gpu, format);
+        let bgra = read("tabs-photo.bgra".into());
+        glass.upload_backdrop_bgra(&gpu, w, h, &bgra);
+        let cfg = base_cfg.over(themes::backdrop_is_light(&bgra, w, h, [0.0, 0.0, 1.0, 1.0], None));
+        let contrast = themes::contrast_tokens(&cfg);
+        let recent = [apps[2], apps[3], apps[1], apps[0]];
+        let items: Vec<SwitcherItem> = recent.iter().enumerate().map(|(i, a)| SwitcherItem {
+            hwnd: i as isize + 1, pid: 0, title: a.2.into(), app_name: a.1.into(), app_id: a.0.into(),
+            exe_path: String::new(), minimized: false, mru_rank: i,
+        }).collect();
+        let layout = compute_grid_layout(&items, SwitcherRect::new(0.0, 0.0, 1280.0, 720.0));
+        println!("switcher {:?}, light ink {}", layout.panel_rect, cfg.is_light());
+        for a in &recent {
+            let (icon, win) = (&app_icons[a.0], image(format!("win-{}.png", a.0)));
+            ui.upload_texture_bgra(&gpu, hash_str_u64(a.0), icon.width, icon.height, &icon.pixels);
+            ui.upload_texture_bgra(&gpu, hash_str_u64(a.2), win.width, win.height, &win.pixels);
+        }
+        let f0 = (20.6f32 * 60.0).round() as usize;
+        let mut out = png_sequence(io.join("tabs"), w, h, f0);
+        let mut sink = out.stdin.take().unwrap();
+        for f in f0..(22.1f32 * 60.0).round() as usize {
+            let t = f as f32 * DT;
+            let anim = 1.0 - (1.0 - ((t - 20.6) / 0.12).clamp(0.0, 1.0)).powi(3);
+            let selected = if t < 21.2 { 1 } else { 2 };
+            let p = layout.panel_rect;
+            let mut params = themes::build_panel_glass_params(&cfg, res, [(p.x - ox) * scale, (p.y - oy) * scale],
+                [p.w * scale, p.h * scale], 22.0 * scale);
+            params.time = t;
+            params.opacity *= anim;
+            params.shadow_strength *= anim;
+            let extra = GlassExtendedParams {
+                ambient_strength: 0.14,
+                sheen_strength: themes::palette_for(cfg.theme).sheen,
+                ..themes::glass_extra(&cfg, scale, true)
+            };
+            let (mut quads, mut content) = (Vec::new(), Vec::new());
+            for (tile, a) in layout.tiles.iter().zip(&recent) {
+                let px = |r: SwitcherRect| [(r.x - ox) * scale, (r.y - oy) * scale, r.w * scale, r.h * scale];
+                let on = tile.index == selected;
+                if on {
+                    let [x, y, tw, th] = px(tile.tile_rect);
+                    quads.push(UiQuad::solid([x, y], [tw, th], contrast.tile_hover, 12.0 * scale)
+                        .with_border(tile.selection_ring_px * scale, accent));
+                }
+                // Windows itself composes the live thumbnail here; the still stands in for it.
+                let r = tile.thumb_rect;
+                let r = fit_thumbnail_rect(PreviewRect::new(r.x, r.y, r.w, r.h), a.3, a.4);
+                content.push(UiDrawBatch::textured(hash_str_u64(a.2), vec![UiQuad::textured(
+                    [(r.x - ox) * scale, (r.y - oy) * scale], [r.w * scale, r.h * scale], [0.0; 2], [1.0; 2], 0.0)]));
+                let [lx, ly, lw, lh] = px(tile.label_rect);
+                let icon = lh * 0.78;
+                content.push(UiDrawBatch::textured(hash_str_u64(a.0), vec![UiQuad::textured(
+                    [lx, ly + (lh - icon) * 0.5], [icon; 2], [0.0; 2], [1.0; 2], 0.0)]));
+                let tx = lx + icon + 6.0 * scale;
+                let tw = lw - icon - 6.0 * scale;
+                let style = TextStyle::new(12.0 * scale)
+                    .weight(if on { FontWeight::SemiBold } else { FontWeight::Medium })
+                    .align(TextAlign::Left).color(contrast.text_primary).max_size(tw, lh).ellipsis(true);
+                push_rasterized_text(&gpu, &mut ui, Some(&mut text), a.2, &style, [tx, ly, tw, lh], TextAlign::Left, &mut content);
+            }
+            let mut batches = vec![UiDrawBatch::solid(quads)];
+            batches.append(&mut content);
+            for q in batches.iter_mut().flat_map(|b| b.quads.iter_mut()) {
+                q.color[3] *= anim;
+                q.border_color[3] *= anim;
+            }
+            let px = neux_glass_wgpu::render_frame_to_rgba(&gpu, w, h, &mut glass, &params, &extra, &mut ui, &batches,
+                SnapshotOptions::transparent()).unwrap();
+            sink.write_all(&px).unwrap();
+        }
+        drop(sink);
+        assert!(out.wait().unwrap().success());
+    }
 }

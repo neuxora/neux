@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    type_scale, with_alpha, PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect,
+    relative_luminance, type_scale, with_alpha, PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect,
     TextAlign, TextDrawItem, TextWeight,
 };
 use crate::sf_icons::SfIconKind;
@@ -20,7 +20,9 @@ use crate::DockLiveSettingsEntry;
 
 pub const SPOTLIGHT_WIDTH: f32 = 620.0;
 pub const SPOTLIGHT_INPUT_HEIGHT: f32 = 56.0;
-pub const SPOTLIGHT_ROW_HEIGHT: f32 = 48.0;
+pub const SPOTLIGHT_ROW_HEIGHT: f32 = 40.0;
+const HEADER_HEIGHT: f32 = 24.0;
+const INPUT_TEXT_X: f32 = 54.0;
 pub const SPOTLIGHT_MAX_VISIBLE_ROWS: usize = 8;
 
 const PANEL_PAD: f32 = 8.0;
@@ -104,6 +106,8 @@ pub struct SpotlightRunningWindow {
     pub hwnd: isize,
     pub title: String,
     pub app_name: String,
+    /// Source of the row icon; empty when unknown.
+    pub exe_path: String,
     pub search_lower: String,
 }
 
@@ -116,6 +120,7 @@ impl SpotlightRunningWindow {
             hwnd,
             title: t,
             app_name: a,
+            exe_path: String::new(),
             search_lower,
         }
     }
@@ -156,6 +161,38 @@ pub struct SpotlightResult {
 }
 
 impl SpotlightResult {
+    /// Order and heading of the group this result is listed under.
+    fn section(&self) -> (u8, &'static str) {
+        match self.kind {
+            SpotlightResultKind::Math { .. } => (0, "Calculator"),
+            SpotlightResultKind::Currency { .. } | SpotlightResultKind::UnitConversion { .. } => {
+                (1, "Conversion")
+            }
+            SpotlightResultKind::Url(_) => (2, "Websites"),
+            SpotlightResultKind::App(_) => (3, "Applications"),
+            SpotlightResultKind::Window { .. } => (4, "Open Windows"),
+            SpotlightResultKind::SystemCommand(_) => (5, "System"),
+            SpotlightResultKind::Setting { .. } => (6, "Settings"),
+            SpotlightResultKind::File(_) => (7, "Documents"),
+            SpotlightResultKind::Folder(_) => (8, "Folders"),
+            SpotlightResultKind::Clipboard(_) => (9, "Clipboard"),
+            SpotlightResultKind::WebSearch { .. } => (10, "Web Search"),
+        }
+    }
+
+    /// Quiet text at the right end of the row.
+    fn detail(&self) -> String {
+        match &self.kind {
+            SpotlightResultKind::File(p) | SpotlightResultKind::Folder(p) => Path::new(p)
+                .parent()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            SpotlightResultKind::App(_) | SpotlightResultKind::WebSearch { .. } => String::new(),
+            _ => self.subtitle.clone(),
+        }
+    }
+
     pub fn to_action(&self) -> PopupAction {
         match &self.kind {
             SpotlightResultKind::Math { formatted, .. }
@@ -206,6 +243,7 @@ pub struct SpotlightLayout {
     pub bounds: Rect,
     pub input_rect: Rect,
     pub rows: Vec<(usize, Rect)>,
+    pub headers: Vec<(&'static str, Rect)>,
 }
 
 impl SpotlightLayout {
@@ -269,13 +307,8 @@ impl Default for SpotlightState {
 
 impl SpotlightState {
     pub fn preferred_size(&self) -> [f32; 2] {
-        let rows = self.results.len().min(SPOTLIGHT_MAX_VISIBLE_ROWS);
-        let extra = if rows > 0 {
-            1.0 + PANEL_PAD + rows as f32 * SPOTLIGHT_ROW_HEIGHT + PANEL_PAD
-        } else {
-            0.0
-        };
-        [SPOTLIGHT_WIDTH, SPOTLIGHT_INPUT_HEIGHT + extra]
+        let bounds = self.build_layout().bounds;
+        [bounds.width, bounds.height]
     }
 
     pub fn reset_transient(&mut self) {
@@ -400,24 +433,6 @@ impl SpotlightState {
 
         let trimmed = self.query.trim();
         if trimmed.is_empty() {
-            // Show recent files when query is empty
-            for item in self.recent_files.iter().take(5) {
-                let (badge, kind) = if item.is_dir {
-                    ("Recent", SpotlightResultKind::Folder(item.path.clone()))
-                } else {
-                    ("Recent", SpotlightResultKind::File(item.path.clone()))
-                };
-                self.results.push(SpotlightResult {
-                    title: item.title.clone(),
-                    subtitle: format!("Recent  •  {}", item.subtitle),
-                    badge,
-                    kind,
-                });
-            }
-            if !self.results.is_empty() && was_empty {
-                self.results_anim = 0.0;
-                self.results_vel = 0.0;
-            }
             return;
         }
         if was_empty {
@@ -543,13 +558,14 @@ impl SpotlightState {
             ),
         ];
 
+        let mut commands = Vec::new();
         for (title, subtitle, keywords, cmd) in SYSTEM_CMDS {
             if title.to_lowercase().contains(&q_lower)
                 || keywords
                     .iter()
                     .any(|&k| k.contains(&q_lower) || q_lower.contains(k))
             {
-                self.results.push(SpotlightResult {
+                commands.push(SpotlightResult {
                     title: title.to_string(),
                     subtitle: subtitle.to_string(),
                     badge: "Cmd",
@@ -559,11 +575,12 @@ impl SpotlightState {
         }
 
         // 4b. Neux Settings search (e.g. "volume step", "prayer", "glass tint")
+        let mut settings = Vec::new();
         for entry in match_settings_entries(trimmed, &self.settings_entries)
             .into_iter()
-            .take(4)
+            .take(2)
         {
-            self.results.push(SpotlightResult {
+            settings.push(SpotlightResult {
                 title: entry.title.clone(),
                 subtitle: format!("Open Neux Settings → {}", entry.section),
                 badge: "Setting",
@@ -583,15 +600,6 @@ impl SpotlightState {
             })
             .collect();
         win_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-        for (_, w) in win_matches.into_iter().take(2) {
-            self.results.push(SpotlightResult {
-                title: w.title.clone(),
-                subtitle: format!("Switch to {}", w.app_name),
-                badge: "Win",
-                kind: SpotlightResultKind::Window { hwnd: w.hwnd },
-            });
-        }
-
         // 5. Indexed apps (fuzzy + prefix/acronym ranked)
         let mut app_matches: Vec<(i32, &SpotlightItem)> = self
             .indexed_apps
@@ -611,14 +619,45 @@ impl SpotlightState {
             })
             .collect();
         app_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
-        for (_, item) in app_matches.into_iter().take(3) {
-            self.results.push(SpotlightResult {
-                title: item.title.clone(),
-                subtitle: item.subtitle.clone(),
-                badge: "App",
-                kind: SpotlightResultKind::App(item.path.clone()),
-            });
+        // An app that is already open is switched to instead of started again.
+        let best_title = app_matches.first().map(|(_, app)| app.title_lc());
+        let open_window = best_title
+            .and_then(|title| win_matches.iter().position(|(_, w)| w.search_lower.contains(&title)));
+        if let Some(i) = open_window {
+            win_matches[..=i].rotate_right(1);
         }
+        let best_app = app_matches.first().map_or(0, |(score, _)| *score);
+        let mut windows = win_matches.into_iter().take(2).map(|(_, w)| SpotlightResult {
+            title: w.title.clone(),
+            subtitle: w.app_name.clone(),
+            badge: "Win",
+            kind: SpotlightResultKind::Window { hwnd: w.hwnd },
+        });
+        let mut apps = Vec::new();
+        if open_window.is_some() {
+            apps.extend(windows.next());
+        }
+        apps.extend(app_matches.into_iter().take(3).map(|(_, item)| SpotlightResult {
+            title: item.title.clone(),
+            subtitle: item.subtitle.clone(),
+            badge: "App",
+            kind: SpotlightResultKind::App(item.path.clone()),
+        }));
+        apps.extend(windows);
+
+        // The first result is the top hit: an app whose name contains the query beats commands
+        // and settings, a loose letter match does not.
+        let named_setting = settings
+            .first()
+            .is_some_and(|s: &SpotlightResult| s.title.to_lowercase().contains(&q_lower));
+        let order = if best_app >= 500 {
+            [apps, commands, settings]
+        } else if named_setting {
+            [commands, settings, apps]
+        } else {
+            [commands, apps, settings]
+        };
+        self.results.extend(order.into_iter().flatten());
 
         // 6. Recent + indexed files & folders (fast in-memory index + hybrid fallback results, fuzzy ranked)
         let mut file_matches: Vec<(i32, &SpotlightItem)> = Vec::new();
@@ -715,30 +754,39 @@ impl SpotlightState {
                 url: format!("https://www.google.com/search?q={encoded}"),
             },
         });
+
+        // Group everything below the top hit, and keep the web search when the list is cut.
+        self.results[1..].sort_by_key(|r| r.section().0);
+        if self.results.len() > SPOTLIGHT_MAX_VISIBLE_ROWS {
+            self.results.drain(SPOTLIGHT_MAX_VISIBLE_ROWS - 1..self.results.len() - 1);
+        }
     }
 
     pub fn build_layout(&self) -> SpotlightLayout {
-        let [w, h] = self.preferred_size();
-        let bounds = Rect::new(0.0, 0.0, w, h);
-        let input_rect = Rect::new(0.0, 0.0, w, SPOTLIGHT_INPUT_HEIGHT);
-
-        let visible_count = self.results.len().min(SPOTLIGHT_MAX_VISIBLE_ROWS);
-        let mut rows = Vec::with_capacity(visible_count);
-        let start_y = SPOTLIGHT_INPUT_HEIGHT + 1.0 + PANEL_PAD;
-        for idx in 0..visible_count {
-            let rect = Rect::new(
-                PANEL_PAD,
-                start_y + idx as f32 * SPOTLIGHT_ROW_HEIGHT,
-                w - PANEL_PAD * 2.0,
-                SPOTLIGHT_ROW_HEIGHT - 2.0,
-            );
-            rows.push((idx, rect));
+        let w = SPOTLIGHT_WIDTH;
+        let row_w = w - PANEL_PAD * 2.0;
+        let mut rows = Vec::new();
+        let mut headers = Vec::new();
+        let mut y = SPOTLIGHT_INPUT_HEIGHT + 1.0 + PANEL_PAD;
+        let mut last = "";
+        for (idx, res) in self.results.iter().take(SPOTLIGHT_MAX_VISIBLE_ROWS).enumerate() {
+            let is_web = matches!(res.kind, SpotlightResultKind::WebSearch { .. });
+            let title = if idx == 0 && !is_web { "Top Hit" } else { res.section().1 };
+            if title != last {
+                headers.push((title, Rect::new(PANEL_PAD, y, row_w, HEADER_HEIGHT)));
+                y += HEADER_HEIGHT;
+                last = title;
+            }
+            rows.push((idx, Rect::new(PANEL_PAD, y, row_w, SPOTLIGHT_ROW_HEIGHT)));
+            y += SPOTLIGHT_ROW_HEIGHT;
         }
+        let h = if rows.is_empty() { SPOTLIGHT_INPUT_HEIGHT } else { y + PANEL_PAD };
 
         SpotlightLayout {
-            bounds,
-            input_rect,
+            bounds: Rect::new(0.0, 0.0, w, h),
+            input_rect: Rect::new(0.0, 0.0, w, SPOTLIGHT_INPUT_HEIGHT),
             rows,
+            headers,
         }
     }
 
@@ -819,6 +867,89 @@ impl SpotlightState {
         }
     }
 
+    /// Rest of the top hit's name after what was typed.
+    fn completion(&self) -> Option<String> {
+        let title = &self.results.first()?.title;
+        let query = self.query.to_lowercase();
+        if query.is_empty() || !title.to_lowercase().starts_with(&query) {
+            return None;
+        }
+        Some(title.chars().skip(self.query.chars().count()).collect())
+    }
+
+    /// Caret and completion behind the typed text, whose width only the renderer can measure.
+    pub fn push_caret(&self, dl: &mut PopupDrawList, theme: &PopupTheme, text_width: f32) {
+        let end = SPOTLIGHT_WIDTH - 64.0;
+        let x = (INPUT_TEXT_X + text_width).min(end);
+        dl.push_solid(
+            Rect::new(x, (SPOTLIGHT_INPUT_HEIGHT - 24.0) * 0.5, 2.0, 24.0),
+            theme.accent,
+            1.0,
+        );
+        if let Some(rest) = self.completion().filter(|_| end - x > 24.0) {
+            dl.push_text(TextDrawItem::new(
+                Rect::new(x + 2.0, 0.0, end - x, SPOTLIGHT_INPUT_HEIGHT),
+                rest,
+                type_scale::LARGE,
+                theme.text_muted,
+                TextAlign::Left,
+                TextWeight::Regular,
+            ));
+        }
+    }
+
+    fn push_result_icon(
+        &self,
+        dl: &mut PopupDrawList,
+        res: &SpotlightResult,
+        rect: Rect,
+        color: [f32; 4],
+    ) {
+        let glyph = match &res.kind {
+            SpotlightResultKind::App(path) => {
+                dl.push_app_icon(rect, res.title.clone(), path.clone(), 7.0);
+                return;
+            }
+            SpotlightResultKind::File(path) => {
+                // Files of one type share an icon; shortcuts and programs carry their own.
+                let ext = Path::new(path)
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let key = if matches!(ext.as_str(), "lnk" | "exe" | "ico" | "url") {
+                    path.clone()
+                } else {
+                    format!("spotlight:ext:{ext}")
+                };
+                dl.push_app_icon(rect, key, path.clone(), 0.0);
+                return;
+            }
+            SpotlightResultKind::Folder(path) => {
+                dl.push_app_icon(rect, "spotlight:folder", path.clone(), 0.0);
+                return;
+            }
+            SpotlightResultKind::Window { hwnd } => {
+                let win = self.running_windows.iter().find(|w| w.hwnd == *hwnd);
+                if let Some(w) = win.filter(|w| !w.exe_path.is_empty()) {
+                    dl.push_app_icon(rect, w.exe_path.clone(), w.exe_path.clone(), 7.0);
+                    return;
+                }
+                SfIconKind::Monitor
+            }
+            SpotlightResultKind::Clipboard(_) => SfIconKind::FileShelf,
+            SpotlightResultKind::SystemCommand(_) | SpotlightResultKind::Setting { .. } => {
+                SfIconKind::Settings
+            }
+            SpotlightResultKind::Math { .. }
+            | SpotlightResultKind::Currency { .. }
+            | SpotlightResultKind::UnitConversion { .. }
+            | SpotlightResultKind::Url(_)
+            | SpotlightResultKind::WebSearch { .. } => SfIconKind::Spotlight,
+        };
+        dl.push_solid(rect, with_alpha(color, 0.14), rect.width * 0.5);
+        dl.push_icon(rect.inset(7.0, 7.0), glyph, color);
+    }
+
     pub fn build_draw_list(&self, theme: &PopupTheme) -> PopupDrawList {
         let layout = self.build_layout();
         let mut dl = PopupDrawList::new(layout.bounds.width, layout.bounds.height);
@@ -846,24 +977,18 @@ impl SpotlightState {
             (self.query.clone(), theme.text_primary)
         };
         dl.push_text(TextDrawItem::new(
-            Rect::new(54.0, 0.0, layout.bounds.width - 118.0, SPOTLIGHT_INPUT_HEIGHT),
+            Rect::new(
+                INPUT_TEXT_X + if self.query.is_empty() { 5.0 } else { 0.0 },
+                0.0,
+                layout.bounds.width - 118.0,
+                SPOTLIGHT_INPUT_HEIGHT,
+            ),
             input_text,
             type_scale::LARGE,
             input_color,
             TextAlign::Left,
             TextWeight::Regular,
         ));
-
-        if self.query.is_empty() {
-            dl.push_text(TextDrawItem::new(
-                Rect::new(layout.bounds.width - 54.0, 0.0, 38.0, SPOTLIGHT_INPUT_HEIGHT),
-                "Esc",
-                type_scale::BODY,
-                theme.text_muted,
-                TextAlign::Right,
-                TextWeight::Regular,
-            ));
-        }
 
         if !layout.rows.is_empty() {
             // Hairline separator between search field and results
@@ -898,114 +1023,73 @@ impl SpotlightState {
                 first_rect.width,
                 first_rect.height,
             );
-            let thumb = theme.thumb();
-            // Concentric with the panel corner.
             dl.push_solid(
                 pill_rect,
-                with_alpha(thumb, thumb[3] * entry_alpha),
+                with_alpha(theme.accent, entry_alpha),
+                // Concentric with the panel corner.
                 theme.corner_radius - PANEL_PAD,
             );
         }
 
+        for &(title, rect) in &layout.headers {
+            dl.push_text(TextDrawItem::new(
+                Rect::new(rect.x + 12.0, rect.y + entry_dy, rect.width - 24.0, rect.height),
+                title,
+                type_scale::CAPTION,
+                theme.text_muted,
+                TextAlign::Left,
+                TextWeight::SemiBold,
+            ));
+        }
+
+        // Text on the accent-colored selection.
+        let on_accent = if relative_luminance(theme.accent) > 0.4 {
+            [0.0, 0.0, 0.0, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
         for &(idx, raw_rect) in &layout.rows {
-            let rect = Rect::new(
-                raw_rect.x,
-                raw_rect.y + entry_dy,
-                raw_rect.width,
-                raw_rect.height,
-            );
-            let is_selected = idx == active_idx;
+            let rect = Rect::new(raw_rect.x, raw_rect.y + entry_dy, raw_rect.width, raw_rect.height);
+            let Some(res) = self.results.get(idx) else {
+                continue;
+            };
+            let (title_color, detail_color) = if idx == active_idx {
+                (on_accent, with_alpha(on_accent, 0.85))
+            } else {
+                (theme.text_primary, theme.text_muted)
+            };
+            let icon_rect = Rect::new(rect.x + 10.0, rect.y + (rect.height - 28.0) * 0.5, 28.0, 28.0);
+            self.push_result_icon(&mut dl, res, icon_rect, title_color);
 
-            if let Some(res) = self.results.get(idx) {
-                let icon_rect = Rect::new(rect.x + 10.0, rect.y + (rect.height - 32.0) * 0.5, 32.0, 32.0);
-                let glyph_color = if is_selected {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                };
-                // Everything but apps gets a round glyph badge the size of an app icon.
-                if !matches!(res.kind, SpotlightResultKind::App(_)) {
-                    dl.push_solid(icon_rect, theme.fill(0.12), 16.0);
-                }
-                match &res.kind {
-                    SpotlightResultKind::App(exe_path) => {
-                        dl.push_app_icon(icon_rect, res.title.clone(), exe_path.clone(), 8.0);
-                    }
-                    SpotlightResultKind::Window { .. } => {
-                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Monitor, glyph_color);
-                    }
-                    SpotlightResultKind::File(_) | SpotlightResultKind::Clipboard(_) => {
-                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::FileShelf, glyph_color);
-                    }
-                    SpotlightResultKind::Folder(_) => {
-                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Workspaces, glyph_color);
-                    }
-                    SpotlightResultKind::SystemCommand(_)
-                    | SpotlightResultKind::Setting { .. } => {
-                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Settings, glyph_color);
-                    }
-                    SpotlightResultKind::Math { .. }
-                    | SpotlightResultKind::Currency { .. }
-                    | SpotlightResultKind::UnitConversion { .. }
-                    | SpotlightResultKind::Url(_)
-                    | SpotlightResultKind::WebSearch { .. } => {
-                        dl.push_icon(icon_rect.inset(8.0, 8.0), SfIconKind::Spotlight, glyph_color);
-                    }
-                }
-
-                let category = match &res.kind {
-                    SpotlightResultKind::Window { .. } => "Window",
-                    SpotlightResultKind::App(_) => "Application",
-                    SpotlightResultKind::File(_) => "File",
-                    SpotlightResultKind::Folder(_) => "Folder",
-                    SpotlightResultKind::Clipboard(_) => "Clipboard",
-                    SpotlightResultKind::Math { .. } => "Calculator",
-                    SpotlightResultKind::Currency { .. } => "Currency",
-                    SpotlightResultKind::UnitConversion { .. } => "Conversion",
-                    SpotlightResultKind::Setting { .. } => "Settings",
-                    SpotlightResultKind::SystemCommand(_) => "System",
-                    SpotlightResultKind::Url(_) => "Website",
-                    SpotlightResultKind::WebSearch { .. } => "Web Search",
-                };
-                let cat_w = 88.0;
-                let cat_color = if is_selected {
-                    theme.text_secondary
-                } else {
-                    theme.text_muted
-                };
+            let detail = res.detail();
+            let detail_w = if detail.is_empty() { 0.0 } else { 210.0 };
+            let text_x = icon_rect.right() + 10.0;
+            dl.push_text(TextDrawItem::new(
+                Rect::new(text_x, rect.y, rect.right() - 20.0 - detail_w - text_x, rect.height),
+                res.title.clone(),
+                type_scale::LABEL,
+                title_color,
+                TextAlign::Left,
+                TextWeight::Medium,
+            ));
+            if !detail.is_empty() {
                 dl.push_text(TextDrawItem::new(
-                    Rect::new(rect.right() - cat_w - 12.0, rect.y, cat_w, rect.height),
-                    category,
+                    Rect::new(rect.right() - 14.0 - detail_w, rect.y, detail_w, rect.height),
+                    detail,
                     type_scale::BODY,
-                    cat_color,
+                    detail_color,
                     TextAlign::Right,
                     TextWeight::Regular,
                 ));
-
-                let text_x = icon_rect.right() + 12.0;
-                let text_w = (rect.right() - cat_w - 18.0 - text_x).max(60.0);
-                dl.push_text(TextDrawItem::new(
-                    Rect::new(text_x, rect.y + 6.0, text_w, 18.0),
-                    res.title.clone(),
-                    type_scale::LABEL,
-                    theme.text_primary,
-                    TextAlign::Left,
-                    TextWeight::Medium,
-                ));
-                let sub_color = if is_selected {
-                    theme.text_secondary
-                } else {
-                    theme.text_muted
-                };
-                dl.push_text(TextDrawItem::new(
-                    Rect::new(text_x, rect.y + 25.0, text_w, 15.0),
-                    res.subtitle.clone(),
-                    type_scale::CAPTION,
-                    sub_color,
-                    TextAlign::Left,
-                    TextWeight::Regular,
-                ));
             }
+        }
+
+        // Icon of the active result at the end of the search field.
+        if let Some(res) = self.results.get(active_idx) {
+            let size = 30.0;
+            let pad = (SPOTLIGHT_INPUT_HEIGHT - size) * 0.5;
+            let rect = Rect::new(layout.bounds.width - pad - 4.0 - size, pad, size, size);
+            self.push_result_icon(&mut dl, res, rect, theme.text_secondary);
         }
 
         dl
@@ -2104,6 +2188,41 @@ mod tests {
     }
 
     #[test]
+    fn results_are_grouped_under_a_top_hit() {
+        let mut sp = SpotlightState::default();
+        sp.settings_entries = sample_settings_entries();
+        for name in ["Glass Editor", "Notes"] {
+            sp.indexed_apps.push(SpotlightItem::app(name, format!("C:\\{name}.lnk")));
+        }
+        for i in 0..12 {
+            sp.indexed_files.push(SpotlightItem::file(format!("glass{i}.txt"), format!("D:\\a\\glass{i}.txt")));
+            sp.indexed_files.push(SpotlightItem::folder(format!("glass{i}"), format!("D:\\a\\glass{i}")));
+        }
+        sp.set_query("glass");
+        // The app beats the "Glass tint" setting, and the web search survives the cut.
+        assert!(matches!(sp.results[0].kind, SpotlightResultKind::App(_)));
+        assert_eq!(sp.results.len(), SPOTLIGHT_MAX_VISIBLE_ROWS);
+        assert!(matches!(sp.results.last().unwrap().kind, SpotlightResultKind::WebSearch { .. }));
+        assert_eq!(sp.completion().as_deref(), Some(" Editor"));
+
+        // Every heading appears once, and rows never overlap one.
+        let layout = sp.build_layout();
+        let mut titles: Vec<_> = layout.headers.iter().map(|h| h.0).collect();
+        assert_eq!(titles[0], "Top Hit");
+        titles.sort();
+        titles.dedup();
+        assert_eq!(titles.len(), layout.headers.len());
+        for (_, h) in &layout.headers {
+            assert_eq!(layout.hit_test(h.center_x(), h.center_y()), None);
+        }
+
+        // Open already: switch to its window.
+        sp.running_windows.push(SpotlightRunningWindow::new(7, "a.txt - Glass Editor", "Editor"));
+        sp.set_query("glass");
+        assert!(matches!(sp.results[0].kind, SpotlightResultKind::Window { hwnd: 7 }));
+    }
+
+    #[test]
     fn spotlight_clipboard_recent_files_currency_math_and_recycle_bin() {
         // Enhanced math: sqrt(144), 15% of 200, 200 + 15%
         assert_eq!(evaluate_math_expression("sqrt(144)"), Some(12.0));
@@ -2125,7 +2244,7 @@ mod tests {
             evaluate_currency_conversion("250k idr to usd").expect("250k idr to usd");
         assert!(disp_k.ends_with("USD"));
 
-        // Recent files shown when query is empty
+        // An empty query shows only the search bar; recent files are still searchable
         let mut sp = SpotlightState::default();
         sp.recent_files.push(SpotlightItem::file(
             "Quarterly_Report.pdf",
@@ -2135,9 +2254,9 @@ mod tests {
         sp.clipboard_items.push("https://neuxora.dev".to_string());
 
         sp.reset_transient();
-        assert_eq!(sp.results.len(), 1);
+        assert_eq!(sp.preferred_size(), [SPOTLIGHT_WIDTH, SPOTLIGHT_INPUT_HEIGHT]);
+        sp.set_query("quarterly");
         assert_eq!(sp.results[0].title, "Quarterly_Report.pdf");
-        assert_eq!(sp.results[0].badge, "Recent");
 
         // Clipboard search with "clip" prefix + Enter copies to clipboard
         sp.set_query("clip cargo");

@@ -190,8 +190,6 @@ pub enum ControlCenterHitTarget {
     MicMuteButton,
     AudioOutput(String),
     AudioInput(String),
-    TrayApp(usize),
-    OpenWindowsTray,
     ScenarioProfile(ScenarioProfile),
     PowerPlan(PowerPlanKind),
     // Drill-down sub-page controls
@@ -237,9 +235,6 @@ pub struct ControlCenterLayout {
     pub mic_mute_btn: Option<Rect>,
     pub mic_level_bar: Option<Rect>,
     pub output_rows: Vec<(String, Rect)>,
-    pub tray_card: Option<Rect>,
-    pub tray_open_btn: Option<Rect>,
-    pub tray_cells: Vec<(usize, Rect)>,
     pub scenario_card: Rect,
     pub scenario_pills: [(ScenarioProfile, Rect); 3],
     pub power_plan_card: Rect,
@@ -391,16 +386,6 @@ impl ControlCenterLayout {
                 });
             }
         }
-        if let Some(btn) = self.tray_open_btn {
-            if btn.contains(x, y) {
-                return Some(ControlCenterHitTarget::OpenWindowsTray);
-            }
-        }
-        for &(idx, rect) in &self.tray_cells {
-            if rect.contains(x, y) {
-                return Some(ControlCenterHitTarget::TrayApp(idx));
-            }
-        }
         for &(profile, rect) in &self.scenario_pills {
             if rect.contains(x, y) {
                 return Some(ControlCenterHitTarget::ScenarioProfile(profile));
@@ -456,7 +441,6 @@ pub struct ControlCenterState {
     pub app_sessions: Vec<AppAudioRow>,
     pub audio_outputs: Vec<AudioOutputDevice>,
     pub audio_inputs: Vec<AudioOutputDevice>,
-    pub tray_apps: Vec<crate::tray_apps::TrayAppEntry>,
     pub telemetry: SystemTelemetry,
     pub hovered: Option<ControlCenterHitTarget>,
     pub active_slider: Option<ControlCenterHitTarget>,
@@ -498,7 +482,6 @@ impl Default for ControlCenterState {
             app_sessions: Vec::new(),
             audio_outputs: Vec::new(),
             audio_inputs: Vec::new(),
-            tray_apps: Vec::new(),
             telemetry: SystemTelemetry::default(),
             hovered: None,
             active_slider: None,
@@ -676,9 +659,6 @@ impl ControlCenterState {
                 mic_mute_btn: None,
                 mic_level_bar: None,
                 output_rows: Vec::new(),
-                tray_card: None,
-                tray_open_btn: None,
-                tray_cells: Vec::new(),
                 scenario_card: zero,
                 scenario_pills: [
                     (ScenarioProfile::Normal, zero),
@@ -878,35 +858,6 @@ impl ControlCenterState {
                 (None, None, None, None, None)
             };
 
-        // Compact Windows-style System Tray mini-icon row/grid (up to 18 apps, 9 per row) + Windows ^ button
-        let mut tray_cells = Vec::new();
-        let (tray_card, tray_open_btn) = {
-            let visible = self.tray_apps.len().min(18);
-            const COLS: usize = 9;
-            let cell_sz = 28.0;
-            let gap = 4.5;
-            let grid_h = if visible > 0 {
-                let rows = visible.div_ceil(COLS);
-                rows as f32 * cell_sz + (rows.saturating_sub(1)) as f32 * gap + 10.0
-            } else {
-                6.0
-            };
-            let card_h = 26.0 + grid_h;
-            let card = Rect::new(PANEL_PAD, y, inner_w, card_h);
-            let open_btn = Rect::new(card.right() - 74.0, card.y + 4.0, 64.0, 18.0);
-            let start_x = PANEL_PAD + 10.0;
-            let start_y = y + 26.0;
-            for i in 0..visible {
-                let col = i % COLS;
-                let row = i / COLS;
-                let cx = start_x + col as f32 * (cell_sz + gap);
-                let cy = start_y + row as f32 * (cell_sz + gap);
-                tray_cells.push((i, Rect::new(cx, cy, cell_sz, cell_sz)));
-            }
-            y += card_h + SECTION_GAP;
-            (Some(card), Some(open_btn))
-        };
-
         // Scenario Profile 3-option segmented pill (Normal / Work / Gaming)
         let scenario_card = Rect::new(PANEL_PAD, y, inner_w, SEGMENT_PILL_HEIGHT);
         let seg_pad = 3.0;
@@ -990,9 +941,6 @@ impl ControlCenterState {
             mic_mute_btn,
             mic_level_bar,
             output_rows,
-            tray_card,
-            tray_open_btn,
-            tray_cells,
             scenario_card,
             scenario_pills,
             power_plan_card,
@@ -1128,15 +1076,6 @@ impl ControlCenterState {
             self.page_slide_vel = 0.0;
         }
         true
-    }
-
-    /// Hit-test a popup-local point against the System Tray mini-icon grid (for right-click menus).
-    pub fn hit_test_tray_app(&self, x: f32, y: f32) -> Option<&crate::tray_apps::TrayAppEntry> {
-        let layout = self.build_layout();
-        match layout.hit_test(x, y) {
-            Some(ControlCenterHitTarget::TrayApp(idx)) => self.tray_apps.get(idx),
-            _ => None,
-        }
     }
 
     pub fn handle_key(&mut self, key: PopupKey) -> PopupAction {
@@ -1428,21 +1367,6 @@ impl ControlCenterState {
                     dev.is_default = dev.id == id;
                 }
                 PopupAction::SelectAudioInput(id)
-            }
-            Some(ControlCenterHitTarget::OpenWindowsTray) => PopupAction::OpenWindowsTray,
-            Some(ControlCenterHitTarget::TrayApp(idx)) => {
-                if let Some(app) = self.tray_apps.get(idx) {
-                    PopupAction::ActivateTrayApp {
-                        pid: app.pid,
-                        exe_path: app.exe_path.clone(),
-                        tray_hwnd: app.tray_hwnd,
-                        uid: app.uid,
-                        callback_msg: app.callback_msg,
-                        version: app.version,
-                    }
-                } else {
-                    PopupAction::None
-                }
             }
             None => PopupAction::None,
         }
@@ -2087,74 +2011,6 @@ impl ControlCenterState {
                     }
                     if dev.is_default {
                         dl.push_circle(row.right() - 10.0, row.center_y(), 3.2, theme.accent);
-                    }
-                }
-            }
-        }
-
-        // Compact Windows-style System Tray mini-icons card
-        if let Some(card) = layout.tray_card {
-            dl.push_solid(card, theme.card_bg, theme.card_radius);
-            let hovered_tray_name = match self.hovered {
-                Some(ControlCenterHitTarget::TrayApp(idx)) => {
-                    self.tray_apps.get(idx).map(|a| a.name.as_str())
-                }
-                _ => None,
-            };
-            dl.push_text(TextDrawItem::new(
-                Rect::new(card.x + 12.0, card.y + 5.0, card.width - 92.0, 16.0),
-                hovered_tray_name.unwrap_or("System Tray"),
-                type_scale::CAPTION,
-                if hovered_tray_name.is_some() {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                },
-                TextAlign::Left,
-                TextWeight::SemiBold,
-            ));
-            if let Some(btn) = layout.tray_open_btn {
-                let hov_btn = self.hovered == Some(ControlCenterHitTarget::OpenWindowsTray);
-                dl.push_solid(
-                    btn,
-                    if hov_btn {
-                        theme.card_hover_bg
-                    } else {
-                        theme.fill(0.08)
-                    },
-                    9.0,
-                );
-                dl.push_text(TextDrawItem::new(
-                    btn,
-                    "Windows ⌃",
-                    type_scale::CAPTION,
-                    theme.text_primary,
-                    TextAlign::Center,
-                    TextWeight::SemiBold,
-                ));
-            }
-            for &(idx, rect) in &layout.tray_cells {
-                if let Some(app) = self.tray_apps.get(idx) {
-                    let hov = self.hovered == Some(ControlCenterHitTarget::TrayApp(idx));
-                    dl.push_solid(
-                        rect,
-                        if hov {
-                            theme.card_hover_bg
-                        } else {
-                            theme.fill(0.05)
-                        },
-                        7.0,
-                    );
-                    let icon_rect = rect.inset(4.0, 4.0);
-                    if !app.exe_path.is_empty() {
-                        dl.push_app_icon(
-                            icon_rect,
-                            format!("tray:{}", app.id),
-                            app.exe_path.clone(),
-                            4.0,
-                        );
-                    } else {
-                        dl.push_icon(icon_rect, SfIconKind::Settings, theme.text_secondary);
                     }
                 }
             }

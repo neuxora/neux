@@ -60,6 +60,8 @@ pub fn build_widget_bento_layout_scrolled(
         "prayer" => build_prayer_bento(model, theme, cursor_local),
         "games" => build_games_grid_bento(model, theme, cursor_local, scroll_offset),
         "photo_gif" => build_photo_gif_bento(model, theme, cursor_local),
+        "tray_apps" => build_tray_bento(model, theme, cursor_local),
+        "battery" => build_battery_bento(model, theme),
         _ => build_generic_bento(model, theme, cursor_local, scroll_offset),
     }
 }
@@ -1909,6 +1911,141 @@ fn push_footer_buttons(
     }
 }
 
+/// The system tray like the one in Windows: nothing but icons, with their tooltip on hover.
+fn build_tray_bento(
+    model: &WidgetPopupModel,
+    theme: &PopupTheme,
+    cursor_local: Option<[f32; 2]>,
+) -> WidgetPopupLayout {
+    const PAD: f32 = 8.0;
+    const CELL: f32 = 40.0;
+    const ICON: f32 = 20.0;
+    /// How far a tooltip may reach past the panel; the window has a margin for its shadow.
+    const TIP_OUT: f32 = 14.0;
+    const TIP_LINE: f32 = 15.0;
+    let items: Vec<&PopupItem> = model.sections.iter().flat_map(|s| &s.items).collect();
+    let cols = ((items.len() as f32).sqrt().ceil() as usize).clamp(4, 6);
+    let w = PAD * 2.0 + CELL * cols as f32;
+    let h = PAD * 2.0 + CELL * items.len().div_ceil(cols).max(1) as f32;
+
+    let mut dl = PopupDrawList::new(w, h);
+    let mut hit_targets = Vec::new();
+    push_obsidian_shell(&mut dl, w, h, theme);
+    if items.is_empty() {
+        dl.push_text(TextDrawItem::new(
+            Rect::new(PAD, PAD, w - PAD * 2.0, CELL),
+            "No tray icons",
+            type_scale::BODY,
+            theme.text_secondary,
+            TextAlign::Center,
+            TextWeight::Medium,
+        ));
+    }
+    for (i, item) in items.into_iter().enumerate() {
+        let (col, row) = ((i % cols) as f32, (i / cols) as f32);
+        let cell = Rect::new(PAD + col * CELL, PAD + row * CELL, CELL, CELL);
+        let icon = cell.inset((CELL - ICON) * 0.5, (CELL - ICON) * 0.5);
+        match item.subtitle.as_deref().filter(|p| !p.is_empty()) {
+            Some(exe) => dl.push_app_icon(icon, format!("tray:{}", item.id), exe.to_string(), 4.0),
+            None => dl.push_icon(icon, SfIconKind::Settings, theme.text_secondary),
+        }
+        hit_targets.push(WidgetHitTarget { rect: cell, action: item.action.clone() });
+        if !is_hovered(cell, cursor_local) {
+            continue;
+        }
+        dl.push_solid(cell.inset(1.0, 1.0), theme.fill(0.12), 7.0);
+
+        let size = type_scale::CAPTION;
+        let max_w = w + TIP_OUT * 2.0 - 16.0;
+        let mut lines: Vec<String> = item
+            .title
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .flat_map(|l| wrap_to_width(l, size, false, max_w))
+            .take(3)
+            .collect();
+        let tip_h = |n: usize| n as f32 * TIP_LINE + 7.0;
+        let below = cell.bottom() + 2.0;
+        let fits_below = |n: usize| below + tip_h(n) <= h + TIP_OUT;
+        let above = |n: usize| cell.y - 2.0 - tip_h(n);
+        if !fits_below(lines.len()) && above(lines.len()) < -TIP_OUT {
+            lines.truncate(1);
+        }
+        let n = lines.len();
+        let text_w = lines
+            .iter()
+            .map(|l| l.chars().map(char_ems).sum::<f32>() * size)
+            .fold(0.0, f32::max);
+        let tip_w = text_w.min(max_w) + 16.0;
+        let tip = Rect::new(
+            (cell.center_x() - tip_w * 0.5).clamp(-TIP_OUT, w + TIP_OUT - tip_w),
+            if fits_below(n) { below } else { above(n) },
+            tip_w,
+            tip_h(n),
+        );
+        dl.push_overlay_bordered(tip, theme.overlay_bg, theme.border_color, 1.0, 6.0);
+        for (k, line) in lines.into_iter().enumerate() {
+            dl.push_overlay_text(TextDrawItem::new(
+                Rect::new(tip.x + 4.0, tip.y + 3.5 + k as f32 * TIP_LINE, tip_w - 8.0, TIP_LINE),
+                line,
+                size,
+                theme.text_primary,
+                TextAlign::Center,
+                TextWeight::Medium,
+            ));
+        }
+    }
+    WidgetPopupLayout {
+        draw_list: dl,
+        hit_targets,
+        hero_icon: None,
+        use_media_album_art_rect: None,
+        photo_gif_rect: None,
+        max_scroll: 0.0,
+    }
+}
+
+/// Charge, power source and status, like the battery menu in the macOS menu bar.
+fn build_battery_bento(model: &WidgetPopupModel, theme: &PopupTheme) -> WidgetPopupLayout {
+    const W: f32 = 264.0;
+    const PAD: f32 = 16.0;
+    const ROW: f32 = 24.0;
+    let items = model.sections.first().map_or(&[][..], |s| &s.items);
+    let bar_y = PAD + 30.0;
+    let rows_y = bar_y + 8.0 + 10.0;
+    let h = rows_y + items.len() as f32 * ROW + PAD - 6.0;
+    let mut dl = PopupDrawList::new(W, h);
+    push_obsidian_shell(&mut dl, W, h, theme);
+
+    let mut line = |y: f32, h: f32, left: &str, right: &str, size: f32, ink: [f32; 4]| {
+        let rect = Rect::new(PAD, y, W - PAD * 2.0, h);
+        for (text, color, align) in
+            [(left, ink, TextAlign::Left), (right, theme.text_primary, TextAlign::Right)]
+        {
+            dl.push_text(TextDrawItem::new(rect, text, size, color, align, TextWeight::SemiBold));
+        }
+    };
+    let level = model.subtitle.as_deref().unwrap_or_default();
+    line(PAD, 20.0, &model.title, level, type_scale::LABEL, theme.text_primary);
+    for (i, item) in items.iter().enumerate() {
+        let value = item.value.as_deref().unwrap_or_default();
+        let y = rows_y + i as f32 * ROW;
+        line(y, ROW, &item.title, value, type_scale::BODY, theme.text_secondary);
+    }
+    let charge = items.first().and_then(|i| i.progress).unwrap_or(0.0);
+    let bar = Rect::new(PAD, bar_y, W - PAD * 2.0, 8.0);
+    push_progress_bar(&mut dl, theme, bar, charge, theme.hue(model.accent_rgba));
+
+    WidgetPopupLayout {
+        draw_list: dl,
+        hit_targets: Vec::new(),
+        hero_icon: None,
+        use_media_album_art_rect: None,
+        photo_gif_rect: None,
+        max_scroll: 0.0,
+    }
+}
+
 fn build_generic_bento(
     model: &WidgetPopupModel,
     theme: &PopupTheme,
@@ -1922,9 +2059,8 @@ fn build_generic_bento(
     let w = model.width_logical.clamp(380.0, 440.0);
     let inner_w = (w - PAD * 2.0).max(200.0);
     let accent = model.accent_rgba;
-    let is_tray = model.widget_id == "tray_apps";
     let row_height = |item: &PopupItem| {
-        if (item.subtitle.is_some() && !is_tray) || item.progress.is_some() {
+        if item.subtitle.is_some() || item.progress.is_some() {
             50.0
         } else {
             40.0
@@ -2098,8 +2234,7 @@ fn build_generic_bento(
                 right_edge -= bw + 8.0;
             }
 
-            // Every tray row would say "Open"; clicking a row already does that
-            if let Some(val) = item.value.as_ref().filter(|_| !is_tray) {
+            if let Some(val) = &item.value {
                 let vw = 88.0;
                 dl.push_text(TextDrawItem::new(
                     Rect::new(right_edge - vw, row_rect.y, vw, row_rect.height),
@@ -2135,18 +2270,9 @@ fn build_generic_bento(
                     },
                 );
                 text_left = row_rect.x + 45.0;
-            } else if is_tray {
-                let icon_rect =
-                    Rect::new(row_rect.x + 9.0, row_rect.center_y() - 12.0, 24.0, 24.0);
-                if let Some(exe_path) = item.subtitle.as_deref().filter(|p| !p.is_empty()) {
-                    dl.push_app_icon(icon_rect, item.title.clone(), exe_path.to_string(), 5.0);
-                } else {
-                    dl.push_icon(icon_rect.inset(4.0, 4.0), SfIconKind::Settings, theme.text_secondary);
-                }
-                text_left = row_rect.x + 43.0;
             }
 
-            let sub = item.subtitle.as_ref().filter(|_| !is_tray);
+            let sub = item.subtitle.as_ref();
             let text_w = (right_edge - text_left).max(70.0);
             let (title_y, title_h) = match (sub.is_some(), item.progress.is_some()) {
                 (false, false) => (row_rect.y, row_rect.height),
@@ -2251,6 +2377,38 @@ mod tests {
                 target.rect,
                 target.action
             );
+        }
+    }
+
+    #[test]
+    fn tray_bento_is_a_grid_of_icons_with_a_tooltip_inside_the_window() {
+        let theme = PopupTheme::default();
+        for n in [0usize, 1, 5, 17, 40] {
+            let mut model = WidgetPopupModel::new("tray_apps", "System Tray");
+            let items = (0..n)
+                .map(|i| {
+                    let action = WidgetAction::SelectItem(i.to_string());
+                    let title = "Some app with a rather long name\nSyncing\n3 files left";
+                    PopupItem::new(i.to_string(), title, action)
+                })
+                .collect();
+            model.sections = vec![PopupSection::new(None::<String>, items)];
+            let [w, h] = build_widget_bento_layout(&model, &theme, None).draw_list.size;
+            let at_rest = build_widget_bento_layout(&model, &theme, None);
+            assert_eq!(at_rest.hit_targets.len(), n);
+            assert!(at_rest.draw_list.overlay_texts.is_empty());
+            for t in &at_rest.hit_targets {
+                let at = [t.rect.center_x(), t.rect.center_y()];
+                assert_eq!(hit_test_widget_bento(&at_rest, at[0], at[1]).as_ref(), Some(&t.action));
+                assert!(t.rect.right() <= w && t.rect.bottom() <= h);
+                let dl = build_widget_bento_layout(&model, &theme, Some(at)).draw_list;
+                assert!(!dl.overlay_texts.is_empty());
+                // 18 is the shadow margin of the popup window.
+                for q in &dl.overlay_quads {
+                    assert!(q.pos[0] >= -18.0 && q.pos[0] + q.size[0] <= w + 18.0, "{n} {q:?}");
+                    assert!(q.pos[1] >= -18.0 && q.pos[1] + q.size[1] <= h + 18.0, "{n} {q:?}");
+                }
+            }
         }
     }
 
@@ -2730,7 +2888,8 @@ mod tests {
         let mut lp = crate::popups::LaunchpadState::default();
         lp.pinned_apps
             .push(crate::popups::LaunchpadApp::new("Code", "C:\\Apps\\code.exe"));
-        assert_zero_inner_borders("Launchpad", &lp.build_draw_list(&theme));
+        // It covers the whole screen, so not even its shell has a rim.
+        assert!(lp.build_draw_list(&theme).quads.iter().all(|q| q.border_width == 0.0));
 
         // Weather, SysPulse, Prayer, Workspace
         let w = WeatherWidget::default();

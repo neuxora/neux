@@ -1,13 +1,16 @@
 //! Live Windows System Tray applications widget for Neux Dock.
 
 use super::{
-    push_pill_chrome, DockWidget, PopupButton, PopupItem, PopupSection, WidgetAction,
-    WidgetCommand, WidgetPopupModel, WidgetRect,
+    push_pill_chrome, DockWidget, PopupItem, PopupSection, WidgetAction, WidgetCommand,
+    WidgetPopupModel, WidgetRect,
 };
-use crate::tray_apps::{activate_tray_app, list_running_tray_apps, TrayAppEntry};
+use crate::tray_apps::{list_running_tray_apps, TrayAppEntry};
 use crate::{DockWidgetsConfig, UiQuad};
 
 const TRAY_ACCENT_RGBA: [f32; 4] = [0.38, 0.78, 1.0, 1.0];
+
+/// `WidgetAction::Custom` name for a right click on an icon; the payload is its id.
+pub const TRAY_MENU: &str = "tray_menu";
 
 /// Dock widget displaying live running Windows System Tray applications.
 pub struct TrayAppsWidget {
@@ -40,6 +43,10 @@ impl TrayAppsWidget {
         self.apps = list_running_tray_apps();
         self.refresh_accum_secs = 0.0;
     }
+
+    fn find(&self, id: &str) -> Option<TrayAppEntry> {
+        self.apps.iter().find(|e| e.id == id).cloned()
+    }
 }
 
 impl DockWidget for TrayAppsWidget {
@@ -60,7 +67,7 @@ impl DockWidget for TrayAppsWidget {
     }
 
     fn tick(&mut self, _dt_secs: f32) -> bool {
-        // Refresh on-click and via Refresh button only (avoid blocking Dock UI thread every 8s)
+        // Refresh on click only (avoid blocking Dock UI thread every 8s)
         false
     }
 
@@ -76,13 +83,6 @@ impl DockWidget for TrayAppsWidget {
 
     fn build_popup_model(&self) -> Option<WidgetPopupModel> {
         let mut model = WidgetPopupModel::new(self.id(), "System Tray");
-        model.subtitle = Some(match self.apps.len() {
-            0 => "No running tray apps detected".to_string(),
-            1 => "1 running app".to_string(),
-            n => format!("{n} running apps"),
-        });
-        model.width_logical = 360.0;
-        model.max_height_logical = 460.0;
         model.accent_rgba = TRAY_ACCENT_RGBA;
 
         let items: Vec<PopupItem> = self
@@ -91,20 +91,15 @@ impl DockWidget for TrayAppsWidget {
             .map(|entry| {
                 let mut item = PopupItem::new(
                     entry.id.clone(),
-                    entry.name.clone(),
+                    entry.tooltip.clone(),
                     WidgetAction::SelectItem(entry.id.clone()),
                 );
                 item.subtitle = Some(entry.exe_path.clone());
-                item.value = Some("Open".to_string());
                 item
             })
             .collect();
 
-        model.sections = vec![PopupSection::new(Some("Running in Tray"), items)];
-        model.footer_actions = vec![PopupButton::new(
-            "Refresh",
-            WidgetAction::Trigger("refresh".into()),
-        )];
+        model.sections = vec![PopupSection::new(None::<String>, items)];
         Some(model)
     }
 
@@ -115,14 +110,10 @@ impl DockWidget for TrayAppsWidget {
                 WidgetCommand::OpenPopup("tray_apps")
             }
             WidgetAction::SelectItem(id) => {
-                if let Some(entry) = self.apps.iter().find(|e| e.id == *id) {
-                    let _ = activate_tray_app(entry.pid, &entry.exe_path);
-                }
-                WidgetCommand::None
+                self.find(id).map_or(WidgetCommand::None, WidgetCommand::ClickTrayIcon)
             }
-            WidgetAction::Trigger(cmd) if cmd == "refresh" => {
-                self.refresh();
-                WidgetCommand::Redraw
+            WidgetAction::Custom { name, payload } if name == TRAY_MENU => {
+                self.find(payload).map_or(WidgetCommand::None, WidgetCommand::OpenTrayIconMenu)
             }
             _ => WidgetCommand::None,
         }
@@ -177,34 +168,27 @@ mod tests {
         assert_eq!(quads.len(), 1);
 
         let popup = widget.build_popup_model().expect("popup model");
-        assert_eq!(popup.width_logical, 360.0);
         assert_eq!(popup.sections.len(), 1);
-        assert_eq!(popup.sections[0].title.as_deref(), Some("Running in Tray"));
         assert_eq!(popup.sections[0].items.len(), 2);
         assert_eq!(popup.sections[0].items[0].title, "Discord");
         assert_eq!(
             popup.sections[0].items[0].subtitle.as_deref(),
             Some(r"C:\Users\Alice\AppData\Local\Discord\Discord.exe")
         );
-        assert_eq!(popup.sections[0].items[0].value.as_deref(), Some("Open"));
         assert_eq!(
             popup.sections[0].items[0].action,
             WidgetAction::SelectItem("discord.exe".to_string())
         );
-        assert_eq!(popup.footer_actions.len(), 1);
-        assert_eq!(popup.footer_actions[0].label, "Refresh");
+        let steam = sample_entries().remove(1);
         assert_eq!(
-            popup.footer_actions[0].action,
-            WidgetAction::Trigger("refresh".to_string())
+            widget.handle_action(&WidgetAction::SelectItem("steam.exe".into())),
+            WidgetCommand::ClickTrayIcon(steam.clone())
         );
-
+        let menu = WidgetAction::Custom { name: TRAY_MENU.into(), payload: "steam.exe".into() };
+        assert_eq!(widget.handle_action(&menu), WidgetCommand::OpenTrayIconMenu(steam));
         assert_eq!(
             widget.handle_action(&WidgetAction::Click),
             WidgetCommand::OpenPopup("tray_apps")
-        );
-        assert_eq!(
-            widget.handle_action(&WidgetAction::Trigger("refresh".into())),
-            WidgetCommand::Redraw
         );
         assert_eq!(
             widget.handle_action(&WidgetAction::SelectItem("nonexistent.exe".into())),

@@ -297,6 +297,31 @@ pub fn ensure_started() {
     }
 }
 
+/// Run `f` while `FindWindow("Shell_TrayWnd")` finds Explorer's taskbar instead of our proxy.
+///
+/// `SHAppBarMessage` shares the reserved rectangle with the process that owns the window it finds,
+/// so forwarding `ABM_SETPOS` from the proxy hands Explorer a handle it cannot open.
+///
+/// ponytail: a tray icon update sent during `f` reaches Explorer but not our icon list.
+#[cfg(windows)]
+pub(crate) fn with_explorer_taskbar_first<T>(f: impl FnOnce() -> T) -> T {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let host = HWND(HOST_HWND.load(Ordering::SeqCst) as *mut std::ffi::c_void);
+    let place = |after: HWND| {
+        if !host.0.is_null() {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = unsafe { SetWindowPos(host, after, 0, 0, 0, 0, flags) };
+        }
+    };
+    place(HWND_BOTTOM);
+    let result = f();
+    place(HWND_TOPMOST);
+    result
+}
+
 #[cfg(windows)]
 mod platform {
     use std::ffi::c_void;
@@ -312,10 +337,11 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        EnumWindows, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+        EnumWindows, FindWindowW, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
         PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW,
-        SendNotifyMessageW, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
-        SMTO_ABORTIFHUNG, SWP_NOACTIVATE, WM_COPYDATA, WM_ENDSESSION, WM_QUERYENDSESSION,
+        SendNotifyMessageW, SetTimer, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
+        SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_COPYDATA, WM_ENDSESSION,
+        WM_QUERYENDSESSION, WM_TIMER,
         WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_EX_TRANSPARENT, WS_POPUP,
     };
@@ -490,6 +516,16 @@ mod platform {
             }
             return LRESULT(0);
         }
+        if msg == WM_TIMER {
+            // Explorer raises its visible taskbar now and then, and apps report their icons to
+            // whichever window is on top.
+            // ponytail: an icon added before the next tick reaches Explorer but not our list.
+            if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|top| top != hwnd) {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            }
+            return LRESULT(0);
+        }
         if msg == WM_COPYDATA {
             let answer = forward_to_explorer(msg, wparam, lparam);
             let cds = lparam.0 as *const COPYDATASTRUCT;
@@ -609,6 +645,8 @@ mod platform {
                 SWP_NOACTIVATE,
             );
         }
+
+        unsafe { SetTimer(hwnd, 1, 1000, None) };
 
         // Ask all currently running tray apps to re-register their live icons through our proxy
         broadcast_taskbar_created(real);

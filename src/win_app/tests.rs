@@ -55,3 +55,21 @@ fn settings_changed_propagates_theme_accent_and_radius_scale() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn waiting_for_a_frame_ends_early_when_a_message_arrives() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
+
+    let timer = super::lifecycle::FrameTimer::new();
+    let t0 = Instant::now();
+    timer.wait(Duration::from_millis(30));
+    assert!(t0.elapsed() >= Duration::from_millis(29), "{:?}", t0.elapsed());
+
+    unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) }.unwrap();
+    let t0 = Instant::now();
+    timer.wait(Duration::from_secs(5));
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+}

@@ -74,43 +74,25 @@ impl DockApp {
         if !self.spotlight_toggle_flag.swap(false, Ordering::SeqCst) {
             return;
         }
-        if !self.config.enabled {
-            return;
-        }
         let cursor = get_cursor_pos_px().unwrap_or((0, 0));
-        let target_mon = self
-            .surfaces
-            .values()
-            .find(|s| s.monitor.bounds.contains_point(cursor.0, cursor.1))
-            .or_else(|| self.surfaces.values().find(|s| s.monitor.is_primary))
-            .or_else(|| self.surfaces.values().next())
-            .map(|s| s.monitor.clone());
+        let monitors = || {
+            self.surfaces.values().map(|s| &s.monitor).chain(self.menu_bars.monitors())
+        };
+        let target_mon = monitors()
+            .find(|m| m.bounds.contains_point(cursor.0, cursor.1))
+            .or_else(|| monitors().find(|m| m.is_primary))
+            .or_else(|| monitors().next())
+            .cloned();
         let Some(mon) = target_mon else {
             return;
         };
-        let scale = mon.scale_factor.max(1.0);
-        let mon_rect = PopupRect::new(
-            0.0,
-            0.0,
-            mon.bounds.width().max(320) as f32 / scale,
-            mon.bounds.height().max(240) as f32 / scale,
-        );
-        let anchor = PopupRect::new(mon_rect.width * 0.5 - 24.0, 0.0, 48.0, 48.0);
-        self.ensure_start_menu_indexed();
-        self.ensure_file_index_started();
-        self.sync_spotlight_running_windows();
-        self.fallback_last_query.clear();
-        self.popup_anchor_monitor = Some(mon);
-        let _ = self.popups.toggle(
-            PopupKind::Spotlight,
-            self.config.edge,
-            anchor,
-            mon_rect,
-            Instant::now(),
-        );
-        if self.popups.active_kind() == Some(&PopupKind::Spotlight) {
-            self.popups.state_mut().spotlight.recompute_results();
-        }
+        let mut at = PopupAt {
+            edge: self.config.edge,
+            mon,
+            anchor: PopupRect::new(0.0, 0.0, 48.0, 48.0),
+        };
+        at.anchor.x = at.mon_rect().width * 0.5 - 24.0;
+        self.toggle_spotlight(at);
     }
 
     pub(super) fn sync_spotlight_running_windows(&mut self) {
@@ -122,11 +104,13 @@ impl DockApp {
                 } else {
                     w.title.clone()
                 };
-                wins.push(crate::popups::spotlight::SpotlightRunningWindow::new(
+                let mut win = crate::popups::spotlight::SpotlightRunningWindow::new(
                     w.hwnd,
                     title,
                     grp.display_name.clone(),
-                ));
+                );
+                win.exe_path = grp.exe_path.clone();
+                wins.push(win);
             }
         }
         let recent_files = collect_recent_files(8);
@@ -376,6 +360,10 @@ impl DockApp {
                 cc.telemetry.net_up_mbps = stats.net_up_mbps;
                 cc.telemetry.battery_percent = stats.battery_percent;
                 cc.telemetry.on_ac_power = stats.on_ac_power;
+            }
+
+            if let Some(notch) = data.notch {
+                self.menu_bars.notch = notch;
             }
 
             if let Some(vol) = data.master_volume {

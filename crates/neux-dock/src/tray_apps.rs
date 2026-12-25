@@ -361,7 +361,7 @@ pub fn prepare_tray_icon_foreground(tray_hwnd: isize, pid: u32) {
     crate::tray_host::allow_foreground_for_hwnd(tray_hwnd, pid);
 }
 
-/// Forward a real Win32 Notification Area mouse click (left or right) to a tray icon's owner HWND
+/// Forward a real Win32 Notification Area mouse click to a tray icon's owner HWND
 /// using the exact `NOTIFYICON_VERSION` (v0/v3/v4) protocol at the current cursor position.
 pub fn send_tray_icon_click(
     tray_hwnd: isize,
@@ -369,87 +369,9 @@ pub fn send_tray_icon_click(
     uid: u32,
     callback_msg: u32,
     version: u32,
-    right_click: bool,
+    kind: crate::tray_host::TrayClick,
 ) -> bool {
-    let kind = if right_click {
-        crate::tray_host::TrayClick::Right
-    } else {
-        crate::tray_host::TrayClick::Left
-    };
     crate::tray_host::send_click(tray_hwnd, pid, callback_msg, version, uid, kind)
-}
-
-/// Open the native Windows 11/10 System Tray overflow flyout directly.
-pub fn open_native_windows_tray_overflow() -> bool {
-    #[cfg(windows)]
-    {
-        use windows::core::PCWSTR;
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-            VK_B, VK_LWIN, VK_RETURN,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, FindWindowW, SetForegroundWindow, ShowWindow, ASFW_ANY,
-            SW_SHOW,
-        };
-
-        // Try direct native Windows 11 / 10 overflow window first
-        for class in [
-            "TopLevelWindowForOverflowXamlIsland",
-            "NotifyIconOverflowWindow",
-        ] {
-            let wide: Vec<u16> = class.encode_utf16().chain(std::iter::once(0)).collect();
-            if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(wide.as_ptr()), PCWSTR::null()) } {
-                if !hwnd.0.is_null() {
-                    unsafe {
-                        let _ = AllowSetForegroundWindow(ASFW_ANY);
-                        let _ = ShowWindow(hwnd, SW_SHOW);
-                        let _ = SetForegroundWindow(hwnd);
-                    }
-                    return true;
-                }
-            }
-        }
-
-        // Fallback: Win+B (focus system tray chevron) + Enter on a detached thread
-        std::thread::spawn(|| {
-            let key_input = |vk: VIRTUAL_KEY, up: bool| INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: if up {
-                            KEYEVENTF_KEYUP
-                        } else {
-                            Default::default()
-                        },
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            };
-            let chord = [
-                key_input(VK_LWIN, false),
-                key_input(VK_B, false),
-                key_input(VK_B, true),
-                key_input(VK_LWIN, true),
-            ];
-            unsafe {
-                SendInput(&chord, std::mem::size_of::<INPUT>() as i32);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            let enter = [key_input(VK_RETURN, false), key_input(VK_RETURN, true)];
-            unsafe {
-                SendInput(&enter, std::mem::size_of::<INPUT>() as i32);
-            }
-        });
-        true
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
 }
 
 #[cfg(windows)]

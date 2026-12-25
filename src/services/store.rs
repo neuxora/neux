@@ -876,6 +876,7 @@ fn sanitize_settings(state: &mut SettingsState) {
             .take(200)
             .collect();
     }
+    state.dock.normalize();
     state.dock.bar_size = state.dock.bar_size.clamp(36.0, 80.0);
     state.dock.floating_margin = state.dock.floating_margin.clamp(0.0, 32.0);
     state.dock.magnification_scale = state.dock.magnification_scale.clamp(1.0, 2.2);

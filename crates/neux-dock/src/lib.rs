@@ -145,6 +145,10 @@ pub struct DockWidgetsConfig {
     pub detachable_lyrics: bool,
     pub file_shelf: bool,
     pub calendar_agenda: bool,
+    /// The Calendar icon at the end of the Dock.
+    pub calendar: bool,
+    /// The Control Center icon at the end of the Dock.
+    pub control_center: bool,
     pub weather: bool,
     pub prayer_times: bool,
     pub sys_stats: bool,
@@ -173,6 +177,8 @@ impl Default for DockWidgetsConfig {
             detachable_lyrics: true,
             file_shelf: false,
             calendar_agenda: false,
+            calendar: true,
+            control_center: true,
             weather: false,
             prayer_times: false,
             sys_stats: false,
@@ -196,6 +202,31 @@ impl Default for DockWidgetsConfig {
 
 fn default_font_family() -> String {
     "geist".to_string()
+}
+
+/// macOS-style menu bar along the top edge. Theme, font, clock format, monitors and capture
+/// privacy follow the Dock.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuBarConfig {
+    pub enabled: bool,
+    /// Only shows on a PC with a battery.
+    pub show_battery: bool,
+    pub show_wifi: bool,
+    pub show_tray: bool,
+    pub show_spotlight: bool,
+}
+
+impl Default for MenuBarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            show_battery: true,
+            show_wifi: true,
+            show_tray: true,
+            show_spotlight: true,
+        }
+    }
 }
 
 /// Complete Neux Dock configuration covering the Dock, Dock Glass, and Dock Widgets tabs.
@@ -227,6 +258,21 @@ pub struct DockConfig {
     pub font_family: String,
     pub glass: DockGlassConfig,
     pub widgets: DockWidgetsConfig,
+    pub menu_bar: MenuBarConfig,
+}
+
+impl DockConfig {
+    /// Whether the Dock runtime has anything to show.
+    pub fn active(&self) -> bool {
+        self.enabled || self.menu_bar.enabled
+    }
+
+    /// The menu bar owns the top edge, so a Dock there moves to the bottom.
+    pub fn normalize(&mut self) {
+        if self.menu_bar.enabled && self.edge == DockEdge::Top {
+            self.edge = DockEdge::Bottom;
+        }
+    }
 }
 
 impl Default for DockConfig {
@@ -255,6 +301,7 @@ impl Default for DockConfig {
             font_family: default_font_family(),
             glass: DockGlassConfig::default(),
             widgets: DockWidgetsConfig::default(),
+            menu_bar: MenuBarConfig::default(),
         }
     }
 }
@@ -359,6 +406,14 @@ pub struct DockLiveSysStats {
     pub on_ac_power: bool,
 }
 
+/// Screen space the compact Notch can take, in physical pixels. A width of 0 means no Notch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DockLiveNotch {
+    pub center_x: i32,
+    pub top: i32,
+    pub width: i32,
+}
+
 /// Aggregated live host data pushed from `src/main.rs` into [`DockRuntime::update_live_data`].
 /// Any `None` field leaves that subsystem's current state unchanged.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -382,6 +437,7 @@ pub struct DockLiveData {
     pub photo_gif_path: Option<String>,
     pub dnd_enabled: Option<bool>,
     pub scenario_profile: Option<String>,
+    pub notch: Option<DockLiveNotch>,
 }
 
 /// Host application callbacks invoked by the Dock runtime.
@@ -409,6 +465,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn menu_bar_defaults_off_and_moves_a_top_dock_down() {
+        let mut cfg: DockConfig = serde_json::from_str(r#"{"edge":"top"}"#).unwrap();
+        assert!(!cfg.active());
+        cfg.normalize();
+        assert_eq!(cfg.edge, DockEdge::Top);
+        // Settings saved before the items existed show all of them.
+        cfg.menu_bar = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(cfg.menu_bar, MenuBarConfig { enabled: true, ..Default::default() });
+        assert!(cfg.menu_bar.show_battery && cfg.menu_bar.show_wifi);
+        assert!(cfg.menu_bar.show_tray && cfg.menu_bar.show_spotlight);
+        cfg.normalize();
+        assert!(cfg.active());
+        assert_eq!(cfg.edge, DockEdge::Bottom);
+    }
+
+    #[test]
     fn dock_config_roundtrips_with_serde_defaults() {
         let cfg: DockConfig = serde_json::from_str("{}").expect("empty json deserializes");
         assert!(!cfg.enabled);
@@ -423,6 +495,7 @@ mod tests {
         assert!(cfg.widgets.detachable_lyrics);
         assert!(!cfg.widgets.file_shelf);
         assert!(!cfg.widgets.calendar_agenda);
+        assert!(cfg.widgets.calendar && cfg.widgets.control_center);
         assert!(!cfg.widgets.weather);
         assert!(!cfg.widgets.ask_neux);
         assert!(!cfg.widgets.workspaces);

@@ -27,7 +27,7 @@ pub use control_center::{
     AppAudioRow, AudioDeviceTab, AudioOutputDevice, ControlCenterMedia, ControlCenterPage,
     ControlCenterState, QuickToggleKind, ScenarioProfile, SystemTelemetry,
 };
-pub use launchpad::{LaunchpadApp, LaunchpadFolder, LaunchpadState, LaunchpadViewMode};
+pub use launchpad::{LaunchpadApp, LaunchpadFolder, LaunchpadState};
 pub use notifications::{NotificationGroup, NotificationItem, NotificationsState};
 pub use spotlight::{SpotlightItem, SpotlightResult, SpotlightResultKind, SpotlightState};
 pub use widget_bento::{
@@ -198,6 +198,9 @@ pub struct PopupDrawList {
     pub texts: Vec<TextDrawItem>,
     pub icons: Vec<PopupIconItem>,
     pub app_icons: Vec<PopupAppIconItem>,
+    /// Index and opacity of the quad that is a glass panel of its own where popups are glass.
+    /// Quads before it lie under it.
+    pub glass_card: Option<(usize, f32)>,
     /// Floating overlay quads drawn strictly on top of app icons, SF icons, and text (e.g. context menus, tooltips).
     pub overlay_quads: Vec<UiQuad>,
     /// Floating overlay text drawn strictly on top of `overlay_quads`.
@@ -212,6 +215,7 @@ impl PopupDrawList {
             texts: Vec::new(),
             icons: Vec::new(),
             app_icons: Vec::new(),
+            glass_card: None,
             overlay_quads: Vec::new(),
             overlay_texts: Vec::new(),
         }
@@ -666,6 +670,8 @@ pub enum PopupAction {
     ToggleMinimizeWindow(isize),
     FocusWindow(isize),
     CloseAppWindow(isize),
+    CloseAppWindows(Vec<isize>),
+    ToggleMaximizeWindow(isize),
     ToggleAutoHide,
     ReloadDock,
     QuitApp,
@@ -677,7 +683,6 @@ pub enum PopupAction {
         callback_msg: u32,
         version: u32,
     },
-    OpenWindowsTray,
     EndTask {
         pid: Option<u32>,
         exe_path: String,
@@ -791,6 +796,11 @@ impl PopupPlacement {
     }
 }
 
+/// Spotlight's distance from the top of the monitor: the upper third, clear of the Dynamic Island.
+fn spotlight_top(monitor: Rect) -> f32 {
+    (monitor.height * 0.2).max(84.0)
+}
+
 /// Aggregate state for the active popup and all built-in panel models.
 #[derive(Debug, Clone)]
 pub struct PopupState {
@@ -835,7 +845,7 @@ impl PopupState {
     /// Preferred logical `[width, height]` for a given [`PopupKind`].
     pub fn preferred_size(&self, kind: &PopupKind) -> [f32; 2] {
         match kind {
-            PopupKind::Launchpad => self.launchpad.preferred_size(),
+            PopupKind::Launchpad => self.launchpad.size,
             PopupKind::Spotlight => self.spotlight.preferred_size(),
             PopupKind::ControlCenter => self.control_center.preferred_size(),
             PopupKind::Calendar => self.calendar.preferred_size(),
@@ -949,6 +959,7 @@ impl PopupHost {
         match &kind {
             PopupKind::Launchpad => {
                 self.state.launchpad.reset_transient();
+                self.state.launchpad.size = [monitor.width, monitor.height];
             }
             PopupKind::Spotlight => {
                 self.state.spotlight.reset_transient();
@@ -965,9 +976,10 @@ impl PopupHost {
         }
 
         let size = self.state.preferred_size(&kind);
-        let placement = if kind == PopupKind::Spotlight {
-            // Top-center right below the Dynamic Island pill
-            PopupPlacement::compute_top_center(edge, anchor, monitor, size, 84.0, self.margin)
+        let placement = if kind == PopupKind::Launchpad {
+            PopupPlacement { rect: monitor, edge, anchor, monitor }
+        } else if kind == PopupKind::Spotlight {
+            PopupPlacement::compute_top_center(edge, anchor, monitor, size, spotlight_top(monitor), self.margin)
         } else {
             PopupPlacement::compute(edge, anchor, monitor, size, self.gap, self.margin)
         };
@@ -1086,7 +1098,7 @@ impl PopupHost {
         };
 
         self.apply_post_action(&action, now);
-        // Keep Spotlight anchored top-center right below Dynamic Island as results grow/shrink
+        // Keep Spotlight's top edge in place as results grow/shrink
         if self.state.active == Some(PopupKind::Spotlight) {
             if let Some(prev) = self.state.placement {
                 let size = self.state.spotlight.preferred_size();
@@ -1095,7 +1107,7 @@ impl PopupHost {
                     prev.anchor,
                     prev.monitor,
                     size,
-                    84.0,
+                    spotlight_top(prev.monitor),
                     self.margin,
                 ));
             }
@@ -1208,7 +1220,7 @@ impl PopupHost {
         };
 
         self.apply_post_action(&action, now);
-        // Keep Spotlight anchored top-center right below Dynamic Island as results grow/shrink
+        // Keep Spotlight's top edge in place as results grow/shrink
         if self.state.active == Some(PopupKind::Spotlight) {
             if let Some(prev) = self.state.placement {
                 let size = self.state.spotlight.preferred_size();
@@ -1217,7 +1229,7 @@ impl PopupHost {
                     prev.anchor,
                     prev.monitor,
                     size,
-                    84.0,
+                    spotlight_top(prev.monitor),
                     self.margin,
                 ));
             }
@@ -1252,11 +1264,12 @@ impl PopupHost {
             | PopupAction::ToggleMinimizeWindow(_)
             | PopupAction::FocusWindow(_)
             | PopupAction::CloseAppWindow(_)
+            | PopupAction::CloseAppWindows(_)
+            | PopupAction::ToggleMaximizeWindow(_)
             | PopupAction::ToggleAutoHide
             | PopupAction::ReloadDock
             | PopupAction::QuitApp
             | PopupAction::ActivateTrayApp { .. }
-            | PopupAction::OpenWindowsTray
             | PopupAction::EndTask { .. }
             | PopupAction::OpenFileLocation(_)
             | PopupAction::RunAsAdmin(_)

@@ -121,7 +121,8 @@ impl DockApp {
         let genie_frames = self.genie.step(dt);
         let all_hidden = !self.surfaces.is_empty()
             && self.surfaces.values().all(|s| s.was_fully_hidden)
-            && self.popup_window.is_none();
+            && self.popup_window.is_none()
+            && self.closing_popup.is_none();
         self.last_widgets_dirty = if all_hidden {
             false
         } else {
@@ -152,10 +153,14 @@ impl DockApp {
         let any_edge_wake = all_hidden
             && self.config.auto_hide
             && self.surfaces.values().any(|s| !s.fullscreen_hidden && touches_edge(s));
+        // Without auto-hide the Dock comes back by itself once the fullscreen window is gone.
+        let comes_back =
+            !self.config.auto_hide && self.surfaces.values().any(|s| !s.fullscreen_hidden);
         // Zero-allocation fast path when every dock surface is hidden (fullscreen or auto-hidden)
         // and no popup/switcher/genie/edge-wake is active.
         if all_hidden
             && !any_edge_wake
+            && !comes_back
             && self.detached_media.is_none()
             && self.switcher_window.is_none()
             && genie_frames.is_empty()
@@ -181,9 +186,21 @@ impl DockApp {
         // Track currently hovered running app across all monitors for unified in-dock preview
         let mut next_preview_hover: Option<(String, isize, RectF)> = None;
         let mut snapshot_dock_done = false;
-        let any_popup_or_switcher_open =
-            self.popup_window.is_some() || self.switcher_window.is_some();
+        // The Dock makes room for Launchpad on its monitor, until that has faded out: the glass of
+        // the Dock takes its picture of the desktop as it comes back.
+        let launchpad_on = self
+            .popup_window
+            .as_ref()
+            .or(self.closing_popup.as_ref().map(|(pw, _)| pw))
+            .filter(|pw| pw.kind == PopupKind::Launchpad)
+            .map(|pw| pw.monitor.handle);
+        // A popup of the menu bar leaves a hidden Dock hidden, and so does Launchpad.
+        let any_popup_or_switcher_open = (self.popup_window.is_some()
+            && launchpad_on.is_none()
+            && !self.popup_from_bar())
+            || self.switcher_window.is_some();
 
+        let launchpad_moving = self.launchpad_moving();
         for ms in self.surfaces.values_mut() {
             let mon_scale = ms.monitor.scale_factor.max(1.0);
             let ox = ms.strip.origin_logical[0];
@@ -246,7 +263,10 @@ impl DockApp {
             }
 
             // Smooth auto-hide slide interpolation
-            let target_hide = if ms.fullscreen_hidden || !self.config.enabled {
+            let target_hide = if ms.fullscreen_hidden
+                || !self.config.enabled
+                || launchpad_on == Some(ms.monitor.handle)
+            {
                 1.0
             } else if self.config.auto_hide && !ms.auto_hide_revealed {
                 1.0
@@ -412,7 +432,9 @@ impl DockApp {
                 // frame. It looks once, before it slides in, and keeps that until it hides.
                 // ponytail: with auto-hide off the backdrop goes stale; sample beside the bar if
                 // that matters.
-                let may_look = excluded_from_capture(self.config.hide_from_capture)
+                // Reading the screen back is slow, so it also waits while Launchpad moves behind it.
+                let may_look = (excluded_from_capture(self.config.hide_from_capture)
+                    && !launchpad_moving)
                     || ms.capture.captured_size() == (0, 0);
                 if may_look
                     && matches!(ms.capture.capture_region(cap_rect), Ok(CaptureOutcome::Updated))
@@ -446,7 +468,8 @@ impl DockApp {
                 }
             }
 
-            if ms.fullscreen_hidden || ms.hide_progress >= 0.99 {
+            // Drawn until it is out of sight, also for a fullscreen window: the last frame stays.
+            if ms.hide_progress >= 0.99 {
                 continue;
             }
 
@@ -477,6 +500,15 @@ impl DockApp {
                 dock_layout.corner_radius * mon_scale,
             );
             glass_params.time = elapsed_secs;
+            // The rim of the glass glows with the music, in the color of the album.
+            let audio_wave = self.widgets.audio_wave(&self.config.widgets);
+            if let Some((level, _)) = audio_wave {
+                glass_params.audio_level = level;
+                if !self.media_ambient_palette.is_monochrome {
+                    glass_params.accent_rgba[..3]
+                        .copy_from_slice(&self.media_ambient_palette.accent[..3]);
+                }
+            }
             glass_params.cursor_pos = ms
                 .cursor_local_logical
                 .map(|[cx, cy]| [cx * mon_scale, cy * mon_scale])
@@ -695,6 +727,9 @@ impl DockApp {
                                 }
                                 let q = UiQuad::textured([vx, vy], [vw, vh], [0.0, 0.0], [1.0, 1.0], 0.0);
                                 icon_text_batches.push(UiDrawBatch::textured(bmp.tex_id, vec![q]));
+                            }
+                            if let Some((_, bars)) = audio_wave {
+                                overlay_solid_quads.extend(eq_badge_quads([vx, vy, vw, vh], bars));
                             }
                         } else if wid == "photo_gif" {
                             if let Some((frame_key, pw, ph, bgra)) = self.widgets.photo_gif_frame() {
@@ -923,8 +958,39 @@ impl DockApp {
         }
     }
 
+    /// Whether there is anything besides the menu bar to draw: the Dock, or a popup of the bar.
+    pub(super) fn wants_frames(&self) -> bool {
+        (self.config.enabled && !self.surfaces.is_empty())
+            || (!self.menu_bars.is_empty()
+                && (self.popups.is_open()
+                    || self.popup_window.is_some()
+                    || self.closing_popup.is_some()
+                    || self.spotlight_toggle_flag.load(Ordering::SeqCst)))
+    }
+
+    /// Whether the next frame of Launchpad differs from the last one.
+    fn launchpad_moving(&self) -> bool {
+        self.closing_popup.as_ref().is_some_and(|(pw, _)| pw.kind == PopupKind::Launchpad)
+            || self.popup_window.as_ref().is_some_and(|pw| {
+                pw.kind == PopupKind::Launchpad
+                    && (pw.open_anim < 0.995
+                        || pw.open_vel.abs() > 0.01
+                        || self.popup_dirty
+                        || self.popup_dragging_left
+                        || self.last_scroll_active
+                        || self.last_slide_active)
+            })
+    }
+
     pub(super) fn next_frame_delay(&self) -> Duration {
-        if !self.config.enabled || self.surfaces.is_empty() {
+        if self.launchpad_moving() {
+            // Presenting waits for the display. A timer on top of that would skip refreshes.
+            return Duration::from_millis(1);
+        }
+        if self.menu_bars.is_sliding() {
+            return Duration::from_millis(8);
+        }
+        if !self.wants_frames() {
             return Duration::from_millis(250);
         }
         let any_dock_hover_moving = self.surfaces.values().any(|s| {
@@ -942,6 +1008,7 @@ impl DockApp {
             dm.dragging || dm.open_anim < 0.995 || dm.open_vel.abs() > 0.01
         });
         let any_anim = !self.bounces.is_idle()
+            || self.launchpad_waits
             || self.genie.is_animating()
             || self.last_scroll_active
             || self.last_slide_active
@@ -966,6 +1033,23 @@ impl DockApp {
             Duration::from_millis(250) // 4 Hz idle (wakes instantly on any Win32 input/event)
         }
     }
+}
+
+/// A small equalizer on a dark badge in the lower right corner of the media tile.
+fn eq_badge_quads([x, y, w, h]: [f32; 4], bars: [f32; 3]) -> Vec<UiQuad> {
+    let tile = w.min(h);
+    let size = tile * 0.42;
+    let at = [x + tile - size - tile * 0.12, y + tile - size - tile * 0.12];
+    let mut quads = vec![UiQuad::solid(at, [size, size], [0.0, 0.0, 0.0, 0.55], size * 0.3)];
+    let bar_w = size * 0.16;
+    for (i, height) in bars.into_iter().enumerate() {
+        let bar_h = size * 0.68 * height;
+        let mid = at[0] + size * (0.5 + (i as f32 - 1.0) * 0.26);
+        let top = at[1] + (size - bar_h) * 0.5;
+        let white = [1.0, 1.0, 1.0, 0.96];
+        quads.push(UiQuad::solid([mid - bar_w * 0.5, top], [bar_w, bar_h], white, bar_w * 0.5));
+    }
+    quads
 }
 
 fn snapshot_trigger_path() -> PathBuf {

@@ -65,6 +65,8 @@ pub enum SfIconKind {
     Folder = 43,
     WifiLow = 44,
     WifiMedium = 45,
+    ChevronUp = 46,
+    NeuxMark = 47,
 }
 
 /// Ordered list of every `SfIconKind` variant (used by tests and diagnostics).
@@ -115,6 +117,8 @@ pub const ALL_SF_ICONS: &[SfIconKind] = &[
     SfIconKind::Folder,
     SfIconKind::WifiLow,
     SfIconKind::WifiMedium,
+    SfIconKind::ChevronUp,
+    SfIconKind::NeuxMark,
 ];
 
 /// Premultiplied BGRA8 rasterized SF-Symbol bitmap ready for `UiRenderer::upload_texture_bgra`.
@@ -1086,6 +1090,15 @@ mod platform {
                 // 1-bar Wi-Fi signal strength
                 c.rt.FillEllipse(&c.circle(12.0, 18.4, 1.55), c.brush);
                 c.draw_arc(12.0, 18.4, 4.6, -135.0, -45.0, 1.85);
+            }
+            SfIconKind::ChevronUp => {
+                c.stroke_polyline(&[(5.6, 15.2), (12.0, 8.8), (18.4, 15.2)], false, 2.3);
+            }
+            SfIconKind::NeuxMark => {
+                // The app icon in one color: the island with the N-shaped wave inside.
+                let island = c.rrect(1.6, 5.4, 22.4, 18.6, 6.6);
+                c.rt.DrawRoundedRectangle(&island, c.brush, c.sw(1.8), c.stroke);
+                c.stroke_polyline(&[(6.6, 14.6), (9.6, 9.6), (14.2, 14.4), (17.4, 9.4)], false, 1.9);
             }
             SfIconKind::WifiMedium => {
                 // 2-bar Wi-Fi signal strength

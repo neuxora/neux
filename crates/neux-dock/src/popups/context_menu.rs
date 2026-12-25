@@ -6,13 +6,17 @@
 //! - Dock bar target actions: `Auto-Hide Dock` (with active indicator), `Dock Settings`,
 //!   `Reload Dock`, and `Quit Neux` (destructive tint).
 
+use crate::apps::WindowInfo;
 use crate::sf_icons::SfIconKind;
 
 use super::{on_color, type_scale,
-    PopupAction, PopupDrawList, PopupKey, PopupTheme, Rect, TextAlign, TextDrawItem, TextWeight,
+    PopupAction, PopupDrawList, PopupKey, PopupTheme, PowerAction, Rect, TextAlign, TextDrawItem,
+    TextWeight,
 };
 
 pub const CONTEXT_MENU_WIDTH: f32 = 208.0;
+/// ponytail: the Window menu lists this many windows and does not scroll.
+const MAX_LISTED_WINDOWS: usize = 15;
 const MENU_PAD_X: f32 = 6.0;
 const MENU_PAD_Y: f32 = 6.0;
 const ROW_HEIGHT: f32 = 30.0;
@@ -120,6 +124,8 @@ pub struct ContextMenuState {
     pub hovered_index: Option<usize>,
     pub selected_index: Option<usize>,
     pub auto_hide_enabled: bool,
+    /// The Restart or Shut Down row that was chosen once and waits for the second time.
+    armed: Option<usize>,
 }
 
 impl ContextMenuState {
@@ -127,8 +133,14 @@ impl ContextMenuState {
     pub fn open_for_target(&mut self, target: ContextMenuTarget) {
         self.items = build_items_for_target(&target, self.auto_hide_enabled);
         self.target = Some(target);
-        self.hovered_index = None;
-        self.selected_index = None;
+        self.reset_transient();
+    }
+
+    /// Show `items` that belong to the menu bar, not to something on the Dock.
+    pub fn open_with(&mut self, items: Vec<ContextMenuItem>) {
+        self.items = items;
+        self.target = None;
+        self.reset_transient();
     }
 
     /// Convenience helper to open the Dock bar context menu with the current auto-hide flag.
@@ -140,6 +152,24 @@ impl ContextMenuState {
     pub fn reset_transient(&mut self) {
         self.hovered_index = None;
         self.selected_index = None;
+        self.armed = None;
+    }
+
+    /// Choose row `idx`. Restart and Shut Down only arm the first time.
+    fn activate(&mut self, idx: usize) -> PopupAction {
+        let was_armed = self.armed.take() == Some(idx);
+        let Some(item) = self.items.get(idx).filter(|i| i.enabled) else {
+            return PopupAction::None;
+        };
+        let ends_session = matches!(
+            item.action,
+            PopupAction::PowerCommand(PowerAction::Restart | PowerAction::Shutdown)
+        );
+        if ends_session && !was_armed {
+            self.armed = Some(idx);
+            return PopupAction::None;
+        }
+        item.action.clone()
     }
 
     pub fn preferred_size(&self) -> [f32; 2] {
@@ -184,13 +214,7 @@ impl ContextMenuState {
         let Some(idx) = layout.hit_test(x, y) else {
             return PopupAction::None;
         };
-        let Some(item) = self.items.get(idx) else {
-            return PopupAction::None;
-        };
-        if !item.enabled {
-            return PopupAction::None;
-        }
-        item.action.clone()
+        self.activate(idx)
     }
 
     pub fn handle_key(&mut self, key: PopupKey) -> PopupAction {
@@ -206,14 +230,7 @@ impl ContextMenuState {
             }
             PopupKey::Enter => {
                 let idx = self.selected_index.or(self.hovered_index);
-                if let Some(i) = idx {
-                    if let Some(item) = self.items.get(i) {
-                        if item.enabled {
-                            return item.action.clone();
-                        }
-                    }
-                }
-                PopupAction::None
+                idx.map_or(PopupAction::None, |i| self.activate(i))
             }
             _ => PopupAction::None,
         }
@@ -305,9 +322,13 @@ impl ContextMenuState {
 
             let right_reserve = if item.checked { 24.0 } else { 10.0 };
             let text_w = (rect.right() - text_x - right_reserve).max(40.0);
+            let label = match item.action {
+                PopupAction::PowerCommand(p) if self.armed == Some(idx) => p.confirm_label().into(),
+                _ => item.label.clone(),
+            };
             dl.push_text(TextDrawItem::new(
                 Rect::new(text_x, rect.y, text_w, rect.height),
-                item.label.clone(),
+                label,
                 type_scale::LABEL,
                 fg,
                 TextAlign::Left,
@@ -322,6 +343,49 @@ impl ContextMenuState {
 
         dl
     }
+}
+
+/// The menu under the logo in the menu bar.
+pub fn logo_menu() -> Vec<ContextMenuItem> {
+    let section = |s: &str| PopupAction::OpenSettingsAt { section: s.to_string() };
+    let mut items = vec![
+        ContextMenuItem::new("About Neux", section("About")),
+        ContextMenuItem::new(
+            "Settings...",
+            PopupAction::OpenWindowsSettings("ms-settings:".to_string()),
+        ),
+    ];
+    items.extend(PowerAction::ALL.map(|p| ContextMenuItem::new(p.label(), PopupAction::PowerCommand(p))));
+    items[2].separator_before = true;
+    items.push(ContextMenuItem::new("Quit Neux", PopupAction::QuitApp).with_separator_before());
+    items
+}
+
+/// The menu under the active app's name. `windows` are all of that app's windows.
+pub fn app_menu(name: &str, windows: &[WindowInfo]) -> Vec<ContextMenuItem> {
+    let all = windows.iter().map(|w| w.hwnd).collect();
+    vec![ContextMenuItem::new(format!("Quit {name}"), PopupAction::CloseAppWindows(all))]
+}
+
+/// The Window menu for `windows`, the active one first. `maximized` is `None` when the active
+/// window cannot be maximized.
+pub fn window_menu(windows: &[WindowInfo], maximized: Option<bool>) -> Vec<ContextMenuItem> {
+    let Some(active) = windows.first().map(|w| w.hwnd) else {
+        return Vec::new();
+    };
+    let zoom = if maximized == Some(true) { "Restore" } else { "Maximize" };
+    let mut items = vec![
+        ContextMenuItem::new("Minimize", PopupAction::ToggleMinimizeWindow(active)),
+        ContextMenuItem::new(zoom, PopupAction::ToggleMaximizeWindow(active))
+            .with_enabled(maximized.is_some()),
+        ContextMenuItem::new("Close", PopupAction::CloseAppWindow(active)),
+    ];
+    items.extend(windows.iter().take(MAX_LISTED_WINDOWS).map(|w| {
+        ContextMenuItem::new(w.title.clone(), PopupAction::FocusWindow(w.hwnd))
+            .with_checked(w.hwnd == active)
+    }));
+    items[3].separator_before = true;
+    items
 }
 
 fn build_items_for_target(
@@ -564,6 +628,49 @@ mod tests {
         let dl = menu.build_draw_list(&PopupTheme::default());
         assert_eq!(dl.texts.len(), 7);
         assert_eq!(dl.icons.len(), 7);
+    }
+
+    #[test]
+    fn restart_and_shut_down_need_a_second_choice() {
+        let mut menu = ContextMenuState::default();
+        menu.open_with(logo_menu());
+        let row = |menu: &ContextMenuState, label: &str| {
+            let idx = menu.items.iter().position(|i| i.label == label).unwrap();
+            let r = menu.build_layout().rows[idx].1;
+            (r.center_x(), r.center_y())
+        };
+        let shows = |menu: &ContextMenuState, label: &str| {
+            menu.build_draw_list(&PopupTheme::default()).texts.iter().any(|t| t.text == label)
+        };
+        let (restart, off) = (row(&menu, "Restart"), row(&menu, "Shut Down"));
+
+        assert_eq!(menu.handle_click(off.0, off.1), PopupAction::None);
+        assert!(shows(&menu, "Confirm Shut Down?"));
+        // Another row takes over the question instead of answering it.
+        assert_eq!(menu.handle_click(restart.0, restart.1), PopupAction::None);
+        assert!(shows(&menu, "Shut Down") && shows(&menu, "Confirm Restart?"));
+        assert_eq!(menu.handle_click(off.0, off.1), PopupAction::None);
+        // Opening the menu again forgets the first choice.
+        menu.reset_transient();
+        assert_eq!(menu.handle_click(off.0, off.1), PopupAction::None);
+        assert_eq!(
+            menu.handle_click(off.0, off.1),
+            PopupAction::PowerCommand(PowerAction::Shutdown)
+        );
+
+        // The Enter key asks too; Lock does not need to.
+        menu.reset_transient();
+        menu.selected_index = Some(4);
+        assert_eq!(menu.handle_key(PopupKey::Enter), PopupAction::None);
+        assert_eq!(
+            menu.handle_key(PopupKey::Enter),
+            PopupAction::PowerCommand(PowerAction::Restart)
+        );
+        let lock = row(&menu, "Lock");
+        assert_eq!(
+            menu.handle_click(lock.0, lock.1),
+            PopupAction::PowerCommand(PowerAction::Lock)
+        );
     }
 
     #[test]

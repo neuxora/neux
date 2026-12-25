@@ -30,6 +30,22 @@ pub enum NativeEvent {
     Paint { hwnd: isize },
 }
 
+impl NativeEvent {
+    /// The window this event happened in.
+    pub fn hwnd(&self) -> isize {
+        match *self {
+            Self::CursorMoved { hwnd, .. }
+            | Self::CursorLeft { hwnd }
+            | Self::MouseDown { hwnd, .. }
+            | Self::MouseUp { hwnd, .. }
+            | Self::MouseWheel { hwnd, .. }
+            | Self::FocusLost { hwnd }
+            | Self::Key { hwnd, .. }
+            | Self::Paint { hwnd } => hwnd,
+        }
+    }
+}
+
 /// Custom thread wake message (`WM_APP + 101`).
 pub const WM_DOCK_WAKE: u32 = 0x8000 + 101;
 
@@ -101,14 +117,16 @@ mod imp {
     use windows::Win32::Graphics::Gdi::HBRUSH;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
+        GetKeyState, SendInput, TrackMouseEvent, INPUT, INPUT_MOUSE, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
         VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetWindow,
+        GetWindowLongPtrW,
         LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassExW,
         SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
         ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE,
+        GW_HWNDNEXT, SW_HIDE,
         HTCLIENT, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE,
         QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW,
         SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_ENDSESSION, WM_ERASEBKGND,
@@ -257,6 +275,13 @@ mod imp {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(self.hwnd);
+                if GetForegroundWindow() != self.hwnd {
+                    // Windows refuses once another app got input after our hotkey, such as its
+                    // key release. An empty mouse input makes the latest input ours again.
+                    let input = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+                    SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
             }
         }
 
@@ -272,6 +297,49 @@ mod imp {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+
+        /// Show without activating, directly below the topmost window `above`.
+        pub fn show_below(&self, above: isize) {
+            let above = HWND(above as *mut core::ffi::c_void);
+            unsafe {
+                // Below a window that is not topmost, this one would stop being topmost too.
+                let topmost = GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0;
+                let placed = topmost
+                    && SetWindowPos(
+                        self.hwnd,
+                        above,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    )
+                    .is_ok();
+                if !placed {
+                    self.show_no_activate();
+                }
+            }
+        }
+
+        /// Whether this window is higher than `other` in the window order.
+        pub fn is_above(&self, other: isize) -> bool {
+            let mut at = self.hwnd;
+            // Windows can reorder while we walk, so the walk is bounded.
+            for _ in 0..4096 {
+                match unsafe { GetWindow(at, GW_HWNDNEXT) } {
+                    Ok(next) if next.0 as isize == other => return true,
+                    Ok(next) if !next.0.is_null() => at = next,
+                    _ => return false,
+                }
+            }
+            false
+        }
+
+        pub fn hide(&self) {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
         }
 
@@ -540,6 +608,11 @@ mod imp {
         pub fn set_click_through(&self, _on: bool) {}
         pub fn focus(&self) {}
         pub fn show_no_activate(&self) {}
+        pub fn show_below(&self, _above: isize) {}
+        pub fn is_above(&self, _other: isize) -> bool {
+            false
+        }
+        pub fn hide(&self) {}
         pub fn set_position(&self, _x_px: i32, _y_px: i32) {}
         pub fn set_bounds(&self, _x_px: i32, _y_px: i32, _width_px: u32, _height_px: u32) {}
     }

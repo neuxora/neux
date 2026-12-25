@@ -231,9 +231,10 @@ fn audio_rim(local: vec2<f32>, uv_local: vec2<f32>, inner_depth: f32) -> vec3<f3
     }
     let angle = atan2(local.y, local.x);
     let wave = 0.5 + 0.5 * sin(angle * 4.0 - params.time * 4.2 + uv_local.x * 6.28318);
-    let rim_band = smoothstep(4.5, 0.0, inner_depth);
-    let audio_glow = rim_band * wave * clamp(params.audio_level, 0.0, 1.5) * params.accent_rgba.a;
-    return params.accent_rgba.rgb * audio_glow * 0.50;
+    // The louder it is, the brighter the rim and the further its light reaches into the glass.
+    let level = clamp(params.audio_level, 0.0, 1.0);
+    let rim_band = exp(-inner_depth / (2.5 + 9.0 * level));
+    return params.accent_rgba.rgb * rim_band * (0.35 + 0.65 * wave) * level * 0.85;
 }
 
 // Outward direction of the lens at `p`: the gradient of a rounded rect whose corners are half
@@ -330,7 +331,8 @@ fn lens_glass(
     let hairline = smoothstep(1.5 * line, 0.35 * line, inner_depth);
     let glow = exp(-inner_depth / (4.0 * line)) * abs(facing);
     let shade = exp(-inner_depth / (9.0 * line)) * max(-facing, 0.0);
-    rgb *= 1.0 - shade * 0.16;
+    // Glass without a rim fills the screen and has no edge to shade.
+    rgb *= 1.0 - shade * 0.16 * step(0.001, params.rim_intensity);
     rgb += vec3<f32>(params.rim_intensity * (hairline * lit * 0.62 + glow * 0.10) + touch * 0.06);
     return rgb + audio_rim(local, uv_local, inner_depth);
 }

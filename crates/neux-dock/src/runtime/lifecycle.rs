@@ -167,10 +167,14 @@ fn run_dock_thread(
         app.reload_config_if_dirty();
         app.drain_live_data();
         app.poll_alt_tab();
-        if app.config.enabled && !app.surfaces.is_empty() {
+        if app.wants_frames() {
             app.sync_secondary_windows();
             app.tick_and_render_all();
+        } else {
+            // A Spotlight request made with nothing on screen must not open it later.
+            app.spotlight_toggle_flag.store(false, Ordering::SeqCst);
         }
+        app.tick_menu_bars();
         let delay_ms = app.next_frame_delay().as_millis().clamp(1, 250) as u32;
         wait_for_events(delay_ms);
     }
@@ -257,7 +261,9 @@ impl DockApp {
         diag_log_reset();
         diag_log("START");
         shell::install_panic_restore_hook();
-        crate::tray_host::ensure_started();
+        if initial_cfg.active() {
+            crate::tray_host::ensure_started();
+        }
         let default_file_manager = os_actions::detect_default_file_manager();
         let mut app_tracker = AppTracker::new(initial_cfg.pinned_apps.clone());
         if initial_cfg.widgets.file_shelf {
@@ -287,6 +293,7 @@ impl DockApp {
             text_rasterizer,
             icon_rasterizer,
             surfaces: HashMap::new(),
+            menu_bars: menu_bar::MenuBars::default(),
             popup_window: None,
             closing_popup: None,
             detached_media: None,
@@ -295,6 +302,7 @@ impl DockApp {
             popup_anchor_monitor: None,
             popup_anchor_ctx: None,
             popup_dragging_left: false,
+            tray_click: None,
             widget_drag: None,
             current_workspace_index: 0,
             active_preview: None,
@@ -308,6 +316,9 @@ impl DockApp {
             default_file_manager,
             app_tracker,
             icon_cache: IconCache::new(128),
+            launchpad_icons: HashMap::new(),
+            launchpad_loader: None,
+            launchpad_waits: false,
             ios_icons: IosIconCache::new(),
             widgets: WidgetRegistry::with_defaults(),
             media_album_art: None,
@@ -368,6 +379,7 @@ impl DockApp {
             ms.ui.clear_textures();
         }
         self.surfaces.clear();
+        self.menu_bars.clear();
         if let Some(gpu) = &self.gpu {
             gpu.trim();
         }
@@ -388,13 +400,20 @@ impl DockApp {
         self.gpu.clone()
     }
 
-    fn apply_shell_policy(&mut self, monitors: &[MonitorDescriptor]) {
+    /// The monitors that carry the Dock and the menu bar, with their current work areas.
+    pub(super) fn target_monitors(&self) -> Vec<MonitorDescriptor> {
+        shell::filter_monitors_for_mode(&shell::enumerate_monitors(), self.config.monitors, (0, 0))
+    }
+
+    fn apply_shell_policy(&mut self) {
+        // Read before hiding the taskbar, so the saved originals are the visible layout's.
+        let monitors = self.target_monitors();
         if self.config.enabled && self.config.hide_windows_taskbar {
             if !self.shell_guard.is_taskbar_hidden() {
                 self.shell_guard.hide_windows_taskbar();
             }
             self.shell_guard.apply_work_area_reservation(
-                monitors,
+                &monitors,
                 self.config.edge,
                 self.config.bar_size,
                 self.config.floating_margin,
@@ -419,23 +438,34 @@ impl DockApp {
         self.switcher_window = None;
         self.genie_window = None;
 
-        if !self.config.enabled {
-            self.apply_shell_policy(&[]);
+        if self.config.menu_bar.enabled || !self.menu_bars.is_empty() {
+            // The Dock's saved originals include the bar's space, which is about to change.
+            self.shell_guard.restore_work_areas();
+            self.menu_bars.clear();
+        }
+
+        if !self.config.active() {
+            self.apply_shell_policy();
             if let Some(gpu) = &self.gpu {
                 gpu.trim();
             }
             return;
         }
 
+        // The menu bar shows the tray too, with or without the Dock.
+        crate::tray_host::ensure_started();
         let Some(gpu) = self.ensure_gpu() else {
             return;
         };
 
-        let all_monitors = shell::enumerate_monitors();
-        let target_monitors =
-            shell::filter_monitors_for_mode(&all_monitors, self.config.monitors, (0, 0));
-
-        self.apply_shell_policy(&target_monitors);
+        let target_monitors = self.target_monitors();
+        if self.config.menu_bar.enabled {
+            self.menu_bars.create(&gpu, &target_monitors, &self.config);
+        }
+        self.apply_shell_policy();
+        if !self.config.enabled {
+            return;
+        }
 
         for mon in target_monitors {
             let strip = compute_strip_geometry(&mon, &self.config);
@@ -544,6 +574,7 @@ impl DockApp {
             .unwrap_or_default();
 
         let topology_changed = next.enabled != self.config.enabled
+            || next.menu_bar.enabled != self.config.menu_bar.enabled
             || next.edge != self.config.edge
             || next.monitors != self.config.monitors
             || (next.bar_size - self.config.bar_size).abs() > 0.5
@@ -588,6 +619,7 @@ impl DockApp {
         }
         self.config = next;
         self.popup_dirty = true;
+        self.menu_bars.redraw();
         for ms in self.surfaces.values_mut() {
             ms.needs_redraw = true;
         }
@@ -596,9 +628,7 @@ impl DockApp {
             self.rebuild_monitor_windows();
         } else {
             if shell_changed {
-                let mons: Vec<MonitorDescriptor> =
-                    self.surfaces.values().map(|s| s.monitor.clone()).collect();
-                self.apply_shell_policy(&mons);
+                self.apply_shell_policy();
                 for ms in self.surfaces.values_mut() {
                     if !self.config.auto_hide {
                         ms.auto_hide_revealed = true;
@@ -608,6 +638,7 @@ impl DockApp {
             }
             if capture_changed {
                 let hide = self.config.hide_from_capture;
+                self.menu_bars.set_capture_affinity(hide);
                 for ms in self.surfaces.values() {
                     apply_capture_affinity(ms.hwnd, hide);
                 }

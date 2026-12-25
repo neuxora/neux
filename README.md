@@ -8,13 +8,13 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Stable Release](https://img.shields.io/badge/Release-v1.4.1-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Stable Release](https://img.shields.io/badge/Release-v1.5.0-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-671%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-693%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.4.1 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.4.1.exe)**
+**[Download Windows Installer (v1.5.0 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.0.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -28,13 +28,13 @@
 
 ---
 
-## What's New in v1.4
+## What's New in v1.5
 
-- **Lighter in v1.4.1:** About 30 MB less RAM and video memory, and fewer redraws while music plays or the mascot idles.
-- **One Liquid Glass everywhere:** The Dock, its popups, Launchpad, Spotlight, Control Center, and the Notch share the same clear glass. Text turns dark or light to match the desktop behind it.
-- **New Alt+Tab and window previews:** A Neux window grid with live thumbnails in most-recently-used order, and larger Dock previews that spring open.
-- **Music without cut-off text:** The Dock player wraps long lyrics, titles, artists, and albums. Its pop-out window uses live glass that follows what is behind it.
-- **Calmer design, livelier motion:** Notch pages, Dock popups, Settings, and onboarding use soft groups and larger type. Alert cards animate again, and the Notch slides in and out of the screen edge. Everything follows reduced motion.
+- **Menu bar along the top edge:** The active app with its icon and menus on the left; tray apps, battery, Wi-Fi, Spotlight, Control Center, and the clock on the right. Turn it on in **Settings → Dock → Show menu bar**.
+- **Full-screen Launchpad:** Pages of app icons over a blurred desktop, with search on top and Liquid Glass folders.
+- **Spotlight that starts small:** It opens as just the search bar, puts the Top Hit first, and completes the name while you type.
+- **A Dock that moves with your music:** An equalizer on the media icon and a rim that glows in the color of the album.
+- **Smoother Settings:** Scrolling and animations now follow the refresh rate of your display.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -45,12 +45,13 @@ Enable anytime in **Settings → Dock → Enable Neux Dock** (coexists seamlessl
 ![Neux Dock Core Panels](docs/screenshots/dock-popups-1.png)
 
 - **Divider-Free Unified Free Placement:** Drag any app, widget, Launchpad, Spotlight, Control Center, or Clock horizontally to place it anywhere on the Dock bar, with parabolic hover magnification and tactile hop/dip spring animations.
-- **Native Windows 11/10 System Tray Proxy:** A lightweight background `Shell_TrayWnd` proxy forwards every `Shell_NotifyIcon` call to Explorer while rendering live tray apps directly inside **Control Center** — left-click and right-click deliver authentic native Windows tray windows and context menus, plus a one-click **Windows** overflow button.
-- **Top-Center Spotlight & macOS Launchpad:** 620 px Spotlight Search anchored below the Dynamic Island (apps, files, math, URLs, commands), 6×3 Launchpad with custom profile avatar/name & power controls, and 2-way WASAPI Control Center audio sync with per-app volume mixer and detailed output devices.
+- **Native Windows 11/10 System Tray Proxy:** A lightweight background `Shell_TrayWnd` proxy forwards every `Shell_NotifyIcon` call to Explorer while rendering live tray apps in a grid in the **menu bar**, also with the Dock off — left-click and right-click deliver authentic native Windows tray windows and context menus, plus a one-click **Windows** overflow button.
+- **Top-Center Spotlight & macOS Launchpad:** 620 px Spotlight Search anchored below the Dynamic Island (apps, files, math, URLs, commands), full-screen paged Launchpad with custom profile avatar/name & power controls, and 2-way WASAPI Control Center audio sync with per-app volume mixer and detailed output devices.
 
 ![Neux Dock Modular Widgets](docs/screenshots/dock-popups-2.png)
 
 - **Modular Widgets & Expanded Context Menu:** Uncapped smooth-scrolling **Gaming Hub** with real Steam/Epic game icons, Dock-resizable **Photo & Animated GIF** widget (`Auto / 1:1 / 4:3 / 16:9` with single-slot GPU texture reuse), **Weather**, **Prayer Times**, **Virtual Desktops (Spaces)**, **Calendar**, **Notifications**, and right-click app menus with **New Window**, **Run as Administrator**, **Open File Location**, **Pin/Unpin**, **Minimize/Restore**, **Close Window**, and **End Task**.
+- **Menu Bar:** The active app and its menus, status icons, and the clock along the top edge. It works with the Dock on or off and leaves room for the Notch.
 - **Alt+Tab Window Grid:** One live thumbnail per window in most-recently-used order, on the monitor under the cursor.
 - **Music Player with Synced Lyrics:** Transport controls, seek bar, and wrapped lyrics in the Dock, or popped out as a floating glass window you can drag anywhere.
 - **Invisible-Scrollbar Smooth Scrolling:** Exponential inertia wheel scrolling everywhere with zero cluttered scrollbar bars.
@@ -79,7 +80,7 @@ The compact island sits cleanly at the top center of your display and adapts aut
 - **Classic Notch & Floating Pill:** Choose between a top-edge notch with concave ears (`classic`) or a detached floating pill (`floating`), with four themes (`Obsidian`, `Frost`, `Midnight`, `Custom`), custom `#RRGGBB` accent color, adjustable glass tint (`0–100%`), and corner radius scaling (`0.5×–2.0×`).
 - **Minimal Idle Strip & Adaptive 2 px Micro-Progress Strip:** Shrinks down to a sleek minimal bar when idle, with an optional 2 px bottom micro-progress strip that surfaces live progress from Pomodoro, Music playback, or daily Water intake.
 - **Context Rim Glow & Day Tint:** Subtle 1 px context-colored rim stroke around the island squircle, plus optional Day Tint that gently washes the rim and glass tint across the day (synced to prayer anchors when enabled, or fixed daylight phases).
-- **Music Pulse:** WASAPI loopback audio-level thread (active only while compact, playing, and not in reduced motion) drives a subtle shell breathe, rim glow modulation, and real-time equalizer amplitude.
+- **Music Pulse:** Output peak meter thread (active only while compact, playing, and not in reduced motion) drives a subtle shell breathe, rim glow modulation, and real-time equalizer amplitude.
 - **Full Mascot Idle & Moods:** Original vector Neux mascot with a dedicated **Full Mascot Idle** glowing-eyes Dynamic Island mode (cursor tracking, hover joy, Sparkle & Surprised reactions) and 6 reactive moods prioritized as **Happy → Sleepy → Focus → Thirsty → Music → Idle**.
 - **Compact Synced Lyrics:** Displays live time-synced lyrics right inside the compact pill with smooth slide-up crossfades and instrumental `♪` gaps, synchronized with the expanded Music page toggle.
 - **Live Activities Pill:** Shows deterministic progress rings (`0–100%`), indeterminate spinners, countdown timers (`m:ss`), `+N` overflow counts, and 4-second Done/Failed states from scripts, downloads, or quick timers.
@@ -255,7 +256,7 @@ Disabled by default for security. Enable **Settings → General → Local API** 
 - `timer`: `seconds` is an integer from `1` to `86400`; `label` is optional (up to 80 characters).
 - `page`: use either `direction` (`next` or `prev`) or `name` (one of `music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Unknown names are rejected.
 - `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
-- `ping`: replies with `{"ok":true,"version":"1.4.1"}` (the running Neux version) and does not change any state.
+- `ping`: replies with `{"ok":true,"version":"1.5.0"}` (the running Neux version) and does not change any state.
 
 **PowerShell Client:**
 
@@ -266,7 +267,7 @@ $writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($pipe)
 
 $writer.WriteLine('{"type":"ping"}')
-$reader.ReadLine()  # {"ok":true,"version":"1.4.1"}
+$reader.ReadLine()  # {"ok":true,"version":"1.5.0"}
 
 $writer.WriteLine('{"type":"timer","seconds":300,"label":"Tea"}')
 $reader.ReadLine()  # ok
@@ -298,7 +299,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.4.1.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.4.1.exe)**.
+Download and run **[Neux-Setup-1.5.0.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.0.exe)**.
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -323,13 +324,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for commit conventions, PR guidelines, an
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (671 tests across workspace)
+# Run the full unit test suite (693 tests across workspace)
 cargo test --workspace
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.4.1.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.5.0.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 

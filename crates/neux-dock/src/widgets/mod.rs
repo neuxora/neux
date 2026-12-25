@@ -17,9 +17,11 @@ pub mod shelf;
 pub mod social;
 pub mod sys_pulse;
 pub mod tray_apps;
+pub mod battery;
 pub mod weather;
 pub mod workspace;
 
+use crate::tray_apps::TrayAppEntry;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,7 @@ pub use shelf::{FolderEntry, FolderSortMode, PinnedFolderStack, ShelfItem, Shelf
 pub use social::{SocialAccount, SocialPlatform, SocialWidget};
 pub use sys_pulse::{SysPulseSample, SysPulseWidget};
 pub use tray_apps::TrayAppsWidget;
+pub use battery::BatteryWidget;
 pub use weather::{ForecastDay, WeatherCondition, WeatherSnapshot, WeatherWidget};
 pub use workspace::{WorkspaceInfo, WorkspaceWidget};
 
@@ -116,6 +119,10 @@ pub enum WidgetCommand {
     DetachLyricsPlayer,
     ClearRam,
     RunAutomation(String),
+    /// Left click on an icon of the system tray.
+    ClickTrayIcon(TrayAppEntry),
+    /// Right click on an icon of the system tray.
+    OpenTrayIconMenu(TrayAppEntry),
     Batch(Vec<WidgetCommand>),
 }
 
@@ -306,6 +313,11 @@ pub trait DockWidget: Send {
     fn live_frame_bgra(&self) -> Option<(u64, u32, u32, &[u8])> {
         None
     }
+
+    /// Loudness of the music now playing (`0.0..=1.0`) and the heights of its 3 equalizer bars.
+    fn audio_wave(&self) -> Option<(f32, [f32; 3])> {
+        None
+    }
 }
 
 /// Ordered registry of installed [`DockWidget`] instances.
@@ -327,7 +339,7 @@ impl WidgetRegistry {
         }
     }
 
-    /// Create a registry pre-populated with all 14 built-in Neux Dock widgets in canonical order.
+    /// Create a registry pre-populated with all built-in Neux Dock widgets in canonical order.
     pub fn with_defaults() -> Self {
         let mut reg = Self::new();
         reg.register(Box::new(MediaWidget::default()));
@@ -345,6 +357,7 @@ impl WidgetRegistry {
         reg.register(Box::new(AutomationsWidget::default()));
         reg.register(Box::new(PhotoGifWidget::default()));
         reg.register(Box::new(TrayAppsWidget::default()));
+        reg.register(Box::new(BatteryWidget));
         reg
     }
 
@@ -493,6 +506,13 @@ impl WidgetRegistry {
     pub fn photo_gif_frame(&self) -> Option<(u64, u32, u32, &[u8])> {
         self.get("photo_gif").and_then(|w| w.live_frame_bgra())
     }
+
+    /// The music to draw on the Dock, `None` while nothing plays or it is switched off.
+    pub fn audio_wave(&self, config: &DockWidgetsConfig) -> Option<(f32, [f32; 3])> {
+        self.get("media")
+            .filter(|w| config.audio_wave && w.is_visible(config))
+            .and_then(|w| w.audio_wave())
+    }
 }
 
 #[cfg(test)]
@@ -500,9 +520,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_registers_all_fifteen_builtin_widgets() {
+    fn registry_registers_all_builtin_widgets() {
         let reg = WidgetRegistry::with_defaults();
-        assert_eq!(reg.len(), 15);
+        assert_eq!(reg.len(), 16);
         assert_eq!(
             reg.ids(),
             vec![
@@ -521,6 +541,7 @@ mod tests {
                 "automations",
                 "photo_gif",
                 "tray_apps",
+                "battery",
             ]
         );
     }
@@ -571,7 +592,7 @@ mod tests {
 
         assert!(reg.unregister("social"));
         assert!(!reg.unregister("social"));
-        assert_eq!(reg.len(), 14);
+        assert_eq!(reg.len(), 15);
     }
 
     #[test]

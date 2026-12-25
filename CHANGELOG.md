@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-25
+
+### Added
+
+- **Menu bar along the top edge**: the active app and its menus on the left; tray apps, battery, Wi-Fi, Spotlight, Control Center, and the clock on the right. It works with the Dock off and leaves room for the Notch. Off by default: turn it on in **Settings → Dock → Show menu bar**.
+- The menu bar shows the icon of the active app, and the Neux mark on the desktop. Icons swell while their popup opens, and popups grow out of the item that opened them.
+- **Full-screen Launchpad**: pages of app icons over a blurred desktop, with search on top and page dots below. Folders are Liquid Glass.
+- A battery panel in the menu bar.
+- Switches to hide Calendar and Control Center from the Dock.
+
+### Changed
+
+- **Spotlight** opens as just the search bar, groups results under a Top Hit, ranks apps before settings, shows real icons, and completes the name while you type.
+- Tray icons moved from Control Center to a grid in the menu bar. They pass real clicks to their apps, also with the Dock off.
+- The menu bar and the Dock slide out of the screen for fullscreen apps and back.
+- **Smoother Settings**: scrolling and animations draw one frame per display refresh, and the Notch no longer holds them up.
+
+### Fixed
+
+- The audio-reactive Dock works: a small equalizer on the media icon and a rim that glows with the music.
+- The first scroll in Settings after a pause no longer jumps.
+- Spotlight reliably takes the keyboard focus when it opens.
+
 ## [1.4.1] - 2026-12-25
 
 ### Changed
@@ -302,7 +325,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/neuxora/neux/releases/tag/v1.5.0
+[1.4.1]: https://github.com/neuxora/neux/releases/tag/v1.4.1
 [1.4.0]: https://github.com/neuxora/neux/releases/tag/v1.4.0
 [1.3.2]: https://github.com/neuxora/neux/releases/tag/v1.3.2
 [1.3.1]: https://github.com/neuxora/neux/releases/tag/v1.3.1

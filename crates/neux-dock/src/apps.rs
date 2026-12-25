@@ -209,6 +209,141 @@ pub fn is_window_style_taskbar_eligible(
     true
 }
 
+/// What the menu bar should do with the window now in the foreground.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForegroundKind {
+    /// Our own window, a dialog, or a shell surface: the previous app is still the active one.
+    Keep,
+    Desktop,
+    App,
+}
+
+fn classify_foreground(is_own: bool, class_name: &str, eligible: bool) -> ForegroundKind {
+    if is_own {
+        ForegroundKind::Keep
+    } else if ["Progman", "WorkerW"].iter().any(|c| c.eq_ignore_ascii_case(class_name)) {
+        ForegroundKind::Desktop
+    } else if eligible {
+        ForegroundKind::App
+    } else {
+        ForegroundKind::Keep
+    }
+}
+
+struct ForegroundWindow {
+    pid: u32,
+    title: String,
+    class_name: String,
+    eligible: bool,
+}
+
+/// Store apps all run inside ApplicationFrameHost, so its program says nothing about them.
+fn is_store_frame(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("ApplicationFrameWindow")
+}
+
+/// The active app, as shown in the menu bar.
+pub struct ForegroundApp {
+    last_hwnd: isize,
+    /// The active app's window, 0 on the desktop.
+    window: isize,
+    pids: PidExeCache,
+    names: HashMap<String, String>,
+    current: String,
+    /// What the icon of the active app is read from: its program, or its AppsFolder entry.
+    icon_path: String,
+}
+
+impl Default for ForegroundApp {
+    fn default() -> Self {
+        Self {
+            last_hwnd: 0,
+            window: 0,
+            pids: PidExeCache::default(),
+            names: HashMap::new(),
+            current: "Neux".to_string(),
+            icon_path: String::new(),
+        }
+    }
+}
+
+impl ForegroundApp {
+    /// Look at the foreground window. Unless `force` is set, the same window as last time is not
+    /// examined again.
+    pub fn poll(&mut self, force: bool) -> &str {
+        let hwnd = platform::foreground_hwnd();
+        if hwnd == 0 || (hwnd == self.last_hwnd && !force) {
+            return &self.current;
+        }
+        self.last_hwnd = hwnd;
+        let win = platform::describe_window(hwnd);
+        match classify_foreground(win.pid == std::process::id(), &win.class_name, win.eligible) {
+            ForegroundKind::Keep => {}
+            ForegroundKind::Desktop => {
+                self.window = 0;
+                self.current = "Desktop".to_string();
+            }
+            ForegroundKind::App => {
+                self.window = hwnd;
+                self.icon_path = if is_store_frame(&win.class_name) {
+                    platform::store_app_path(hwnd).unwrap_or_default()
+                } else {
+                    self.pids.resolve_pid(win.pid)
+                };
+                self.current = self.app_name(win);
+            }
+        }
+        &self.current
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.window != 0
+    }
+
+    /// The active app's window and the path its icon comes from, `None` on the desktop.
+    pub fn icon_source(&self) -> Option<(isize, &str)> {
+        self.has_window().then_some((self.window, self.icon_path.as_str()))
+    }
+
+    /// Every window of the active app, the active one first.
+    pub fn windows(&mut self) -> Vec<WindowInfo> {
+        if self.window == 0 {
+            return Vec::new();
+        }
+        windows_of_same_app(platform::enumerate_taskbar_windows(&mut self.pids), self.window)
+    }
+
+    fn app_name(&mut self, win: ForegroundWindow) -> String {
+        if is_store_frame(&win.class_name) {
+            return win.title;
+        }
+        let exe = self.pids.resolve_pid(win.pid);
+        if exe.is_empty() {
+            return win.title;
+        }
+        self.names
+            .entry(exe)
+            .or_insert_with_key(|exe| {
+                platform::file_description(exe).unwrap_or_else(|| display_name_from_path(exe))
+            })
+            .clone()
+    }
+}
+
+/// The windows in `all` that belong to the app of window `active`, that one first. A window whose
+/// program is unknown stands alone, because the caller may close everything returned.
+fn windows_of_same_app(mut all: Vec<WindowInfo>, active: isize) -> Vec<WindowInfo> {
+    let Some(at) = all.iter().position(|w| w.hwnd == active) else {
+        return Vec::new();
+    };
+    let first = all.remove(at);
+    all.retain(|w| {
+        !first.exe_path.is_empty() && w.app_id == first.app_id && w.exe_path == first.exe_path
+    });
+    all.insert(0, first);
+    all
+}
+
 /// Merge pinned application paths and currently running windows into ordered `AppGroup`s.
 ///
 /// Pinned apps stay first in their exact user-configured order; running windows matching
@@ -547,6 +682,15 @@ pub fn minimize_window(hwnd: isize) -> bool {
     platform::minimize_window(hwnd)
 }
 
+/// Whether `hwnd` is maximized, `None` when it cannot be.
+pub fn maximized(hwnd: isize) -> Option<bool> {
+    platform::maximized(hwnd)
+}
+
+pub fn toggle_maximize_window(hwnd: isize) {
+    platform::toggle_maximize_window(hwnd);
+}
+
 /// Politely close `hwnd` via `WM_CLOSE`.
 pub fn close_window(hwnd: isize) -> bool {
     platform::close_window(hwnd)
@@ -568,6 +712,9 @@ mod platform {
     use windows::Win32::Foundation::{CloseHandle, BOOL, HMODULE, HWND, LPARAM, WPARAM};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
     use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -579,8 +726,9 @@ mod platform {
         GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
         IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, ASFW_ANY,
         EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND,
-        EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE,
-        SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+        EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, IsZoomed,
+        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_MAXIMIZEBOX,
     };
 
     static HOOK_DIRTY_FLAG: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
@@ -680,6 +828,99 @@ mod platform {
             )
             .is_ok()
                 && cloaked != 0
+        }
+    }
+
+    pub fn foreground_hwnd() -> isize {
+        unsafe { GetForegroundWindow().0 as isize }
+    }
+
+    pub(super) fn describe_window(raw_hwnd: isize) -> ForegroundWindow {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        unsafe {
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut cls = [0u16; 128];
+            let n = GetClassNameW(hwnd, &mut cls).max(0) as usize;
+            let class_name = String::from_utf16_lossy(&cls[..n]);
+            let mut title = [0u16; 256];
+            let n = GetWindowTextW(hwnd, &mut title).max(0) as usize;
+            let title = String::from_utf16_lossy(&title[..n]);
+            let is_shell = EXCLUDED_SHELL_CLASSES
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&class_name));
+            let has_owner = GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.0.is_null());
+            let eligible = is_window_style_taskbar_eligible(
+                IsWindowVisible(hwnd).as_bool(),
+                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+                has_owner,
+                is_window_cloaked(hwnd),
+                is_shell,
+                !title.is_empty(),
+            );
+            ForegroundWindow {
+                pid,
+                title,
+                class_name,
+                eligible,
+            }
+        }
+    }
+
+    /// The shell path of the Store app in frame window `raw_hwnd`.
+    pub fn store_app_path(raw_hwnd: isize) -> Option<String> {
+        use windows::core::GUID;
+        use windows::Win32::UI::Shell::PropertiesSystem::{
+            IPropertyStore, SHGetPropertyStoreForWindow, PROPERTYKEY,
+        };
+        // PKEY_AppUserModel_ID
+        let key = PROPERTYKEY {
+            fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+            pid: 5,
+        };
+        let id = unsafe {
+            let store: IPropertyStore =
+                SHGetPropertyStoreForWindow(HWND(raw_hwnd as *mut c_void)).ok()?;
+            store.GetValue(&key).ok()?.to_string()
+        };
+        (!id.is_empty()).then(|| format!("shell:AppsFolder\\{id}"))
+    }
+
+    /// The name an executable gives itself ("Google Chrome" for `chrome.exe`).
+    pub fn file_description(exe: &str) -> Option<String> {
+        let path: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let size = GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None);
+            if size == 0 {
+                return None;
+            }
+            let mut data = vec![0u8; size as usize];
+            GetFileVersionInfoW(PCWSTR(path.as_ptr()), 0, size, data.as_mut_ptr() as *mut c_void)
+                .ok()?;
+            // Length is in bytes for the translation table and in characters for strings.
+            let query = |key: &str| -> Option<(*const u16, usize)> {
+                let key: Vec<u16> = key.encode_utf16().chain(std::iter::once(0)).collect();
+                let mut ptr: *mut c_void = std::ptr::null_mut();
+                let mut len = 0u32;
+                let ok = VerQueryValueW(
+                    data.as_ptr() as *const c_void,
+                    PCWSTR(key.as_ptr()),
+                    &mut ptr,
+                    &mut len,
+                );
+                (ok.as_bool() && !ptr.is_null() && len > 0)
+                    .then_some((ptr as *const u16, len as usize))
+            };
+            let (langs, bytes) = query("\\VarFileInfo\\Translation")?;
+            if bytes < 4 {
+                return None;
+            }
+            let (lang, page) = (langs.read_unaligned(), langs.add(1).read_unaligned());
+            let (text, len) =
+                query(&format!("\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription"))?;
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            let text = text.trim_end_matches('\0').trim();
+            (!text.is_empty()).then(|| text.to_string())
         }
     }
 
@@ -791,6 +1032,25 @@ mod platform {
         }
     }
 
+    pub fn maximized(raw_hwnd: isize) -> Option<bool> {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        unsafe {
+            let zoomed = IsZoomed(hwnd).as_bool();
+            let can = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0;
+            (zoomed || can).then_some(zoomed)
+        }
+    }
+
+    pub fn toggle_maximize_window(raw_hwnd: isize) {
+        let Some(zoomed) = maximized(raw_hwnd) else {
+            return;
+        };
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+        }
+    }
+
     pub fn close_window(raw_hwnd: isize) -> bool {
         let hwnd = HWND(raw_hwnd as *mut c_void);
         unsafe {
@@ -839,6 +1099,23 @@ mod platform {
     pub fn query_process_exe_path(_pid: u32) -> Option<String> {
         None
     }
+    pub fn foreground_hwnd() -> isize {
+        0
+    }
+    pub(super) fn describe_window(_hwnd: isize) -> ForegroundWindow {
+        ForegroundWindow {
+            pid: 0,
+            title: String::new(),
+            class_name: String::new(),
+            eligible: false,
+        }
+    }
+    pub fn store_app_path(_hwnd: isize) -> Option<String> {
+        None
+    }
+    pub fn file_description(_exe: &str) -> Option<String> {
+        None
+    }
     pub fn enumerate_taskbar_windows(_cache: &mut PidExeCache) -> Vec<WindowInfo> {
         Vec::new()
     }
@@ -848,6 +1125,10 @@ mod platform {
     pub fn minimize_window(_hwnd: isize) -> bool {
         false
     }
+    pub fn maximized(_hwnd: isize) -> Option<bool> {
+        None
+    }
+    pub fn toggle_maximize_window(_hwnd: isize) {}
     pub fn close_window(_hwnd: isize) -> bool {
         false
     }
@@ -873,6 +1154,56 @@ mod tests {
             is_uwp: false,
             monitor_handle: 1,
         }
+    }
+
+    #[test]
+    fn only_windows_of_the_active_app_are_grouped() {
+        let win = |hwnd: isize, exe: &str| WindowInfo {
+            hwnd,
+            pid: 1,
+            title: "t".into(),
+            class_name: String::new(),
+            exe_path: exe.into(),
+            app_id: normalize_app_id(exe),
+            is_minimized: false,
+            is_focused: false,
+            is_uwp: false,
+            monitor_handle: 0,
+        };
+        let all = vec![
+            win(1, "C:\\a\\app.exe"),
+            win(2, ""),
+            win(3, "C:\\b\\app.exe"),
+            win(4, ""),
+            win(5, "C:\\a\\app.exe"),
+        ];
+        let of = |active| -> Vec<isize> {
+            windows_of_same_app(all.clone(), active).iter().map(|w| w.hwnd).collect()
+        };
+        assert_eq!(of(5), [5, 1]);
+        // An unknown program must not take the other unknown ones with it.
+        assert_eq!(of(4), [4]);
+        assert!(of(9).is_empty());
+    }
+
+    #[test]
+    fn foreground_keeps_the_app_behind_our_windows_dialogs_and_start() {
+        use ForegroundKind::*;
+        assert_eq!(classify_foreground(true, "NeuxSettings", true), Keep);
+        assert_eq!(classify_foreground(false, "Progman", false), Desktop);
+        assert_eq!(classify_foreground(false, "WorkerW", false), Desktop);
+        assert_eq!(classify_foreground(false, "Windows.UI.Core.CoreWindow", false), Keep);
+        assert_eq!(classify_foreground(false, "#32770", false), Keep);
+        assert_eq!(classify_foreground(false, "Chrome_WidgetWin_1", true), App);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_description_names_a_system_app() {
+        let dir = std::env::var("SystemRoot").unwrap();
+        let name = platform::file_description(&format!("{dir}\\explorer.exe"));
+        assert!(name.is_some_and(|n| n.len() > 3 && !n.contains('\0')));
+        assert_eq!(platform::file_description("C:\\no\\such.exe"), None);
     }
 
     #[test]

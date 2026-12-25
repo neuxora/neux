@@ -1,5 +1,13 @@
 use super::*;
 use super::dragdrop::{set_dragging_out, OverlayDropTarget};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Threading::{
+    CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE,
+    TIMER_ALL_ACCESS,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT, WM_PAINT,
+};
 
 fn crash_log_path(
     dir: &std::path::Path,
@@ -563,8 +571,11 @@ pub fn run() -> Result<(), String> {
 
         // Hybrid 0%-CPU-idle / native-refresh-rate DWM VSync message loop:
         // - Idle: blocks on GetMessageW (0% CPU)
-        // - Animating: drains PeekMessageW without input starvation, then renders 1 VSync-paced frame
+        // - Animating: drains PeekMessageW without input starvation, renders 1 VSync-paced frame when
+        //   it is due, and waits for the next one without holding up the other windows of this thread
         let mut msg = MSG::default();
+        let frame_timer = FrameTimer::new();
+        let mut next_frame = Instant::now();
         loop {
             let animating = APP.with(|cell| {
                 let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -584,13 +595,20 @@ pub fn run() -> Result<(), String> {
                         quit = true;
                         break;
                     }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+                    dispatch(&msg);
+                    // A window that repaints itself nonstop must not keep the Notch from its frame.
+                    if msg.message == WM_PAINT {
+                        break;
+                    }
                 }
                 if quit {
                     break;
                 }
                 let t0 = Instant::now();
+                if t0 < next_frame {
+                    frame_timer.wait(next_frame - t0);
+                    continue;
+                }
                 let interval = APP.with(|cell| {
                     let mut borrow = cell.try_borrow_mut().ok()?;
                     let app = borrow.as_mut().filter(|app| app.anim_timer_active)?;
@@ -598,15 +616,12 @@ pub fn run() -> Result<(), String> {
                     app.render_frame();
                     Some(app.frame_interval())
                 });
-                if let Some(rem) = interval.and_then(|i| i.checked_sub(t0.elapsed())) {
-                    std::thread::sleep(rem);
-                }
+                next_frame = t0 + interval.unwrap_or_default();
             } else {
                 if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                     break;
                 }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                dispatch(&msg);
             }
         }
 
@@ -629,6 +644,65 @@ pub fn run() -> Result<(), String> {
         OleUninitialize();
         CoUninitialize();
         Ok(())
+    }
+}
+
+pub(super) unsafe fn dispatch(msg: &MSG) {
+    let _ = TranslateMessage(msg);
+    DispatchMessageW(msg);
+    // Windows hands out WM_TIMER only when no WM_PAINT is pending, so an animated window would stop every timer.
+    if msg.message == WM_PAINT {
+        let mut timer = MSG::default();
+        if PeekMessageW(&mut timer, HWND::default(), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+            if timer.message == WM_QUIT {
+                // WM_QUIT passes every filter; put it back for the main loop.
+                PostQuitMessage(timer.wParam.0 as i32);
+            } else {
+                DispatchMessageW(&timer);
+            }
+        }
+    }
+}
+
+/// Waits for the next frame with sub-millisecond precision, or until a message arrives.
+pub(super) struct FrameTimer(Option<HANDLE>);
+
+impl FrameTimer {
+    pub(super) fn new() -> Self {
+        Self(
+            unsafe {
+                CreateWaitableTimerExW(
+                    None,
+                    windows::core::PCWSTR::null(),
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS.0,
+                )
+            }
+            .ok(),
+        )
+    }
+
+    pub(super) fn wait(&self, time: std::time::Duration) {
+        // Negative = relative, in units of 100 ns.
+        let due = -(time.as_nanos() as i64 / 100).max(1);
+        unsafe {
+            let timer = self
+                .0
+                .filter(|&t| SetWaitableTimer(t, &due, 0, None, None, false).is_ok());
+            let (handles, ms) = match &timer {
+                Some(t) => (Some(std::slice::from_ref(t)), INFINITE),
+                None => (None, time.as_millis() as u32 + 1),
+            };
+            let _ = MsgWaitForMultipleObjectsEx(handles, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+    }
+}
+
+impl Drop for FrameTimer {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            let _ = unsafe { CloseHandle(t) };
+        }
     }
 }
 
