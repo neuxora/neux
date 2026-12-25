@@ -1,8 +1,11 @@
-//! F4 Music pulse: WASAPI shared-mode loopback on the default render endpoint.
+//! F4 Music pulse: the peak meter of the default render endpoint.
 //!
-//! A dedicated MTA thread captures only while the shared `active` flag is set (main sets it while
-//! media plays). Each ~20 ms tick it computes the block RMS, runs it through [`Pulse`] (envelope
-//! follower + onset detector) and posts `AppEvent::AudioLevel` at <= 30 Hz.
+//! A dedicated MTA thread reads the meter only while the shared `active` flag is set (main sets it
+//! while media plays). Each ~20 ms tick it runs the peak through [`Pulse`] (envelope follower +
+//! onset detector) and posts `AppEvent::AudioLevel` at <= 30 Hz.
+//!
+//! It is the meter and not a WASAPI loopback stream, because some audio drivers hand out a loopback
+//! that is all zeros while music plays.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -10,8 +13,8 @@ use std::time::Duration;
 
 use crate::platform::events::{AppEvent, EventBus};
 
-/// Shared active gate for the WASAPI loopback capture thread.
-/// Steady-state per-frame updates are lock-free; when inactive the capture thread parks on a
+/// Shared active gate for the metering thread.
+/// Steady-state per-frame updates are lock-free; when inactive the thread parks on a
 /// `Condvar` (0 wakeups while media is paused/stopped).
 #[derive(Default)]
 pub struct AudioPulseGate {
@@ -57,18 +60,10 @@ impl AudioPulseGate {
     }
 }
 
-/// Root-mean-square of a block of samples (0 for an empty block).
-pub fn rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
-}
-
-/// Convert little-endian 16-bit PCM to `-1..1` floats.
-pub fn i16_to_f32(pcm: &[i16], out: &mut Vec<f32>) {
-    out.clear();
-    out.extend(pcm.iter().map(|&s| s as f32 / 32768.0));
+/// Loudness of a meter peak. Mastered music keeps its peaks between about 0.5 and 1, so the power
+/// spreads them out until the beat shows.
+fn loudness(peak: f32) -> f32 {
+    peak.clamp(0.0, 1.0).powi(4)
 }
 
 const ATTACK_S: f32 = 0.015;
@@ -94,7 +89,7 @@ pub struct Pulse {
 }
 
 impl Pulse {
-    /// Feed one block RMS covering `dt` seconds; returns `(level 0..1, onset)`.
+    /// Feed the loudness of a block covering `dt` seconds; returns `(level 0..1, onset)`.
     pub fn step(&mut self, x: f32, dt: f32) -> (f32, bool) {
         let dt = dt.max(1e-3);
         let tau = if x > self.env { ATTACK_S } else { RELEASE_S };
@@ -116,7 +111,7 @@ impl Pulse {
     }
 }
 
-/// Start the capture thread. It parks (0 wakeups, no audio client held) while `gate` is inactive.
+/// Start the metering thread. It parks (0 wakeups, no meter held) while `gate` is inactive.
 #[cfg(windows)]
 pub fn spawn(bus: EventBus, gate: Arc<AudioPulseGate>) {
     let _ = std::thread::Builder::new()
@@ -135,8 +130,8 @@ unsafe fn thread_main(bus: EventBus, gate: Arc<AudioPulseGate>) {
         if !gate.is_active() {
             continue;
         }
-        if capture_session(&bus, &gate).is_err() && gate.is_active() {
-            // Device removed / format error: retry after a second while still active.
+        if meter_session(&bus, &gate).is_err() && gate.is_active() {
+            // Device removed: retry after a second while still active.
             std::thread::sleep(Duration::from_secs(1));
         }
     }
@@ -156,78 +151,33 @@ unsafe fn default_endpoint_id() -> windows::core::Result<(windows::Win32::Media:
     Ok((dev, id))
 }
 
-/// One capture session; returns Ok when `gate` dropped, Err on any device problem.
+/// One session on the current endpoint; returns Ok when `gate` dropped or the endpoint changed, Err
+/// on any device problem.
 #[cfg(windows)]
-unsafe fn capture_session(bus: &EventBus, gate: &AudioPulseGate) -> windows::core::Result<()> {
+unsafe fn meter_session(bus: &EventBus, gate: &AudioPulseGate) -> windows::core::Result<()> {
     use std::time::Instant;
-    use windows::Win32::Media::Audio::{
-        IAudioCaptureClient, IAudioClient, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK,
-    };
-    use windows::Win32::System::Com::{CoTaskMemFree, CLSCTX_ALL};
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    use windows::Win32::System::Com::CLSCTX_ALL;
 
     let (dev, dev_id) = default_endpoint_id()?;
-    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
-    let fmt = client.GetMixFormat()?;
-    let bits = std::ptr::addr_of!((*fmt).wBitsPerSample).read_unaligned();
-    let channels = std::ptr::addr_of!((*fmt).nChannels).read_unaligned().max(1) as usize;
-    let init = client.Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK,
-        2_000_000, // 200 ms buffer, in 100 ns units
-        0,
-        fmt,
-        None,
-    );
-    CoTaskMemFree(Some(fmt as *const _));
-    init?;
-    if bits != 32 && bits != 16 {
-        return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
-    }
-    let capture: IAudioCaptureClient = client.GetService()?;
-    client.Start()?;
+    let meter: IAudioMeterInformation = dev.Activate(CLSCTX_ALL, None)?;
 
     let mut pulse = Pulse::default();
-    let mut conv: Vec<f32> = Vec::new();
     let mut last = Instant::now();
     let mut last_post = Instant::now();
     let mut last_dev_check = Instant::now();
     let mut result = Ok(());
-    'run: while gate.is_active() {
+    while gate.is_active() {
         std::thread::sleep(Duration::from_millis(20));
-        let (mut sum_sq, mut n) = (0.0f64, 0usize);
-        loop {
-            let frames = match capture.GetNextPacketSize() {
-                Ok(f) => f,
-                Err(e) => {
-                    result = Err(e);
-                    break 'run;
-                }
-            };
-            if frames == 0 {
+        let peak = match meter.GetPeakValue() {
+            Ok(p) => p,
+            Err(e) => {
+                result = Err(e);
                 break;
             }
-            let (mut data, mut got, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
-            if let Err(e) = capture.GetBuffer(&mut data, &mut got, &mut flags, None, None) {
-                result = Err(e);
-                break 'run;
-            }
-            let count = got as usize * channels;
-            if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) == 0 && !data.is_null() {
-                let block: &[f32] = if bits == 32 {
-                    std::slice::from_raw_parts(data as *const f32, count)
-                } else {
-                    i16_to_f32(std::slice::from_raw_parts(data as *const i16, count), &mut conv);
-                    &conv
-                };
-                sum_sq += block.iter().map(|s| (*s as f64) * (*s as f64)).sum::<f64>();
-            }
-            n += count;
-            let _ = capture.ReleaseBuffer(got);
-        }
-        let x = if n > 0 { (sum_sq / n as f64).sqrt() as f32 } else { 0.0 };
+        };
         let now = Instant::now();
-        let (level, onset) = pulse.step(x, now.duration_since(last).as_secs_f32());
+        let (level, onset) = pulse.step(loudness(peak), now.duration_since(last).as_secs_f32());
         last = now;
         if now.duration_since(last_post) >= Duration::from_millis(33) {
             last_post = now;
@@ -241,7 +191,6 @@ unsafe fn capture_session(bus: &EventBus, gate: &AudioPulseGate) -> windows::cor
             }
         }
     }
-    let _ = client.Stop();
     bus.emit(AppEvent::AudioLevel { level: 0.0, onset: false });
     result
 }
@@ -273,12 +222,16 @@ mod tests {
     }
 
     #[test]
-    fn rms_of_known_blocks() {
-        assert_eq!(rms(&[]), 0.0);
-        assert!((rms(&[0.5, -0.5, 0.5, -0.5]) - 0.5).abs() < 1e-6);
-        let mut v = Vec::new();
-        i16_to_f32(&[16384, -16384], &mut v);
-        assert!((rms(&v) - 0.5).abs() < 1e-4);
+    fn loud_music_still_moves_the_level() {
+        // Peaks of a loud song: a beat of 0.99 every 400 ms over 0.6.
+        let mut p = Pulse::default();
+        let levels: Vec<f32> = (0..200)
+            .map(|i| p.step(loudness(if i % 20 < 3 { 0.99 } else { 0.6 }), 0.02).0)
+            .skip(100)
+            .collect();
+        let max = levels.iter().copied().fold(0.0, f32::max);
+        let min = levels.iter().copied().fold(1.0, f32::min);
+        assert!(max > 0.8 && min < 0.4, "{min}..{max}");
     }
 
     #[test]

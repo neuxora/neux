@@ -266,7 +266,7 @@ struct AppState {
     sys_pulse_sampler: crate::services::sys_pulse::SysPulseSampler,
     sys_pulse: crate::services::sys_pulse::SystemPulse,
     /// F8: mascot is happy until this instant (Pomodoro phase done / water goal first reached).
-    /// F4: last loopback level and the Condvar gate for the capture thread.
+    /// F4: last output level and the Condvar gate for the metering thread.
     audio_level: f32,
     audio_pulse_gate: Arc<crate::platform::audio_pulse::AudioPulseGate>,
     happy_until: Option<Instant>,

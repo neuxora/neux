@@ -500,6 +500,15 @@ impl DockApp {
                 dock_layout.corner_radius * mon_scale,
             );
             glass_params.time = elapsed_secs;
+            // The rim of the glass glows with the music, in the color of the album.
+            let audio_wave = self.widgets.audio_wave(&self.config.widgets);
+            if let Some((level, _)) = audio_wave {
+                glass_params.audio_level = level;
+                if !self.media_ambient_palette.is_monochrome {
+                    glass_params.accent_rgba[..3]
+                        .copy_from_slice(&self.media_ambient_palette.accent[..3]);
+                }
+            }
             glass_params.cursor_pos = ms
                 .cursor_local_logical
                 .map(|[cx, cy]| [cx * mon_scale, cy * mon_scale])
@@ -718,6 +727,9 @@ impl DockApp {
                                 }
                                 let q = UiQuad::textured([vx, vy], [vw, vh], [0.0, 0.0], [1.0, 1.0], 0.0);
                                 icon_text_batches.push(UiDrawBatch::textured(bmp.tex_id, vec![q]));
+                            }
+                            if let Some((_, bars)) = audio_wave {
+                                overlay_solid_quads.extend(eq_badge_quads([vx, vy, vw, vh], bars));
                             }
                         } else if wid == "photo_gif" {
                             if let Some((frame_key, pw, ph, bgra)) = self.widgets.photo_gif_frame() {
@@ -1021,6 +1033,23 @@ impl DockApp {
             Duration::from_millis(250) // 4 Hz idle (wakes instantly on any Win32 input/event)
         }
     }
+}
+
+/// A small equalizer on a dark badge in the lower right corner of the media tile.
+fn eq_badge_quads([x, y, w, h]: [f32; 4], bars: [f32; 3]) -> Vec<UiQuad> {
+    let tile = w.min(h);
+    let size = tile * 0.42;
+    let at = [x + tile - size - tile * 0.12, y + tile - size - tile * 0.12];
+    let mut quads = vec![UiQuad::solid(at, [size, size], [0.0, 0.0, 0.0, 0.55], size * 0.3)];
+    let bar_w = size * 0.16;
+    for (i, height) in bars.into_iter().enumerate() {
+        let bar_h = size * 0.68 * height;
+        let mid = at[0] + size * (0.5 + (i as f32 - 1.0) * 0.26);
+        let top = at[1] + (size - bar_h) * 0.5;
+        let white = [1.0, 1.0, 1.0, 0.96];
+        quads.push(UiQuad::solid([mid - bar_w * 0.5, top], [bar_w, bar_h], white, bar_w * 0.5));
+    }
+    quads
 }
 
 fn snapshot_trigger_path() -> PathBuf {

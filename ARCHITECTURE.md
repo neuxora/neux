@@ -25,7 +25,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 | `events.rs` | `AppEvent` (including `from_command` for CLI commands), `EventBus`, `OverlayRuntimeState`, `TrayCommand`, `PreviewKind`, `WM_APP_WAKE` / `WM_APP_TRAY`. |
 | `media.rs` | SMTC (`GlobalSystemMediaTransportControlsSessionManager`) watcher, transport controls, and album-art cache. |
 | `audio_devices.rs` | WASAPI output device enumeration and default endpoint switching. |
-| `audio_pulse.rs` | WASAPI shared-mode loopback RMS envelope for Music Pulse. |
+| `audio_pulse.rs` | Output device peak meter envelope for Music Pulse. |
 | `system_hud.rs` | Volume, brightness, Caps Lock, and input-language HUD watchers; battery, Wi-Fi, Bluetooth, and prayer card payloads. |
 | `windows_osd.rs` | Windows native volume/brightness OSD suppression and direct WASAPI volume control. |
 | `input_hook.rs` | Global hotkeys (`Ctrl+Alt+Space`, `Ctrl+Alt+T`, Spotlight) and `WH_KEYBOARD_LL` listener for volume keys and HUDs. |

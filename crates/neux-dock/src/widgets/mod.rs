@@ -313,6 +313,11 @@ pub trait DockWidget: Send {
     fn live_frame_bgra(&self) -> Option<(u64, u32, u32, &[u8])> {
         None
     }
+
+    /// Loudness of the music now playing (`0.0..=1.0`) and the heights of its 3 equalizer bars.
+    fn audio_wave(&self) -> Option<(f32, [f32; 3])> {
+        None
+    }
 }
 
 /// Ordered registry of installed [`DockWidget`] instances.
@@ -500,6 +505,13 @@ impl WidgetRegistry {
     /// Return the current live BGRA8 frame from the `photo_gif` widget, if loaded.
     pub fn photo_gif_frame(&self) -> Option<(u64, u32, u32, &[u8])> {
         self.get("photo_gif").and_then(|w| w.live_frame_bgra())
+    }
+
+    /// The music to draw on the Dock, `None` while nothing plays or it is switched off.
+    pub fn audio_wave(&self, config: &DockWidgetsConfig) -> Option<(f32, [f32; 3])> {
+        self.get("media")
+            .filter(|w| config.audio_wave && w.is_visible(config))
+            .and_then(|w| w.audio_wave())
     }
 }
 

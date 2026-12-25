@@ -140,7 +140,7 @@ pub enum AppEvent {
     AskChunk { id: u64, delta: String },
     /// Live system telemetry snapshot (CPU / RAM / Network).
     SysPulseUpdated(crate::services::sys_pulse::SystemPulse),
-    /// F4 music pulse: loopback level (0..1) and onset flag, <= 30 Hz while capturing.
+    /// F4 music pulse: output level (0..1) and onset flag, <= 30 Hz while metering.
     AudioLevel { level: f32, onset: bool },
     /// F1: apps currently using the microphone / webcam (None = idle).
     PrivacyChanged { mic: Option<String>, cam: Option<String> },
