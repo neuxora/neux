@@ -298,6 +298,8 @@ struct DockApp {
     popup_anchor_monitor: Option<MonitorDescriptor>,
     popup_anchor_ctx: Option<(PopupRect, PopupRect)>,
     popup_dragging_left: bool,
+    /// The tray icon clicked last. The panel stays open for a moment, for a double click.
+    tray_click: Option<(String, Instant)>,
     widget_drag: Option<(isize, String, [f32; 2], bool)>,
     current_workspace_index: usize,
     active_preview: Option<ActiveInDockPreview>,

@@ -41,6 +41,7 @@ impl DockApp {
         let Some(gpu) = self.gpu.clone() else {
             return;
         };
+        self.tick_tray_click();
         // Lyrics can arrive, or go with the next song, while the player is open.
         if matches!(self.popups.active_kind(), Some(PopupKind::Widget(w)) if w == "media") {
             self.fit_widget_popup("media".to_string());
@@ -697,6 +698,15 @@ impl DockApp {
             return;
         };
         dl.add_glass_rims(&popup_theme);
+        if pw.kind == PopupKind::Spotlight {
+            let sp = &self.popups.state().spotlight;
+            // Measured with a closing dot so that a trailing space counts.
+            let style = TextStyle::new(crate::popups::type_scale::LARGE * scale);
+            let width = self.text_rasterizer.as_mut().map_or(0.0, |r| {
+                r.measure(&format!("{}.", sp.query), &style).0 - r.measure(".", &style).0
+            });
+            sp.push_caret(&mut dl, &popup_theme, width / scale);
+        }
 
         let is_media_popup =
             matches!(self.popups.active_kind(), Some(PopupKind::Widget(wid)) if wid == "media");

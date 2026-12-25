@@ -1,4 +1,6 @@
 use super::*;
+use crate::tray_apps::TrayAppEntry;
+use crate::tray_host::TrayClick;
 
 impl DockApp {
     pub(super) fn execute_switcher_action(&mut self, action: SwitcherAction) {
@@ -119,16 +121,12 @@ impl DockApp {
                         uid,
                         callback_msg,
                         version,
-                        false,
+                        TrayClick::Left,
                     ) {
                         return;
                     }
                 }
                 let _ = crate::tray_apps::activate_tray_app(pid, &exe_path);
-            }
-            PopupAction::OpenWindowsTray => {
-                diag_log("POPUP_ACTION OpenWindowsTray");
-                let _ = crate::tray_apps::open_native_windows_tray_overflow();
             }
             PopupAction::EndTask { pid, exe_path } => {
                 diag_log(&format!(
@@ -241,6 +239,12 @@ impl DockApp {
                     );
                 }
             }
+            PopupAction::CloseAppWindows(hwnds) => {
+                for hwnd in hwnds {
+                    crate::apps::close_window(hwnd);
+                }
+            }
+            PopupAction::ToggleMaximizeWindow(hwnd) => crate::apps::toggle_maximize_window(hwnd),
             PopupAction::ToggleAutoHide => {
                 self.config.auto_hide = !self.config.auto_hide;
                 if let Some(cb) = &self.callbacks.on_config_changed {
@@ -271,7 +275,8 @@ impl DockApp {
             }
             PopupAction::OpenWindowsSettings(uri) => {
                 diag_log(&format!("POPUP_ACTION OpenWindowsSettings uri={uri}"));
-                os_actions::open_ms_settings(&uri);
+                // Starting Settings can take a second, and the Dock should not wait for it.
+                std::thread::spawn(move || os_actions::open_ms_settings(&uri));
             }
             PopupAction::RefreshWifiNetworks => {
                 let (tx, rx) = mpsc::channel();
@@ -575,6 +580,8 @@ impl DockApp {
                 let trimmed = os_actions::clear_ram_working_sets();
                 diag_log(&format!("WIDGET_CMD ClearRam trimmed={trimmed}"));
             }
+            WidgetCommand::ClickTrayIcon(app) => self.click_tray_icon(app),
+            WidgetCommand::OpenTrayIconMenu(app) => self.open_tray_icon_menu(app, at),
             WidgetCommand::Batch(cmds) => {
                 for c in cmds {
                     self.execute_widget_command(c, at.clone());
@@ -582,6 +589,71 @@ impl DockApp {
             }
         }
     }
+
+    /// Pass a left click on to the app; a second one in time is a double click, like in Windows.
+    fn click_tray_icon(&mut self, app: TrayAppEntry) {
+        diag_log(&format!("TRAY click id={} hwnd={}", app.id, app.tray_hwnd));
+        let last = self.tray_click.take();
+        if !crate::tray_apps::can_send_tray_icon_click(app.tray_hwnd, app.callback_msg) {
+            self.popups.close_at(Instant::now());
+            let _ = crate::tray_apps::activate_tray_app(app.pid, &app.exe_path);
+            return;
+        }
+        let double = last.is_some_and(|(id, at)| id == app.id && at.elapsed() < double_click_time());
+        if !double {
+            // Set first: the click takes the focus from the panel, which would close it.
+            self.tray_click = Some((app.id.clone(), Instant::now()));
+        }
+        let kind = if double { TrayClick::Double } else { TrayClick::Left };
+        let (hwnd, msg) = (app.tray_hwnd, app.callback_msg);
+        crate::tray_apps::send_tray_icon_click(hwnd, app.pid, app.uid, msg, app.version, kind);
+        if double {
+            self.popups.close_at(Instant::now());
+        }
+    }
+
+    /// Close the tray panel once a click on one of its icons can no longer become a double click.
+    pub(super) fn tick_tray_click(&mut self) {
+        if self.tray_click.as_ref().is_some_and(|(_, at)| at.elapsed() >= double_click_time()) {
+            self.tray_click = None;
+            if matches!(self.popups.active_kind(), Some(PopupKind::Widget(w)) if w == "tray_apps") {
+                self.popups.close_at(Instant::now());
+            }
+        }
+    }
+
+    /// Open the app's own menu, or ours when the app cannot be reached.
+    fn open_tray_icon_menu(&mut self, app: TrayAppEntry, at: Option<PopupAt>) {
+        diag_log(&format!("TRAY menu id={} hwnd={}", app.id, app.tray_hwnd));
+        self.tray_click = None;
+        let (hwnd, msg) = (app.tray_hwnd, app.callback_msg);
+        if crate::tray_apps::can_send_tray_icon_click(hwnd, msg) {
+            // Hand over the foreground and close the panel first: closing it later would take the
+            // focus back and dismiss the menu.
+            crate::tray_apps::prepare_tray_icon_foreground(hwnd, app.pid);
+            self.popups.close_at(Instant::now());
+            self.popup_window = None;
+            let kind = TrayClick::Right;
+            if crate::tray_apps::send_tray_icon_click(hwnd, app.pid, app.uid, msg, app.version, kind) {
+                return;
+            }
+        }
+        if let Some(at) = at {
+            self.popups.state_mut().context_menu.open_for_target(
+                crate::popups::ContextMenuTarget::TrayApp {
+                    pid: app.pid,
+                    name: app.name,
+                    exe_path: app.exe_path,
+                },
+            );
+            self.toggle_popup(PopupKind::ContextMenu, at);
+        }
+    }
+}
+
+fn double_click_time() -> Duration {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+    Duration::from_millis(unsafe { GetDoubleClickTime() } as u64)
 }
 
 #[cfg(windows)]

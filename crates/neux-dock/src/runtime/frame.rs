@@ -153,10 +153,14 @@ impl DockApp {
         let any_edge_wake = all_hidden
             && self.config.auto_hide
             && self.surfaces.values().any(|s| !s.fullscreen_hidden && touches_edge(s));
+        // Without auto-hide the Dock comes back by itself once the fullscreen window is gone.
+        let comes_back =
+            !self.config.auto_hide && self.surfaces.values().any(|s| !s.fullscreen_hidden);
         // Zero-allocation fast path when every dock surface is hidden (fullscreen or auto-hidden)
         // and no popup/switcher/genie/edge-wake is active.
         if all_hidden
             && !any_edge_wake
+            && !comes_back
             && self.detached_media.is_none()
             && self.switcher_window.is_none()
             && genie_frames.is_empty()
@@ -448,7 +452,8 @@ impl DockApp {
                 }
             }
 
-            if ms.fullscreen_hidden || ms.hide_progress >= 0.99 {
+            // Drawn until it is out of sight, also for a fullscreen window: the last frame stays.
+            if ms.hide_progress >= 0.99 {
                 continue;
             }
 
@@ -936,6 +941,9 @@ impl DockApp {
     }
 
     pub(super) fn next_frame_delay(&self) -> Duration {
+        if self.menu_bars.is_sliding() {
+            return Duration::from_millis(8);
+        }
         if !self.wants_frames() {
             return Duration::from_millis(250);
         }

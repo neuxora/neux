@@ -240,6 +240,8 @@ struct ForegroundWindow {
 /// Name of the active app, as shown in the menu bar.
 pub struct ForegroundApp {
     last_hwnd: isize,
+    /// The active app's window, 0 on the desktop.
+    window: isize,
     pids: PidExeCache,
     names: HashMap<String, String>,
     current: String,
@@ -249,6 +251,7 @@ impl Default for ForegroundApp {
     fn default() -> Self {
         Self {
             last_hwnd: 0,
+            window: 0,
             pids: PidExeCache::default(),
             names: HashMap::new(),
             current: "Neux".to_string(),
@@ -268,10 +271,28 @@ impl ForegroundApp {
         let win = platform::describe_window(hwnd);
         match classify_foreground(win.pid == std::process::id(), &win.class_name, win.eligible) {
             ForegroundKind::Keep => {}
-            ForegroundKind::Desktop => self.current = "Desktop".to_string(),
-            ForegroundKind::App => self.current = self.app_name(win),
+            ForegroundKind::Desktop => {
+                self.window = 0;
+                self.current = "Desktop".to_string();
+            }
+            ForegroundKind::App => {
+                self.window = hwnd;
+                self.current = self.app_name(win);
+            }
         }
         &self.current
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.window != 0
+    }
+
+    /// Every window of the active app, the active one first.
+    pub fn windows(&mut self) -> Vec<WindowInfo> {
+        if self.window == 0 {
+            return Vec::new();
+        }
+        windows_of_same_app(platform::enumerate_taskbar_windows(&mut self.pids), self.window)
     }
 
     fn app_name(&mut self, win: ForegroundWindow) -> String {
@@ -290,6 +311,20 @@ impl ForegroundApp {
             })
             .clone()
     }
+}
+
+/// The windows in `all` that belong to the app of window `active`, that one first. A window whose
+/// program is unknown stands alone, because the caller may close everything returned.
+fn windows_of_same_app(mut all: Vec<WindowInfo>, active: isize) -> Vec<WindowInfo> {
+    let Some(at) = all.iter().position(|w| w.hwnd == active) else {
+        return Vec::new();
+    };
+    let first = all.remove(at);
+    all.retain(|w| {
+        !first.exe_path.is_empty() && w.app_id == first.app_id && w.exe_path == first.exe_path
+    });
+    all.insert(0, first);
+    all
 }
 
 /// Merge pinned application paths and currently running windows into ordered `AppGroup`s.
@@ -630,6 +665,15 @@ pub fn minimize_window(hwnd: isize) -> bool {
     platform::minimize_window(hwnd)
 }
 
+/// Whether `hwnd` is maximized, `None` when it cannot be.
+pub fn maximized(hwnd: isize) -> Option<bool> {
+    platform::maximized(hwnd)
+}
+
+pub fn toggle_maximize_window(hwnd: isize) {
+    platform::toggle_maximize_window(hwnd);
+}
+
 /// Politely close `hwnd` via `WM_CLOSE`.
 pub fn close_window(hwnd: isize) -> bool {
     platform::close_window(hwnd)
@@ -665,8 +709,9 @@ mod platform {
         GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
         IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, ASFW_ANY,
         EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND,
-        EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE,
-        SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+        EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, IsZoomed,
+        SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_MAXIMIZEBOX,
     };
 
     static HOOK_DIRTY_FLAG: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
@@ -951,6 +996,25 @@ mod platform {
         }
     }
 
+    pub fn maximized(raw_hwnd: isize) -> Option<bool> {
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        unsafe {
+            let zoomed = IsZoomed(hwnd).as_bool();
+            let can = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0;
+            (zoomed || can).then_some(zoomed)
+        }
+    }
+
+    pub fn toggle_maximize_window(raw_hwnd: isize) {
+        let Some(zoomed) = maximized(raw_hwnd) else {
+            return;
+        };
+        let hwnd = HWND(raw_hwnd as *mut c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+        }
+    }
+
     pub fn close_window(raw_hwnd: isize) -> bool {
         let hwnd = HWND(raw_hwnd as *mut c_void);
         unsafe {
@@ -1022,6 +1086,10 @@ mod platform {
     pub fn minimize_window(_hwnd: isize) -> bool {
         false
     }
+    pub fn maximized(_hwnd: isize) -> Option<bool> {
+        None
+    }
+    pub fn toggle_maximize_window(_hwnd: isize) {}
     pub fn close_window(_hwnd: isize) -> bool {
         false
     }
@@ -1047,6 +1115,36 @@ mod tests {
             is_uwp: false,
             monitor_handle: 1,
         }
+    }
+
+    #[test]
+    fn only_windows_of_the_active_app_are_grouped() {
+        let win = |hwnd: isize, exe: &str| WindowInfo {
+            hwnd,
+            pid: 1,
+            title: "t".into(),
+            class_name: String::new(),
+            exe_path: exe.into(),
+            app_id: normalize_app_id(exe),
+            is_minimized: false,
+            is_focused: false,
+            is_uwp: false,
+            monitor_handle: 0,
+        };
+        let all = vec![
+            win(1, "C:\\a\\app.exe"),
+            win(2, ""),
+            win(3, "C:\\b\\app.exe"),
+            win(4, ""),
+            win(5, "C:\\a\\app.exe"),
+        ];
+        let of = |active| -> Vec<isize> {
+            windows_of_same_app(all.clone(), active).iter().map(|w| w.hwnd).collect()
+        };
+        assert_eq!(of(5), [5, 1]);
+        // An unknown program must not take the other unknown ones with it.
+        assert_eq!(of(4), [4]);
+        assert!(of(9).is_empty());
     }
 
     #[test]

@@ -261,7 +261,7 @@ impl DockApp {
         diag_log_reset();
         diag_log("START");
         shell::install_panic_restore_hook();
-        if initial_cfg.enabled {
+        if initial_cfg.active() {
             crate::tray_host::ensure_started();
         }
         let default_file_manager = os_actions::detect_default_file_manager();
@@ -302,6 +302,7 @@ impl DockApp {
             popup_anchor_monitor: None,
             popup_anchor_ctx: None,
             popup_dragging_left: false,
+            tray_click: None,
             widget_drag: None,
             current_workspace_index: 0,
             active_preview: None,
@@ -448,6 +449,8 @@ impl DockApp {
             return;
         }
 
+        // The menu bar shows the tray too, with or without the Dock.
+        crate::tray_host::ensure_started();
         let Some(gpu) = self.ensure_gpu() else {
             return;
         };
@@ -460,7 +463,6 @@ impl DockApp {
         if !self.config.enabled {
             return;
         }
-        crate::tray_host::ensure_started();
 
         for mon in target_monitors {
             let strip = compute_strip_geometry(&mon, &self.config);

@@ -104,11 +104,13 @@ impl DockApp {
                 } else {
                     w.title.clone()
                 };
-                wins.push(crate::popups::spotlight::SpotlightRunningWindow::new(
+                let mut win = crate::popups::spotlight::SpotlightRunningWindow::new(
                     w.hwnd,
                     title,
                     grp.display_name.clone(),
-                ));
+                );
+                win.exe_path = grp.exe_path.clone();
+                wins.push(win);
             }
         }
         let recent_files = collect_recent_files(8);

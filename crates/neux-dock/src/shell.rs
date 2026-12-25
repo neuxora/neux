@@ -541,7 +541,7 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, ShowWindow,
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, ShowWindow,
         SystemParametersInfoW, GWL_STYLE, SPIF_SENDCHANGE, SPI_SETWORKAREA, SW_HIDE, SW_SHOW,
         WS_CAPTION, WS_THICKFRAME,
     };
@@ -798,14 +798,11 @@ mod platform {
                 return false;
             }
 
-            // Exclude any maximized desktop work window (including custom-titlebar Electron/IDE
-            // apps that cover the full screen when Windows taskbar auto-hide is enabled).
-            // True fullscreen games and F11 video players are not WS_MAXIMIZE and strip caption/frame.
+            // Exclude desktop work windows, also custom-titlebar ones that cover the screen when
+            // maximized. Being maximized proves nothing: Chromium keeps that state in fullscreen
+            // and only strips the caption and the frame.
             let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-            if IsZoomed(fg).as_bool()
-                || (style & WS_CAPTION.0) == WS_CAPTION.0
-                || (style & WS_THICKFRAME.0) != 0
-            {
+            if (style & WS_CAPTION.0) == WS_CAPTION.0 || (style & WS_THICKFRAME.0) != 0 {
                 return false;
             }
 

@@ -1,9 +1,11 @@
 //! macOS-style menu bar: one full-width strip along the top of each Dock monitor. It has its own
 //! tick, so it works with the Dock switched off.
 
+use super::overlays::system_animations_enabled;
 use super::popups::WHOLE;
 use super::*;
 use crate::popups::calendar::format_clock_time;
+use crate::popups::context_menu::{app_menu, logo_menu, window_menu, CONTEXT_MENU_WIDTH};
 use crate::popups::ControlCenterPage;
 use crate::DockLiveNotch;
 
@@ -11,12 +13,14 @@ const MENU_BAR_H: f32 = 32.0;
 const SIDE_PAD: f32 = 16.0;
 const FONT_PX: f32 = 13.0;
 const ICON_PX: f32 = 16.0;
+const LOGO_PX: f32 = 20.0;
+const WINDOW_LABEL: &str = "Window";
 /// Space between the Notch and the nearest item, and between the app name and the items.
 const GAP: f32 = 8.0;
 const ITEM_W: f32 = 32.0;
 const BATTERY_W: f32 = 42.0;
-/// Space around the clock text inside its capsule.
-const CLOCK_PAD: f32 = 8.0;
+/// Space around a text inside its capsule.
+const TEXT_PAD: f32 = 8.0;
 const NAME_MAX_W: f32 = 320.0;
 const NAME_MIN_W: f32 = 60.0;
 const WIFI_PERIOD: Duration = Duration::from_secs(5);
@@ -25,9 +29,13 @@ const PERIOD: Duration = Duration::from_secs(1);
 /// Stop asking Explorer for space after this many refusals in a row.
 const MAX_RESERVE_TRIES: u32 = 10;
 
-/// What the right side of the bar can hold, from left to right.
+/// What the bar can hold, from left to right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarItem {
+    Logo,
+    /// Name of the active app.
+    App,
+    Window,
     Tray,
     Battery,
     Wifi,
@@ -36,39 +44,75 @@ enum BarItem {
     Clock,
 }
 
-/// Logical `[x, y, w, h]` of the app name and of every item that fits, from left to right.
-/// `notch` is the `[left, right]` the Notch can cover on this monitor. Items next to it go first;
-/// Control Center and the clock always stay.
+impl BarItem {
+    fn on_left(self) -> bool {
+        matches!(self, Self::Logo | Self::App | Self::Window)
+    }
+
+    /// Whether it opens a panel that follows the pointer to the next item.
+    fn follows_pointer(self) -> bool {
+        !matches!(self, Self::Spotlight)
+    }
+}
+
+/// Logical widths of the texts in the bar.
+#[derive(Clone, Copy)]
+struct TextWidths {
+    app: f32,
+    window: f32,
+    clock: f32,
+}
+
+/// Logical `[x, y, w, h]` of every item in `wanted` that fits, from left to right. `notch` is the
+/// `[left, right]` the Notch can cover on this monitor. Items next to it go first; the logo, the
+/// app name, Control Center and the clock always stay.
 fn bar_layout(
     width: f32,
     notch: Option<[f32; 2]>,
     wanted: &[BarItem],
-    clock_w: f32,
-) -> ([f32; 4], Vec<(BarItem, [f32; 4])>) {
-    let min_x = notch.map_or(SIDE_PAD + NAME_MIN_W, |n| n[1]) + GAP;
-    // The clock's text, not its capsule, lines up with the margin.
-    let mut x = width - SIDE_PAD + CLOCK_PAD;
+    text: TextWidths,
+) -> Vec<(BarItem, [f32; 4])> {
+    // Texts and icons, not their capsules, line up with the margins.
+    let start = SIDE_PAD - TEXT_PAD;
+    let min_x = notch.map_or(start + ITEM_W + NAME_MIN_W, |n| n[1]) + GAP;
+    let mut right = width - start;
     let mut items = Vec::with_capacity(wanted.len());
-    for &item in wanted.iter().rev() {
+    for &item in wanted.iter().rev().filter(|i| !i.on_left()) {
         let w = match item {
-            BarItem::Clock => clock_w + CLOCK_PAD * 2.0,
+            BarItem::Clock => text.clock + TEXT_PAD * 2.0,
             BarItem::Battery => BATTERY_W,
             _ => ITEM_W,
         };
         let stays = matches!(item, BarItem::Clock | BarItem::ControlCenter);
-        if !stays && x - w < min_x {
+        if !stays && right - w < min_x {
             break;
         }
-        x -= w;
-        items.push((item, [x, 0.0, w, MENU_BAR_H]));
+        right -= w;
+        items.push((item, [right, 0.0, w, MENU_BAR_H]));
     }
     items.reverse();
-    let room = |right: f32| right - GAP - SIDE_PAD;
-    let name_w = notch
-        .map_or(NAME_MAX_W, |n| room(n[0]).clamp(NAME_MIN_W, NAME_MAX_W))
-        .min(room(x))
-        .max(0.0);
-    ([SIDE_PAD, 0.0, name_w, MENU_BAR_H], items)
+
+    let limit = notch.map_or(right, |n| n[0].min(right)) - GAP;
+    let mut x = start;
+    let mut left = Vec::with_capacity(3);
+    for &item in wanted.iter().filter(|i| i.on_left()) {
+        let w = match item {
+            BarItem::App => (text.app + TEXT_PAD * 2.0)
+                .min(NAME_MAX_W)
+                .min((limit - x).max(NAME_MIN_W))
+                .min(right - GAP - x)
+                .max(0.0),
+            BarItem::Window => text.window + TEXT_PAD * 2.0,
+            _ => ITEM_W,
+        };
+        if item == BarItem::Window && x + w > limit {
+            break;
+        }
+        left.push((item, [x, 0.0, w, MENU_BAR_H]));
+        x += w;
+    }
+    left.append(&mut items);
+    left
 }
 
 /// The part of `mon` the Notch can cover, in logical pixels, when it is on that monitor.
@@ -91,10 +135,11 @@ struct Content {
     battery: Option<(u8, bool)>,
     /// Signal bars, `None` without a Wi-Fi connection.
     wifi: Option<u8>,
-    name_rect: [f32; 4],
     items: Vec<(BarItem, [f32; 4])>,
     hover: Option<BarItem>,
     open: Option<BarItem>,
+    /// How far the bar is moved up out of the screen, in physical pixels.
+    lift: f32,
 }
 
 fn battery_quads(rect: [f32; 4], (pct, plugged): (u8, bool), ink: [f32; 4], k: f32) -> Vec<UiQuad> {
@@ -154,6 +199,35 @@ fn watch_wifi() -> mpsc::Receiver<Option<u8>> {
     rx
 }
 
+/// The way out of the screen and back: 0 is at rest, 1 is out of sight. It moves like the Notch.
+#[derive(Default)]
+struct Slide {
+    at: f32,
+    vel: f32,
+}
+
+impl Slide {
+    fn is_moving(&self, hide: bool) -> bool {
+        self.at != if hide { 1.0 } else { 0.0 }
+    }
+
+    fn step(&mut self, hide: bool, dt: f32) {
+        // The Notch leaves with `MotionPreset::Page` and returns with `MotionPreset::Bump`.
+        let (to, k, zeta) = if hide { (1.0, 260.0_f32, 0.9) } else { (0.0, 400.0, 0.7) };
+        let mut rem = dt.clamp(0.0, 0.05);
+        while rem > 0.0 {
+            let step = rem.min(0.004);
+            self.vel += (k * (to - self.at) - 2.0 * zeta * k.sqrt() * self.vel) * step;
+            self.at += self.vel * step;
+            rem -= step;
+        }
+        let gone = hide && self.at >= 1.0;
+        if gone || ((to - self.at).abs() < 0.002 && self.vel.abs() < 0.05) {
+            *self = Self { at: to, vel: 0.0 };
+        }
+    }
+}
+
 struct MenuBarSurface {
     monitor: MonitorDescriptor,
     window: NativeWindow,
@@ -164,13 +238,14 @@ struct MenuBarSurface {
     backdrop: Option<DesktopBackdrop>,
     over_light: bool,
     fullscreen: bool,
+    slide: Slide,
     reserve_tries: u32,
     /// What is on screen; `None` forces a redraw.
     drawn: Option<Content>,
     items: Vec<(BarItem, [f32; 4])>,
     hover: Option<BarItem>,
-    /// The clock text last measured and its logical width.
-    clock_w: (String, f32),
+    /// The texts last measured, by item, and their logical widths.
+    measured: Vec<(BarItem, String, f32)>,
 }
 
 #[derive(Default)]
@@ -180,6 +255,7 @@ pub(super) struct MenuBars {
     targets: Vec<MonitorDescriptor>,
     app: ForegroundApp,
     last_periodic: Option<Instant>,
+    last_tick: Option<Instant>,
     pub(super) notch: DockLiveNotch,
     wifi_rx: Option<mpsc::Receiver<Option<u8>>>,
     wifi: Option<u8>,
@@ -250,11 +326,12 @@ impl MenuBarSurface {
             backdrop: None,
             over_light: false,
             fullscreen: false,
+            slide: Slide::default(),
             reserve_tries: 0,
             drawn: None,
             items: Vec::new(),
             hover: None,
-            clock_w: Default::default(),
+            measured: Vec::new(),
         };
         bar.set_backdrop(gpu, backdrop);
         bar.show();
@@ -279,6 +356,19 @@ impl MenuBarSurface {
             Some(notch) => self.window.show_below(notch),
             None => self.window.show_no_activate(),
         }
+    }
+
+    /// Logical width of the text `item` shows, measured again only when it changes.
+    fn text_width(&mut self, item: BarItem, text: &str, rast: Option<&mut TextRasterizer>) -> f32 {
+        if let Some((_, _, w)) = self.measured.iter().find(|(i, t, _)| *i == item && t == text) {
+            return *w;
+        }
+        let scale = self.monitor.scale_factor.max(1.0);
+        let w = rast.map_or(0.0, |r| r.measure(text, &bar_text(scale, item)).0);
+        let w = (w / scale).ceil();
+        self.measured.retain(|(i, _, _)| *i != item);
+        self.measured.push((item, text.to_string(), w));
+        w
     }
 
     fn set_backdrop(&mut self, gpu: &GpuContext, seen: Option<DesktopBackdrop>) {
@@ -313,7 +403,7 @@ impl MenuBarSurface {
         let (mut params, mut extra) = themes::popup_material(
             &glass_cfg,
             res,
-            [-bleed, -bleed],
+            [-bleed, -bleed - content.lift],
             [res[0] + bleed * 2.0, res[1] + bleed],
             0.0,
             scale,
@@ -327,7 +417,10 @@ impl MenuBarSurface {
         self.ui.clear_textures();
         let tokens = themes::contrast_tokens(&glass_cfg);
         let ink = tokens.text_primary;
-        let px = |rect: [f32; 4]| rect.map(|v| v * scale);
+        let px = |rect: [f32; 4]| {
+            let [x, y, w, h] = rect.map(|v| v * scale);
+            [x, y - content.lift, w, h]
+        };
 
         let mut quads = Vec::new();
         for &(item, rect) in &content.items {
@@ -347,25 +440,32 @@ impl MenuBarSurface {
         }
         let mut batches = vec![UiDrawBatch::solid(quads)];
 
-        let mut text = |text: &str, rect: [f32; 4], weight, align| {
-            let rect = px(rect);
-            let style = bar_text(scale, weight)
+        for &(item, [x, y, w, h]) in &content.items {
+            let text = match item {
+                BarItem::App => content.app.as_str(),
+                BarItem::Window => WINDOW_LABEL,
+                BarItem::Clock => content.clock.as_str(),
+                _ => continue,
+            };
+            // A little wider than the measured text, so rounding never cuts it.
+            let pad = TEXT_PAD - 2.0;
+            let rect = px([x + pad, y, w - pad * 2.0, h]);
+            if rect[2] <= 0.0 {
+                continue;
+            }
+            let align = TextAlign::Center;
+            let style = bar_text(scale, item)
                 .align(align)
                 .color(ink)
                 .max_size(rect[2], rect[3])
                 .ellipsis(true);
             let rasterizer = rasterizer.as_deref_mut();
             push_rasterized_text(gpu, &mut self.ui, rasterizer, text, &style, rect, align, &mut batches);
-        };
-        if content.name_rect[2] > 0.0 {
-            text(&content.app, content.name_rect, FontWeight::SemiBold, TextAlign::Left);
-        }
-        if let Some((_, rect)) = content.items.iter().find(|(i, _)| *i == BarItem::Clock) {
-            text(&content.clock, *rect, CLOCK_WEIGHT, TextAlign::Center);
         }
 
         for &(item, rect) in &content.items {
             let (icon, alpha) = match item {
+                BarItem::Logo => (SfIconKind::NeuxMark, 1.0),
                 BarItem::Tray => (SfIconKind::ChevronUp, 1.0),
                 BarItem::Wifi => match content.wifi {
                     None => (SfIconKind::Wifi, 0.35),
@@ -375,10 +475,11 @@ impl MenuBarSurface {
                 },
                 BarItem::Spotlight => (SfIconKind::Search, 1.0),
                 BarItem::ControlCenter => (SfIconKind::ControlCenter, 1.0),
-                BarItem::Battery | BarItem::Clock => continue,
+                BarItem::App | BarItem::Window | BarItem::Battery | BarItem::Clock => continue,
             };
             let color = [ink[0], ink[1], ink[2], ink[3] * alpha];
-            let size = (ICON_PX * scale).round() as u32;
+            let size = if item == BarItem::Logo { LOGO_PX } else { ICON_PX };
+            let size = (size * scale).round() as u32;
             let icons = icons.as_deref_mut();
             push_sf_icon_centered(gpu, &mut self.ui, icons, icon, size, color, px(rect), &mut batches);
         }
@@ -405,9 +506,8 @@ impl MenuBarSurface {
     }
 }
 
-const CLOCK_WEIGHT: FontWeight = FontWeight::Medium;
-
-fn bar_text(scale: f32, weight: FontWeight) -> TextStyle {
+fn bar_text(scale: f32, item: BarItem) -> TextStyle {
+    let weight = if item == BarItem::App { FontWeight::SemiBold } else { FontWeight::Medium };
     TextStyle::new(FONT_PX * scale).weight(weight).tabular(true)
 }
 
@@ -419,6 +519,10 @@ fn capture_behind(monitor: &MonitorDescriptor, config: &DockConfig) -> Option<De
 }
 
 impl MenuBars {
+    pub(super) fn is_sliding(&self) -> bool {
+        self.bars.iter().any(|b| b.slide.is_moving(b.fullscreen))
+    }
+
     pub(super) fn create(
         &mut self,
         gpu: &GpuContext,
@@ -458,7 +562,7 @@ impl MenuBars {
     pub(super) fn redraw(&mut self) {
         for bar in &mut self.bars {
             bar.drawn = None;
-            bar.clock_w.0.clear();
+            bar.measured.clear();
         }
     }
 
@@ -475,11 +579,21 @@ impl DockApp {
         let Some(bar) = self.menu_bars.bars.iter_mut().find(|b| b.window.hwnd() == hwnd) else {
             return;
         };
+        let has_window = self.menu_bars.app.has_window();
         match event {
             NativeEvent::CursorMoved { x_px, .. } => {
                 let x = x_px / bar.monitor.scale_factor.max(1.0);
-                let over = bar.items.iter().find(|(_, r)| x >= r[0] && x < r[0] + r[2]);
-                bar.hover = over.map(|(item, _)| *item);
+                let over = bar
+                    .items
+                    .iter()
+                    .find(|(i, r)| x >= r[0] && x < r[0] + r[2] && (*i != BarItem::App || has_window))
+                    .copied();
+                let entered = over.filter(|(item, _)| bar.hover != Some(*item));
+                bar.hover = over.map(|(item, _)| item);
+                let mon = bar.monitor.clone();
+                if let Some((item, rect)) = entered {
+                    self.follow_pointer(hwnd, mon, item, rect);
+                }
             }
             NativeEvent::CursorLeft { .. } => bar.hover = None,
             NativeEvent::MouseUp { button: NativeMouseButton::Left, .. } => {
@@ -491,35 +605,69 @@ impl DockApp {
         }
     }
 
+    /// While one item is open, the pointer entering another opens that one instead.
+    fn follow_pointer(&mut self, hwnd: isize, mon: MonitorDescriptor, item: BarItem, rect: [f32; 4]) {
+        let open = self.menu_bars.open.filter(|_| self.popup_from_bar());
+        if open.is_some_and(|(o, h)| {
+            (o, h) != (item, hwnd) && o.follows_pointer() && item.follows_pointer()
+        }) {
+            self.open_bar_item(hwnd, mon, item, rect);
+        }
+    }
+
     fn click_menu_bar(&mut self, hwnd: isize, mon: MonitorDescriptor, hit: Option<(BarItem, [f32; 4])>) {
         let was_open = self.menu_bars.open.take().filter(|_| self.popup_from_bar());
-        let Some((item, [x, y, w, h])) = hit.filter(|(i, _)| was_open != Some((*i, hwnd))) else {
+        match hit.filter(|(i, _)| was_open != Some((*i, hwnd))) {
+            Some((item, rect)) => self.open_bar_item(hwnd, mon, item, rect),
             // The same item again, or an empty spot.
-            if was_open.is_some() {
+            None if was_open.is_some() => {
                 self.popups.close_at(Instant::now());
             }
+            None => {}
+        }
+    }
+
+    /// Open one of the text menus, lined up with the left end of its item.
+    fn open_bar_menu(&mut self, items: Vec<crate::popups::ContextMenuItem>, mut at: PopupAt) {
+        if items.is_empty() {
+            self.popups.close_at(Instant::now());
             return;
-        };
-        diag_log(&format!("CLICK menu_bar item={item:?}"));
+        }
+        at.anchor.width = CONTEXT_MENU_WIDTH;
+        self.popups.state_mut().context_menu.open_with(items);
+        self.toggle_popup(PopupKind::ContextMenu, at);
+    }
+
+    fn open_bar_item(&mut self, hwnd: isize, mon: MonitorDescriptor, item: BarItem, rect: [f32; 4]) {
+        let [x, y, w, h] = rect;
+        diag_log(&format!("OPEN menu_bar item={item:?}"));
         let at = PopupAt { edge: DockEdge::Top, mon, anchor: PopupRect::new(x, y, w, h) };
         match item {
+            BarItem::Logo => self.open_bar_menu(logo_menu(), at),
+            BarItem::App => {
+                let windows = self.menu_bars.app.windows();
+                let name = self.menu_bars.app.poll(false).to_string();
+                let items = if windows.is_empty() { Vec::new() } else { app_menu(&name, &windows) };
+                self.open_bar_menu(items, at);
+            }
+            BarItem::Window => {
+                let windows = self.menu_bars.app.windows();
+                let maximized = windows.first().and_then(|w| crate::apps::maximized(w.hwnd));
+                self.open_bar_menu(window_menu(&windows, maximized), at);
+            }
             BarItem::Tray => {
                 let cmd = self.widgets.dispatch_action("tray_apps", &WidgetAction::Click);
                 self.execute_widget_command(cmd, Some(at));
             }
             BarItem::Battery => {
-                self.popups.close_at(Instant::now());
-                // Starting Settings can take a second, and the bar should not wait for it.
-                std::thread::spawn(|| os_actions::open_ms_settings("ms-settings:powersleep"));
+                self.execute_widget_command(WidgetCommand::OpenPopup("battery"), Some(at));
             }
             BarItem::Wifi => self.toggle_control_center(ControlCenterPage::Wifi, at),
             BarItem::Spotlight => self.toggle_spotlight(at),
             BarItem::ControlCenter => self.toggle_control_center(ControlCenterPage::Main, at),
             BarItem::Clock => self.toggle_popup(PopupKind::Calendar, at),
         }
-        if self.popup_from_bar() {
-            self.menu_bars.open = Some((item, hwnd));
-        }
+        self.menu_bars.open = self.popup_from_bar().then_some((item, hwnd));
     }
 
     /// The items the settings and this PC ask for, from left to right.
@@ -527,6 +675,9 @@ impl DockApp {
         let cfg = &self.config.menu_bar;
         let has_battery = self.popups.state().control_center.telemetry.battery_percent.is_some();
         [
+            (BarItem::Logo, true),
+            (BarItem::App, true),
+            (BarItem::Window, self.menu_bars.app.has_window()),
             (BarItem::Tray, cfg.show_tray),
             (BarItem::Battery, cfg.show_battery && has_battery),
             (BarItem::Wifi, cfg.show_wifi),
@@ -594,51 +745,71 @@ impl DockApp {
         let resample = periodic && excluded_from_capture(self.config.hide_from_capture);
         let notch = if periodic { notch_hwnd() } else { None };
 
+        // The first frame of a slide comes after a long sleep, so a step is at most one frame.
+        let tick = Instant::now();
+        let dt = self.menu_bars.last_tick.replace(tick).map_or(0.0, |t| (tick - t).as_secs_f32());
+        let dt = if system_animations_enabled() { dt.min(0.017) } else { f32::INFINITY };
+
         for bar in &mut self.menu_bars.bars {
-            if periodic {
-                let fullscreen = shell::is_monitor_fullscreen(&bar.monitor, &[]);
-                if fullscreen != bar.fullscreen {
-                    bar.fullscreen = fullscreen;
-                    if fullscreen {
-                        bar.window.hide();
-                        bar.glass.release_transient_textures();
-                        bar.ui.clear_textures();
-                        bar.backdrop = None;
-                    } else {
-                        // Still hidden, so this look is clean whatever the capture setting.
-                        bar.set_backdrop(&gpu, capture_behind(&bar.monitor, &self.config));
-                        bar.show();
+            let fullscreen = shell::is_monitor_fullscreen(&bar.monitor, &[]);
+            if fullscreen != bar.fullscreen {
+                diag_log(&format!("MENU_BAR {}", if fullscreen { "hide" } else { "reveal" }));
+                bar.fullscreen = fullscreen;
+                if fullscreen {
+                    bar.hover = None;
+                    if open.is_some_and(|o| o.1 == bar.window.hwnd()) {
+                        self.popups.close_at(tick);
                     }
+                } else if bar.slide.at >= 1.0 {
+                    // Still hidden, so this look is clean whatever the capture setting.
+                    bar.set_backdrop(&gpu, capture_behind(&bar.monitor, &self.config));
                     bar.drawn = None;
-                } else if !fullscreen && notch.is_some_and(|n| bar.window.is_above(n)) {
                     bar.show();
                 }
+            } else if !fullscreen && notch.is_some_and(|n| bar.window.is_above(n)) {
+                bar.show();
             }
-            if bar.fullscreen {
+            if bar.slide.is_moving(fullscreen) {
+                if dt.is_finite() {
+                    bar.slide.step(fullscreen, dt);
+                } else {
+                    bar.slide = Slide { at: if fullscreen { 1.0 } else { 0.0 }, vel: 0.0 };
+                }
+                if bar.slide.at >= 1.0 && fullscreen {
+                    bar.window.hide();
+                    bar.glass.release_transient_textures();
+                    bar.ui.clear_textures();
+                    bar.backdrop = None;
+                    bar.drawn = None;
+                }
+            }
+            if bar.slide.at >= 1.0 {
                 continue;
             }
-            if resample {
+            if resample && !bar.slide.is_moving(false) {
                 bar.set_backdrop(&gpu, capture_behind(&bar.monitor, &self.config));
             }
             let scale = bar.monitor.scale_factor.max(1.0);
-            if bar.clock_w.0 != clock {
-                let style = bar_text(scale, CLOCK_WEIGHT);
-                let w = self.text_rasterizer.as_mut().map_or(0.0, |r| r.measure(&clock, &style).0);
-                bar.clock_w = (clock.clone(), (w / scale).ceil());
-            }
+            let text = TextWidths {
+                app: bar.text_width(BarItem::App, &app, self.text_rasterizer.as_mut()),
+                window: bar.text_width(BarItem::Window, WINDOW_LABEL, self.text_rasterizer.as_mut()),
+                clock: bar.text_width(BarItem::Clock, &clock, self.text_rasterizer.as_mut()),
+            };
             let width = bar.surface_cfg.width as f32 / scale;
             let notch = notch_span(&bar.monitor, notch_space);
-            let (name_rect, items) = bar_layout(width, notch, &wanted, bar.clock_w.1);
+            let items = bar_layout(width, notch, &wanted, text);
             bar.items.clone_from(&items);
             let content = Content {
                 app: app.clone(),
                 clock: clock.clone(),
                 battery,
                 wifi,
-                name_rect,
                 items,
                 hover: bar.hover,
                 open: open.filter(|o| o.1 == bar.window.hwnd()).map(|o| o.0),
+                // A little further than its height, to take the lit bottom edge along. Coming back
+                // it stops at the edge of the screen instead of overshooting.
+                lift: bar.slide.at.max(0.0) * (bar.surface_cfg.height as f32 + 4.0 * scale),
             };
             if bar.drawn.as_ref() != Some(&content) {
                 let (text, icons) = (self.text_rasterizer.as_mut(), self.icon_rasterizer.as_mut());
@@ -652,7 +823,10 @@ impl DockApp {
 mod tests {
     use super::*;
 
-    const ALL: [BarItem; 6] = [
+    const ALL: [BarItem; 9] = [
+        BarItem::Logo,
+        BarItem::App,
+        BarItem::Window,
         BarItem::Tray,
         BarItem::Battery,
         BarItem::Wifi,
@@ -660,43 +834,78 @@ mod tests {
         BarItem::ControlCenter,
         BarItem::Clock,
     ];
+    const TEXT: TextWidths = TextWidths { app: 100.0, window: 50.0, clock: 130.0 };
 
     fn kinds(items: &[(BarItem, [f32; 4])]) -> Vec<BarItem> {
         items.iter().map(|(i, _)| *i).collect()
     }
 
+    fn assert_no_overlap(items: &[(BarItem, [f32; 4])]) {
+        assert!(items.windows(2).all(|p| p[0].1[0] + p[0].1[2] <= p[1].1[0]), "{items:?}");
+    }
+
     #[test]
-    fn items_and_name_clear_the_notch_and_each_other() {
+    fn items_clear_the_notch_and_each_other() {
         for width in [1280.0, 1920.0, 3840.0] {
             let notch = [width * 0.5 - 240.0, width * 0.5 + 240.0];
-            let (name, items) = bar_layout(width, Some(notch), &ALL, 130.0);
-            assert_eq!(kinds(&items), ALL);
-            assert!(name[0] + name[2] <= notch[0] - GAP);
-            assert!(items[0].1[0] >= notch[1] + GAP);
-            assert!(items.windows(2).all(|p| p[0].1[0] + p[0].1[2] <= p[1].1[0]));
-            let clock = items[5].1;
-            assert_eq!(clock[0] + clock[2] - CLOCK_PAD, width - SIDE_PAD);
+            for app in [40.0, 100.0, 900.0] {
+                let items = bar_layout(width, Some(notch), &ALL, TextWidths { app, ..TEXT });
+                assert_no_overlap(&items);
+                for (item, r) in &items {
+                    if item.on_left() {
+                        assert!(r[0] + r[2] <= notch[0] - GAP);
+                    } else {
+                        assert!(r[0] >= notch[1] + GAP);
+                    }
+                }
+                let clock = items.last().unwrap().1;
+                assert_eq!(clock[0] + clock[2] - TEXT_PAD, width - SIDE_PAD);
+            }
+            assert_eq!(kinds(&bar_layout(width, Some(notch), &ALL, TEXT)), ALL);
         }
     }
 
     #[test]
     fn items_next_to_the_notch_give_way_first() {
         // 1024 wide leaves 256 right of the Notch: the tray and the battery go.
-        let (_, items) = bar_layout(1024.0, Some([272.0, 752.0]), &ALL, 130.0);
-        assert_eq!(kinds(&items), ALL[2..]);
+        let items = bar_layout(1024.0, Some([272.0, 752.0]), &ALL, TEXT);
+        assert_eq!(kinds(&items), [&ALL[..3], &ALL[5..]].concat());
         // Off-center Notch near the right edge: only what always stays.
-        let (_, items) = bar_layout(1024.0, Some([500.0, 980.0]), &ALL, 130.0);
-        assert_eq!(kinds(&items), ALL[4..]);
+        let items = bar_layout(1024.0, Some([500.0, 980.0]), &ALL, TEXT);
+        assert_eq!(kinds(&items), [&ALL[..3], &ALL[7..]].concat());
+        // Near the left edge the Window menu goes and the name keeps a readable width.
+        let items = bar_layout(1024.0, Some([90.0, 570.0]), &ALL, TEXT);
+        assert_eq!(kinds(&items), [&ALL[..2], &ALL[3..]].concat());
+        assert_eq!(items[1].1[2], NAME_MIN_W);
     }
 
     #[test]
     fn a_monitor_without_the_notch_has_no_gap() {
-        let (name, items) = bar_layout(480.0, None, &ALL, 130.0);
-        assert_eq!(kinds(&items), ALL);
-        // A long app name stops before the first item instead.
-        assert!(name[2] >= NAME_MIN_W && name[0] + name[2] <= items[0].1[0] - GAP);
-        let (name, _) = bar_layout(1920.0, None, &ALL, 130.0);
-        assert_eq!(name[2], NAME_MAX_W);
+        // A long app name stops before the first item on the right instead.
+        let long = TextWidths { app: 900.0, ..TEXT };
+        let items = bar_layout(480.0, None, &ALL, long);
+        assert_eq!(kinds(&items), [&ALL[..2], &ALL[3..]].concat());
+        assert_no_overlap(&items);
+        assert!(items[1].1[2] >= NAME_MIN_W);
+        assert_eq!(bar_layout(1920.0, None, &ALL, long)[1].1[2], NAME_MAX_W);
+    }
+
+    #[test]
+    fn the_bar_slides_out_and_back_and_can_turn_around() {
+        let mut s = Slide::default();
+        let mut run = |hide: bool, frames: usize| {
+            for _ in 0..frames {
+                if s.is_moving(hide) {
+                    s.step(hide, 0.008);
+                }
+            }
+            s.at
+        };
+        let part = run(true, 8);
+        assert!(part > 0.05 && part < 0.95, "{part}");
+        assert_eq!(run(false, 125), 0.0);
+        assert_eq!(run(true, 125), 1.0);
+        assert_eq!(run(false, 125), 0.0);
     }
 
     #[test]

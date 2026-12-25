@@ -96,67 +96,29 @@ impl DockApp {
                         }
                         return;
                     }
-                    if self.popups.active_kind() == Some(&PopupKind::ControlCenter) {
-                        if let Some([cx, cy]) = local_cursor {
-                            let lx = cx - POPUP_SHADOW_PAD_LOGICAL;
-                            let ly = cy - POPUP_SHADOW_PAD_LOGICAL;
-                            let tray_hit = self
-                                .popups
-                                .state()
-                                .control_center
-                                .hit_test_tray_app(lx, ly)
-                                .cloned();
-                            if let Some(app) = tray_hit {
-                                // Try real native Windows System Tray right-click menu first!
-                                // Grant foreground permission and dismiss Control Center BEFORE
-                                // posting the native click so DestroyWindow cannot steal focus
-                                // and cancel the tray app's TrackPopupMenu.
-                                if crate::tray_apps::can_send_tray_icon_click(
-                                    app.tray_hwnd,
-                                    app.callback_msg,
-                                ) {
-                                    crate::tray_apps::prepare_tray_icon_foreground(
-                                        app.tray_hwnd,
-                                        app.pid,
-                                    );
-                                    self.popups.close_at(Instant::now());
-                                    self.popup_window = None;
-                                    if crate::tray_apps::send_tray_icon_click(
-                                        app.tray_hwnd,
-                                        app.pid,
-                                        app.uid,
-                                        app.callback_msg,
-                                        app.version,
-                                        true,
-                                    ) {
-                                        return;
-                                    }
-                                }
-                                let mon = pw_monitor.clone();
-                                let mon_rect = PopupRect::new(
-                                    0.0,
-                                    0.0,
-                                    mon.bounds.width().max(320) as f32 / scale,
-                                    mon.bounds.height().max(240) as f32 / scale,
-                                );
-                                let anchor_x = ((pw_x_px - mon.bounds.left) as f32 / scale) + cx;
-                                let anchor_y = ((pw_y_px - mon.bounds.top) as f32 / scale) + cy;
-                                let anchor = PopupRect::new(anchor_x - 14.0, anchor_y - 14.0, 28.0, 28.0);
-                                self.popups.state_mut().context_menu.open_for_target(
-                                    crate::popups::ContextMenuTarget::TrayApp {
-                                        pid: app.pid,
-                                        name: app.name,
-                                        exe_path: app.exe_path,
-                                    },
-                                );
-                                self.popup_anchor_monitor = Some(mon);
-                                let _ = self.popups.open_at(
-                                    PopupKind::ContextMenu,
-                                    self.popup_edge(),
-                                    anchor,
-                                    mon_rect,
-                                    Instant::now(),
-                                );
+                    if let Some(PopupKind::Widget(wid)) =
+                        self.popups.active_kind().cloned()
+                    {
+                        let model = self.widgets.build_popup(&wid).filter(|_| wid == "tray_apps");
+                        if let (Some(model), Some([cx, cy])) = (model, local_cursor) {
+                            let theme = PopupTheme::from_glass_config(&self.config.glass);
+                            let layout = build_widget_bento_layout(&model, &theme, None);
+                            let pad = POPUP_SHADOW_PAD_LOGICAL;
+                            let hit = hit_test_widget_bento(&layout, cx - pad, cy - pad);
+                            if let Some(WidgetAction::SelectItem(id)) = hit {
+                                let x = (pw_x_px - pw_monitor.bounds.left) as f32 / scale + cx;
+                                let y = (pw_y_px - pw_monitor.bounds.top) as f32 / scale + cy;
+                                let at = PopupAt {
+                                    edge: self.popup_edge(),
+                                    mon: pw_monitor,
+                                    anchor: PopupRect::new(x - 14.0, y - 14.0, 28.0, 28.0),
+                                };
+                                let menu = WidgetAction::Custom {
+                                    name: crate::widgets::tray_apps::TRAY_MENU.to_string(),
+                                    payload: id,
+                                };
+                                let cmd = self.widgets.dispatch_action(&wid, &menu);
+                                self.execute_widget_command(cmd, Some(at));
                             }
                         }
                     }
@@ -575,7 +537,6 @@ impl DockApp {
                 })
                 .collect();
         }
-        cc.tray_apps = crate::tray_apps::list_running_tray_apps();
         // Refresh Wi-Fi SSID & Hotspot state asynchronously without blocking popup open
         let (wtx, wrx) = mpsc::channel();
         self.wifi_scan_rx = Some(wrx);
@@ -805,6 +766,7 @@ impl DockApp {
                 if let Some(pw) = self.popup_window.as_mut() {
                     if pw.hwnd == hwnd {
                         pw.cursor_local_logical = None;
+                        self.popups.state_mut().hover_pos = None;
                         self.popup_dragging_left = false;
                         self.popups.state_mut().control_center.end_slider_drag();
                         return;
@@ -823,7 +785,10 @@ impl DockApp {
             }
             NativeEvent::FocusLost { hwnd } => {
                 if let Some(pw) = &self.popup_window {
-                    if pw.hwnd == hwnd && pw.opened_at.elapsed() >= Duration::from_millis(180) {
+                    if pw.hwnd == hwnd
+                        && pw.opened_at.elapsed() >= Duration::from_millis(180)
+                        && self.tray_click.is_none()
+                    {
                         self.popup_dragging_left = false;
                         self.popups.state_mut().control_center.end_slider_drag();
                         self.popups.close_at(Instant::now());

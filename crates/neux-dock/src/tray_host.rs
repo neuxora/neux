@@ -337,10 +337,11 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        EnumWindows, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+        EnumWindows, FindWindowW, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
         PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW,
-        SendNotifyMessageW, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
-        SMTO_ABORTIFHUNG, SWP_NOACTIVATE, WM_COPYDATA, WM_ENDSESSION, WM_QUERYENDSESSION,
+        SendNotifyMessageW, SetTimer, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
+        SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_COPYDATA, WM_ENDSESSION,
+        WM_QUERYENDSESSION, WM_TIMER,
         WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         WS_EX_TRANSPARENT, WS_POPUP,
     };
@@ -515,6 +516,16 @@ mod platform {
             }
             return LRESULT(0);
         }
+        if msg == WM_TIMER {
+            // Explorer raises its visible taskbar now and then, and apps report their icons to
+            // whichever window is on top.
+            // ponytail: an icon added before the next tick reaches Explorer but not our list.
+            if FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|top| top != hwnd) {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            }
+            return LRESULT(0);
+        }
         if msg == WM_COPYDATA {
             let answer = forward_to_explorer(msg, wparam, lparam);
             let cds = lparam.0 as *const COPYDATASTRUCT;
@@ -634,6 +645,8 @@ mod platform {
                 SWP_NOACTIVATE,
             );
         }
+
+        unsafe { SetTimer(hwnd, 1, 1000, None) };
 
         // Ask all currently running tray apps to re-register their live icons through our proxy
         broadcast_taskbar_created(real);

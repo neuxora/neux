@@ -117,11 +117,11 @@ mod imp {
     use windows::Win32::Graphics::Gdi::HBRUSH;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
+        GetKeyState, SendInput, TrackMouseEvent, INPUT, INPUT_MOUSE, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
         VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindow,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetWindow,
         GetWindowLongPtrW,
         LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassExW,
         SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
@@ -275,6 +275,13 @@ mod imp {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(self.hwnd);
+                if GetForegroundWindow() != self.hwnd {
+                    // Windows refuses once another app got input after our hotkey, such as its
+                    // key release. An empty mouse input makes the latest input ours again.
+                    let input = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+                    SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+                    let _ = SetForegroundWindow(self.hwnd);
+                }
             }
         }
 

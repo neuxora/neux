@@ -666,6 +666,8 @@ pub enum PopupAction {
     ToggleMinimizeWindow(isize),
     FocusWindow(isize),
     CloseAppWindow(isize),
+    CloseAppWindows(Vec<isize>),
+    ToggleMaximizeWindow(isize),
     ToggleAutoHide,
     ReloadDock,
     QuitApp,
@@ -677,7 +679,6 @@ pub enum PopupAction {
         callback_msg: u32,
         version: u32,
     },
-    OpenWindowsTray,
     EndTask {
         pid: Option<u32>,
         exe_path: String,
@@ -789,6 +790,11 @@ impl PopupPlacement {
             monitor,
         }
     }
+}
+
+/// Spotlight's distance from the top of the monitor: the upper third, clear of the Dynamic Island.
+fn spotlight_top(monitor: Rect) -> f32 {
+    (monitor.height * 0.2).max(84.0)
 }
 
 /// Aggregate state for the active popup and all built-in panel models.
@@ -966,8 +972,7 @@ impl PopupHost {
 
         let size = self.state.preferred_size(&kind);
         let placement = if kind == PopupKind::Spotlight {
-            // Top-center right below the Dynamic Island pill
-            PopupPlacement::compute_top_center(edge, anchor, monitor, size, 84.0, self.margin)
+            PopupPlacement::compute_top_center(edge, anchor, monitor, size, spotlight_top(monitor), self.margin)
         } else {
             PopupPlacement::compute(edge, anchor, monitor, size, self.gap, self.margin)
         };
@@ -1086,7 +1091,7 @@ impl PopupHost {
         };
 
         self.apply_post_action(&action, now);
-        // Keep Spotlight anchored top-center right below Dynamic Island as results grow/shrink
+        // Keep Spotlight's top edge in place as results grow/shrink
         if self.state.active == Some(PopupKind::Spotlight) {
             if let Some(prev) = self.state.placement {
                 let size = self.state.spotlight.preferred_size();
@@ -1095,7 +1100,7 @@ impl PopupHost {
                     prev.anchor,
                     prev.monitor,
                     size,
-                    84.0,
+                    spotlight_top(prev.monitor),
                     self.margin,
                 ));
             }
@@ -1208,7 +1213,7 @@ impl PopupHost {
         };
 
         self.apply_post_action(&action, now);
-        // Keep Spotlight anchored top-center right below Dynamic Island as results grow/shrink
+        // Keep Spotlight's top edge in place as results grow/shrink
         if self.state.active == Some(PopupKind::Spotlight) {
             if let Some(prev) = self.state.placement {
                 let size = self.state.spotlight.preferred_size();
@@ -1217,7 +1222,7 @@ impl PopupHost {
                     prev.anchor,
                     prev.monitor,
                     size,
-                    84.0,
+                    spotlight_top(prev.monitor),
                     self.margin,
                 ));
             }
@@ -1252,11 +1257,12 @@ impl PopupHost {
             | PopupAction::ToggleMinimizeWindow(_)
             | PopupAction::FocusWindow(_)
             | PopupAction::CloseAppWindow(_)
+            | PopupAction::CloseAppWindows(_)
+            | PopupAction::ToggleMaximizeWindow(_)
             | PopupAction::ToggleAutoHide
             | PopupAction::ReloadDock
             | PopupAction::QuitApp
             | PopupAction::ActivateTrayApp { .. }
-            | PopupAction::OpenWindowsTray
             | PopupAction::EndTask { .. }
             | PopupAction::OpenFileLocation(_)
             | PopupAction::RunAsAdmin(_)
