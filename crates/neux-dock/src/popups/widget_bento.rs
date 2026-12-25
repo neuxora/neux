@@ -2888,7 +2888,8 @@ mod tests {
         let mut lp = crate::popups::LaunchpadState::default();
         lp.pinned_apps
             .push(crate::popups::LaunchpadApp::new("Code", "C:\\Apps\\code.exe"));
-        assert_zero_inner_borders("Launchpad", &lp.build_draw_list(&theme));
+        // It covers the whole screen, so not even its shell has a rim.
+        assert!(lp.build_draw_list(&theme).quads.iter().all(|q| q.border_width == 0.0));
 
         // Weather, SysPulse, Prayer, Workspace
         let w = WeatherWidget::default();

@@ -2,9 +2,9 @@
 //! premultiplied BGRA with `WM_GETICON` & `SHGetFileInfoW` fallbacks), plus WIC static image
 //! & animated GIF frame decoding (`GifFrame`, `AnimationClock` auto-pausing when hidden/fullscreen).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 /// Target icon dimension in physical pixels for crisp HiDPI Dock icons.
 pub const DEFAULT_ICON_SIZE: u32 = 64;
@@ -172,6 +172,85 @@ impl IconCache {
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+}
+
+/// Icons to load as `(key, path)`, the next one last.
+type LoadQueue = Arc<(Mutex<VecDeque<(String, String)>>, Condvar)>;
+
+/// Loads app icons on background threads: the shell can take over 100 ms for a single one.
+pub struct IconLoader {
+    queue: LoadQueue,
+    done: mpsc::Receiver<(String, Option<IconRgba>)>,
+    asked: HashSet<String>,
+}
+
+impl Default for IconLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IconLoader {
+    /// The threads live as long as the program and sleep while there is nothing to load.
+    pub fn new() -> Self {
+        let queue = LoadQueue::default();
+        let (tx, done) = mpsc::channel();
+        for _ in 0..3 {
+            let (queue, tx) = (Arc::clone(&queue), tx.clone());
+            let _ = std::thread::Builder::new().name("neux-icons".into()).spawn(move || loop {
+                let (key, path) = {
+                    let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if let Some(next) = q.pop_back() {
+                            break next;
+                        }
+                        q = queue.1.wait(q).unwrap_or_else(|e| e.into_inner());
+                    }
+                };
+                if tx.send((key, extract_app_icon_64(&path, None))).is_err() {
+                    return;
+                }
+            });
+        }
+        Self { queue, done, asked: HashSet::new() }
+    }
+
+    /// Ask for an icon once. `now` puts it ahead of everything else that waits.
+    pub fn request(&mut self, key: &str, path: &str, now: bool) {
+        let new = self.asked.insert(key.to_string());
+        if !new && !now {
+            return;
+        }
+        let mut q = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !new {
+            let Some(at) = q.iter().position(|(k, _)| k == key) else {
+                return; // Being loaded right now
+            };
+            q.remove(at);
+        }
+        let item = (key.to_string(), path.to_string());
+        if now {
+            q.push_back(item);
+        } else {
+            q.push_front(item);
+        }
+        self.queue.1.notify_one();
+    }
+
+    /// Icons that finished since the last call; `None` for a file without one.
+    pub fn finished(&self) -> impl Iterator<Item = (String, Option<IconRgba>)> + '_ {
+        self.done.try_iter()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.asked.is_empty()
+    }
+
+    /// Drop what still waits, and allow every icon to be asked for again.
+    pub fn forget(&mut self) {
+        self.asked.clear();
+        self.queue.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
@@ -388,6 +467,40 @@ pub fn apply_apple_contact_shadow(icon: &IconRgba) -> IconRgba {
     }
 }
 
+/// Windows centers an app's icon in a large faint frame when the app has no large one. Cut the
+/// icon out of it, so it shows at the size of the others. Any other icon is returned as it is.
+fn unframe_small_icon(icon: IconRgba) -> IconRgba {
+    let (w, h) = (icon.width as usize, icon.height as usize);
+    if w != h || w < 64 {
+        return icon;
+    }
+    let alpha = |x: usize, y: usize| icon.pixels[(y * w + x) * 4 + 3];
+    let mid = w / 2;
+    let framed = (0..3).any(|i| alpha(mid, i) > 0) && (0..3).any(|i| alpha(i, mid) > 0);
+    // What is solid inside the frame, as `[min, max]` of both axes together
+    let edge = w / 20;
+    let (mut lo, mut hi) = (w, 0);
+    for y in edge..w - edge {
+        for x in edge..w - edge {
+            if alpha(x, y) > 96 {
+                lo = lo.min(x).min(y);
+                hi = hi.max(x).max(y);
+            }
+        }
+    }
+    if !framed || lo > hi || lo < w / 4 || hi >= w - w / 4 {
+        return icon;
+    }
+    // Centered, with the small margin other icons have
+    let half = (mid - lo).max(hi + 1 - mid) + w / 64;
+    let (from, side) = (mid - half, half * 2);
+    let mut out = Vec::with_capacity(side * side * 4);
+    for y in from..from + side {
+        out.extend_from_slice(&icon.pixels[(y * w + from) * 4..(y * w + from + side) * 4]);
+    }
+    IconRgba::new(side as u32, side as u32, out).unwrap_or(icon)
+}
+
 /// Extract a crisp HiDPI premultiplied BGRA icon (preferring 128x128 jumbo shell icons
 /// when available, falling back to 64x64, `WM_GETICON`, `ExtractIconExW`, and `SHGetFileInfoW`)
 /// with a subtle Apple Tahoe contact shadow underneath transparent silhouettes.
@@ -415,7 +528,7 @@ pub fn extract_app_icon_hires(
         }
     }
     platform::extract_app_icon_hires(exe_or_path, hwnd, size.clamp(32, 256))
-        .map(|icon| apply_apple_contact_shadow(&icon))
+        .map(|icon| apply_apple_contact_shadow(&unframe_small_icon(icon)))
 }
 
 /// Load a static image (PNG, ICO, BMP, JPEG, WebP) via WIC into premultiplied BGRA8.
@@ -820,6 +933,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_icons_lose_their_frame_and_others_stay() {
+        let draw = |from: usize, to: usize, frame: bool| {
+            let mut px = vec![0u8; 128 * 128 * 4];
+            for y in 0..128 {
+                for x in 0..128 {
+                    let edge = x == 1 || y == 1 || x == 126 || y == 126;
+                    if (from..to).contains(&x) && (from..to).contains(&y) {
+                        px[(y * 128 + x) * 4 + 3] = 255;
+                    } else if frame && edge {
+                        px[(y * 128 + x) * 4 + 3] = 80;
+                    }
+                }
+            }
+            IconRgba::new(128, 128, px).unwrap()
+        };
+        assert_eq!(unframe_small_icon(draw(40, 88, true)).width, 52);
+        for icon in [draw(40, 88, false), draw(0, 128, false), draw(10, 118, true)] {
+            assert_eq!(unframe_small_icon(icon.clone()), icon);
+        }
+    }
+
+    #[test]
     fn premultiply_bgra_scales_rgb_by_alpha() {
         let mut px = [200u8, 100, 50, 128, 255, 255, 255, 0];
         premultiply_bgra_in_place(&mut px);
@@ -880,6 +1015,28 @@ mod tests {
         gif.push(0x3B); // Trailer
 
         assert_eq!(parse_gif_frame_delays_ms(&gif), vec![80, DEFAULT_GIF_DELAY_MS]);
+    }
+
+    #[test]
+    fn icon_loader_answers_every_request_once() {
+        let mut loader = IconLoader::new();
+        for i in 0..20 {
+            let key = format!("k{i}");
+            loader.request(&key, "C:\\neux-no-such-file.exe", i % 2 == 0);
+            loader.request(&key, "C:\\neux-no-such-file.exe", true);
+        }
+        let mut keys = Vec::new();
+        while keys.len() < 20 {
+            let next = loader.done.recv_timeout(std::time::Duration::from_secs(20));
+            keys.push(next.expect("an answer for every icon").0);
+        }
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), 20);
+        assert_eq!(loader.finished().count(), 0);
+        assert!(!loader.is_idle());
+        loader.forget();
+        assert!(loader.is_idle());
     }
 
     #[test]

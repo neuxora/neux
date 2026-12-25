@@ -935,6 +935,26 @@ pub fn popup_material(
     (p, extra)
 }
 
+/// Turn a popup's material into one that covers the whole screen: no edge to catch the light,
+/// bend the desktop or cast a shadow.
+pub fn make_full_screen(
+    p: &mut GlassParams,
+    extra: &mut GlassExtendedParams,
+    origin: [f32; 2],
+    size: [f32; 2],
+) {
+    p.rect_origin = origin;
+    p.rect_size = size;
+    p.corner_radius = 0.0;
+    p.rim_intensity = 0.0;
+    p.refraction = 0.0;
+    p.shadow_strength = 0.0;
+    p.frost = 1.0;
+    extra.refraction_band = 0.0;
+    extra.prism_strength = 0.0;
+    extra.sheen_strength = 0.0;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

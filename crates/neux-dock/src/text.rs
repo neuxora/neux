@@ -471,6 +471,11 @@ impl TextRasterizer {
         self.backend.measure(text, style)
     }
 
+    /// Whether [`Self::rasterize`] would return at once.
+    pub fn is_cached(&self, text: &str, style: &TextStyle) -> bool {
+        self.cache.contains_key(&content_hash_with_pref(text, style, self.preference))
+    }
+
     /// Rasterize `text` with `style` into a cached premultiplied BGRA8 `TextBitmap`.
     ///
     /// Returns `None` for empty strings or if rasterization fails.

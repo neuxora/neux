@@ -186,10 +186,21 @@ impl DockApp {
         // Track currently hovered running app across all monitors for unified in-dock preview
         let mut next_preview_hover: Option<(String, isize, RectF)> = None;
         let mut snapshot_dock_done = false;
-        // A popup of the menu bar leaves a hidden Dock hidden.
-        let any_popup_or_switcher_open = (self.popup_window.is_some() && !self.popup_from_bar())
+        // The Dock makes room for Launchpad on its monitor, until that has faded out: the glass of
+        // the Dock takes its picture of the desktop as it comes back.
+        let launchpad_on = self
+            .popup_window
+            .as_ref()
+            .or(self.closing_popup.as_ref().map(|(pw, _)| pw))
+            .filter(|pw| pw.kind == PopupKind::Launchpad)
+            .map(|pw| pw.monitor.handle);
+        // A popup of the menu bar leaves a hidden Dock hidden, and so does Launchpad.
+        let any_popup_or_switcher_open = (self.popup_window.is_some()
+            && launchpad_on.is_none()
+            && !self.popup_from_bar())
             || self.switcher_window.is_some();
 
+        let launchpad_moving = self.launchpad_moving();
         for ms in self.surfaces.values_mut() {
             let mon_scale = ms.monitor.scale_factor.max(1.0);
             let ox = ms.strip.origin_logical[0];
@@ -252,7 +263,10 @@ impl DockApp {
             }
 
             // Smooth auto-hide slide interpolation
-            let target_hide = if ms.fullscreen_hidden || !self.config.enabled {
+            let target_hide = if ms.fullscreen_hidden
+                || !self.config.enabled
+                || launchpad_on == Some(ms.monitor.handle)
+            {
                 1.0
             } else if self.config.auto_hide && !ms.auto_hide_revealed {
                 1.0
@@ -418,7 +432,9 @@ impl DockApp {
                 // frame. It looks once, before it slides in, and keeps that until it hides.
                 // ponytail: with auto-hide off the backdrop goes stale; sample beside the bar if
                 // that matters.
-                let may_look = excluded_from_capture(self.config.hide_from_capture)
+                // Reading the screen back is slow, so it also waits while Launchpad moves behind it.
+                let may_look = (excluded_from_capture(self.config.hide_from_capture)
+                    && !launchpad_moving)
                     || ms.capture.captured_size() == (0, 0);
                 if may_look
                     && matches!(ms.capture.capture_region(cap_rect), Ok(CaptureOutcome::Updated))
@@ -940,7 +956,25 @@ impl DockApp {
                     || self.spotlight_toggle_flag.load(Ordering::SeqCst)))
     }
 
+    /// Whether the next frame of Launchpad differs from the last one.
+    fn launchpad_moving(&self) -> bool {
+        self.closing_popup.as_ref().is_some_and(|(pw, _)| pw.kind == PopupKind::Launchpad)
+            || self.popup_window.as_ref().is_some_and(|pw| {
+                pw.kind == PopupKind::Launchpad
+                    && (pw.open_anim < 0.995
+                        || pw.open_vel.abs() > 0.01
+                        || self.popup_dirty
+                        || self.popup_dragging_left
+                        || self.last_scroll_active
+                        || self.last_slide_active)
+            })
+    }
+
     pub(super) fn next_frame_delay(&self) -> Duration {
+        if self.launchpad_moving() {
+            // Presenting waits for the display. A timer on top of that would skip refreshes.
+            return Duration::from_millis(1);
+        }
         if self.menu_bars.is_sliding() {
             return Duration::from_millis(8);
         }
@@ -962,6 +996,7 @@ impl DockApp {
             dm.dragging || dm.open_anim < 0.995 || dm.open_vel.abs() > 0.01
         });
         let any_anim = !self.bounces.is_idle()
+            || self.launchpad_waits
             || self.genie.is_animating()
             || self.last_scroll_active
             || self.last_slide_active

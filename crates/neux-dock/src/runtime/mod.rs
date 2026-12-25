@@ -42,7 +42,7 @@ use crate::apps::{AppClickAction, AppTracker, ForegroundApp, PidExeCache};
 use crate::audio;
 use crate::dnd::{DockDropEvent, DockDropRegistration, DockDropSink, DropZone};
 use crate::genie::GenieAnimator;
-use crate::icons::{self, IconCache};
+use crate::icons::{self, IconCache, IconLoader, IconRgba};
 use crate::ios_icons::{IosIconCache, IosIconKind};
 use crate::layout::{
     self, BounceTracker, DockItemInput, DockItemKind, DockLayoutParams, DockLayoutResult, RectF,
@@ -196,6 +196,8 @@ struct PopupWindowSurface {
 struct PopupFrame {
     glass: neux_glass_wgpu::GlassParams,
     extra: neux_glass_wgpu::GlassExtendedParams,
+    /// A second glass panel, between the first batch and the others
+    card: Option<(neux_glass_wgpu::GlassParams, neux_glass_wgpu::GlassExtendedParams)>,
     batches: Vec<UiDrawBatch>,
     pivot: [f32; 2],
 }
@@ -313,6 +315,11 @@ struct DockApp {
     default_file_manager: os_actions::DefaultFileManager,
     app_tracker: AppTracker,
     icon_cache: IconCache,
+    /// Icons of Launchpad. All of them while it is open, the first page of them otherwise.
+    launchpad_icons: HashMap<String, IconRgba>,
+    launchpad_loader: Option<IconLoader>,
+    /// Launchpad shows a gap where an icon is still loading.
+    launchpad_waits: bool,
     ios_icons: IosIconCache,
     widgets: WidgetRegistry,
     media_album_art: Option<(u64, u32, u32, Vec<u8>)>,

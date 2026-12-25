@@ -330,7 +330,8 @@ fn lens_glass(
     let hairline = smoothstep(1.5 * line, 0.35 * line, inner_depth);
     let glow = exp(-inner_depth / (4.0 * line)) * abs(facing);
     let shade = exp(-inner_depth / (9.0 * line)) * max(-facing, 0.0);
-    rgb *= 1.0 - shade * 0.16;
+    // Glass without a rim fills the screen and has no edge to shade.
+    rgb *= 1.0 - shade * 0.16 * step(0.001, params.rim_intensity);
     rgb += vec3<f32>(params.rim_intensity * (hairline * lit * 0.62 + glow * 0.10) + touch * 0.06);
     return rgb + audio_rim(local, uv_local, inner_depth);
 }
