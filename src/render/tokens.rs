@@ -848,7 +848,7 @@ impl NotchTheme {
     /// Resolve a complete, contrast-safe palette from `appearance.theme_id` and `appearance.accent_color`.
     pub fn resolve(theme_id: &str, accent_hex: &str) -> Self {
         let id = NotchThemeId::parse(theme_id);
-        let raw_accent = parse_hex_color(accent_hex).unwrap_or(Rgba::hex(0x60A5FA, 1.0));
+        let raw_accent = parse_hex_color(accent_hex).unwrap_or(colors::BLUE);
         let is_light = id == NotchThemeId::Frost;
         let accent = ensure_accent_contrast(raw_accent, is_light);
         let on_accent = if relative_luminance(accent) > 0.36 {
@@ -1560,7 +1560,7 @@ mod tests {
         assert!(contrast_ratio(white.text_primary, white.solid_bg) >= 7.0);
         // Accent itself stays legible on dark shell (never invisible black).
         assert!(relative_luminance(black.accent) >= 0.14);
-        // Invalid hex falls back cleanly to default blue (#60a5fa).
+        // Invalid hex falls back cleanly to default blue (#0A84FF).
         assert!(invalid.accent.b > invalid.accent.r);
 
         // Frost with #FFFFFF accent darkens accent so it stays legible on light glass.

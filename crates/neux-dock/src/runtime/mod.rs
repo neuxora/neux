@@ -196,8 +196,8 @@ struct PopupWindowSurface {
 struct PopupFrame {
     glass: neux_glass_wgpu::GlassParams,
     extra: neux_glass_wgpu::GlassExtendedParams,
-    /// A second glass panel, between the first batch and the others
-    card: Option<(neux_glass_wgpu::GlassParams, neux_glass_wgpu::GlassExtendedParams)>,
+    /// Further glass panels, each with the index of the batch it lies under
+    panels: Vec<(usize, neux_glass_wgpu::GlassParams, neux_glass_wgpu::GlassExtendedParams)>,
     batches: Vec<UiDrawBatch>,
     pivot: [f32; 2],
 }

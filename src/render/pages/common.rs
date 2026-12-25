@@ -277,6 +277,7 @@ pub fn on_fill(bg: Rgba) -> Rgba {
 pub fn card(comp: &NativeCompositor, r: HitRect, radius: f32, hover: f32, alpha: f32) {
     let fill = colors::FILL.with_alpha(0.07 + 0.04 * hover.clamp(0.0, 1.0));
     comp.fill_squircle((r.left, r.top, r.right, r.bottom), radius, fill.fade(alpha));
+    comp.glass_rim((r.left, r.top, r.right, r.bottom), radius, alpha);
 }
 
 /// Capsule button with a centered optional icon + label. `accent` marks the page's one primary

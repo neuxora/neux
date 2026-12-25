@@ -54,9 +54,31 @@ pub fn render_frame_to_rgba(
     ui_batches: &[UiDrawBatch],
     options: SnapshotOptions,
 ) -> Result<Vec<u8>, GlassError> {
+    let size = [width.max(1) as f32, height.max(1) as f32];
+    render_to_rgba(gpu, width, height, glass.target_format(), options, |view| {
+        let mut encoder = gpu
+            .device()
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("neux_snapshot_encoder"),
+            });
+        glass.render_extended(gpu, &mut encoder, view, glass_params, glass_extra);
+        ui.render_batches(gpu, &mut encoder, view, size, ui_batches);
+        gpu.queue().submit(std::iter::once(encoder.finish()));
+    })
+}
+
+/// Hands `draw` an offscreen target to submit its passes to, then reads it back like
+/// [`render_frame_to_rgba`].
+pub fn render_to_rgba(
+    gpu: &GpuContext,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+    options: SnapshotOptions,
+    draw: impl FnOnce(&wgpu::TextureView),
+) -> Result<Vec<u8>, GlassError> {
     let w = width.max(1);
     let h = height.max(1);
-    let format = glass.target_format();
 
     let offscreen = gpu.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("neux_snapshot_offscreen"),
@@ -73,7 +95,7 @@ pub fn render_frame_to_rgba(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let view = offscreen.create_view(&wgpu::TextureViewDescriptor::default());
+    draw(&offscreen.create_view(&wgpu::TextureViewDescriptor::default()));
 
     let unpadded_bytes_per_row = w * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -92,9 +114,6 @@ pub fn render_frame_to_rgba(
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("neux_snapshot_encoder"),
         });
-
-    glass.render_extended(gpu, &mut encoder, &view, glass_params, glass_extra);
-    ui.render_batches(gpu, &mut encoder, &view, [w as f32, h as f32], ui_batches);
 
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {

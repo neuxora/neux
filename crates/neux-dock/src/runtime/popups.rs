@@ -672,7 +672,7 @@ impl DockApp {
         let frame = PopupFrame {
             glass: leave(last.glass),
             extra: last.extra,
-            card: last.card.map(|(glass, extra)| (leave(glass), extra)),
+            panels: last.panels.iter().map(|&(at, glass, extra)| (at, leave(glass), extra)).collect(),
             batches,
             pivot: last.pivot,
         };
@@ -824,7 +824,26 @@ impl DockApp {
         let mut solid_quads: Vec<UiQuad> = Vec::with_capacity(dl.quads.len());
         let mut batches: Vec<UiDrawBatch> =
             Vec::with_capacity(dl.texts.len() + dl.icons.len() + dl.app_icons.len() + 5);
-        let mut card = None;
+        let mut panels = Vec::new();
+        // A quad in window pixels as a glass panel of its own.
+        let glass_panel = |q: &UiQuad, opacity: f32| {
+            let (mut glass, extra) = themes::popup_material(
+                &glass_cfg,
+                res_px,
+                [
+                    pivot_x + (q.pos[0] - pivot_x) * anim_scale,
+                    pivot_y + (q.pos[1] - pivot_y) * anim_scale + slide_y_px,
+                ],
+                q.size.map(|v| v * anim_scale),
+                q.corner_radius * anim_scale,
+                scale,
+                true,
+                None,
+            );
+            glass.opacity *= open_alpha * opacity;
+            glass.shadow_strength *= open_alpha * opacity;
+            (glass, extra)
+        };
         for (idx, q) in dl.quads.iter().enumerate() {
             // Skip the outermost solid surface quad (index 0) so the frosted Liquid Glass
             // shader renders the translucent panel, top specular rim, and 2-layer shadow cleanly.
@@ -842,22 +861,8 @@ impl DockApp {
                 dl.glass_card.filter(|&(at, _)| at == idx && pw.backdrop.is_some())
             {
                 batches.push(UiDrawBatch::solid(std::mem::take(&mut solid_quads)));
-                let (mut glass, extra) = themes::popup_material(
-                    &glass_cfg,
-                    res_px,
-                    [
-                        pivot_x + (sq.pos[0] - pivot_x) * anim_scale,
-                        pivot_y + (sq.pos[1] - pivot_y) * anim_scale + slide_y_px,
-                    ],
-                    sq.size.map(|v| v * anim_scale),
-                    sq.corner_radius * anim_scale,
-                    scale,
-                    true,
-                    None,
-                );
-                glass.opacity *= open_alpha * opacity;
-                glass.shadow_strength *= open_alpha * opacity;
-                card = Some((glass, extra));
+                let (glass, extra) = glass_panel(&sq, opacity);
+                panels.push((batches.len(), glass, extra));
                 continue;
             }
             solid_quads.push(sq);
@@ -1109,18 +1114,15 @@ impl DockApp {
         }
         // Render floating overlay layer (Launchpad context menu, quick-folder tooltips) strictly on top
         if !dl.overlay_quads.is_empty() {
-            let mut ov_quads = Vec::with_capacity(dl.overlay_quads.len());
-            for q in &dl.overlay_quads {
-                let mut sq = *q;
-                sq.pos[0] = q.pos[0] * scale + pad_px;
-                sq.pos[1] = q.pos[1] * scale + pad_px;
-                sq.size[0] = q.size[0] * scale;
-                sq.size[1] = q.size[1] * scale;
-                sq.corner_radius = q.corner_radius * scale;
-                sq.border_width = q.border_width * scale;
-                ov_quads.push(sq);
-            }
-            batches.push(UiDrawBatch::solid(ov_quads));
+            let glass_bg = pw.backdrop.as_ref().map(|_| popup_theme.overlay_bg);
+            let quads = dl.overlay_quads.iter().map(|q| UiQuad {
+                pos: q.pos.map(|v| v * scale + pad_px),
+                size: q.size.map(|v| v * scale),
+                corner_radius: q.corner_radius * scale,
+                border_width: q.border_width * scale,
+                ..*q
+            });
+            push_overlay_quads(quads, glass_bg, |q| glass_panel(q, 1.0), &mut batches, &mut panels);
         }
         for item in &dl.overlay_texts {
             let align = match item.align {
@@ -1199,7 +1201,7 @@ impl DockApp {
         let frame = PopupFrame {
             glass: glass_params,
             extra,
-            card,
+            panels,
             batches,
             pivot: [pivot_x, pivot_y],
         };
@@ -1280,11 +1282,33 @@ fn query_window_rect_logical(_hwnd: isize, _mon: &MonitorDescriptor) -> Option<[
     None
 }
 
+/// Batches the quads of menus and tooltips. Where popups are glass, those in `glass_bg` become glass
+/// panels, whose own shadow replaces the menu's.
+fn push_overlay_quads(
+    quads: impl Iterator<Item = UiQuad>,
+    glass_bg: Option<[f32; 4]>,
+    glass_panel: impl Fn(&UiQuad) -> (neux_glass_wgpu::GlassParams, GlassExtendedParams),
+    batches: &mut Vec<UiDrawBatch>,
+    panels: &mut Vec<(usize, neux_glass_wgpu::GlassParams, GlassExtendedParams)>,
+) {
+    let mut run = Vec::new();
+    for q in quads {
+        if glass_bg == Some(q.color) {
+            batches.push(UiDrawBatch::solid(std::mem::take(&mut run)));
+            let (glass, extra) = glass_panel(&q);
+            panels.push((batches.len(), glass, extra));
+        } else if glass_bg.is_none() || q.color != crate::popups::MENU_SHADOW {
+            run.push(q);
+        }
+    }
+    batches.push(UiDrawBatch::solid(run));
+}
+
 /// Present one popup frame. False when the surface was not ready.
 fn present_popup(
     gpu: &GpuContext,
     pw: &mut PopupWindowSurface,
-    PopupFrame { glass, extra, card, batches, .. }: &PopupFrame,
+    PopupFrame { glass, extra, panels, batches, .. }: &PopupFrame,
 ) -> bool {
     let frame = match pw.surface_host.surface().get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(f)
@@ -1302,12 +1326,12 @@ fn present_popup(
         .texture
         .create_view(&wgpu::TextureViewDescriptor::default());
     let size = [pw.width_px as f32, pw.height_px as f32];
-    draw_popup_frame(gpu, &view, size, &mut pw.glass, &mut pw.ui, (glass, extra), card.as_ref(), batches);
+    draw_popup_frame(gpu, &view, size, &mut pw.glass, &mut pw.ui, (glass, extra), panels, batches);
     gpu.queue().present(frame);
     true
 }
 
-/// The glass panel, the first batch, the second panel if there is one, then the other batches.
+/// The glass panel, then the batches, with each further panel right before the batch it names.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_popup_frame(
     gpu: &GpuContext,
@@ -1316,7 +1340,7 @@ pub(super) fn draw_popup_frame(
     glass: &mut GlassRenderer,
     ui: &mut UiRenderer,
     (params, extra): (&neux_glass_wgpu::GlassParams, &GlassExtendedParams),
-    card: Option<&(neux_glass_wgpu::GlassParams, GlassExtendedParams)>,
+    panels: &[(usize, neux_glass_wgpu::GlassParams, GlassExtendedParams)],
     batches: &[UiDrawBatch],
 ) {
     let new_encoder = || {
@@ -1326,14 +1350,90 @@ pub(super) fn draw_popup_frame(
     };
     let mut encoder = new_encoder();
     glass.render_extended(gpu, &mut encoder, view, params, extra);
-    let mut rest = batches;
-    if let (Some((params, extra)), Some((under, over))) = (card, batches.split_first()) {
-        ui.render_batches(gpu, &mut encoder, view, size, std::slice::from_ref(under));
-        // Both UI passes fill the same instance buffer, so the first has to be submitted before.
+    let mut drawn = 0;
+    for (at, params, extra) in panels {
+        ui.render_batches(gpu, &mut encoder, view, size, &batches[drawn..*at]);
+        // All UI passes fill one instance buffer and all panels one uniform, so each pair has to be
+        // submitted before the next.
         gpu.queue().submit(std::iter::once(std::mem::replace(&mut encoder, new_encoder()).finish()));
         glass.render_overlay_panel(gpu, &mut encoder, view, params, extra);
-        rest = over;
+        drawn = *at;
     }
-    ui.render_batches(gpu, &mut encoder, view, size, rest);
+    ui.render_batches(gpu, &mut encoder, view, size, &batches[drawn..]);
     gpu.queue().submit(std::iter::once(encoder.finish()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popups::{LaunchpadApp, LaunchpadState, Rect};
+
+    /// Launchpad with an app's menu open and a tooltip, over a dark and a bright desktop.
+    /// Renders to `NEUX_VISUAL_QA_DIR`.
+    #[test]
+    #[ignore = "writes PNGs for a human to look at"]
+    fn visual_qa_overlay_glass() {
+        let dir = PathBuf::from(std::env::var("NEUX_VISUAL_QA_DIR").expect("NEUX_VISUAL_QA_DIR"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gpu = GpuContext::new().unwrap();
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut glass = GlassRenderer::new(&gpu, format);
+        let mut ui = UiRenderer::new(&gpu, format);
+        let mut text = TextRasterizer::new().unwrap();
+        let mut lp = LaunchpadState::default();
+        lp.all_apps = (0..18).map(|i| LaunchpadApp::new(format!("App {i}"), format!("app{i}.exe"))).collect();
+        lp.pinned_apps = lp.all_apps.clone();
+
+        for (name, light) in [("dark", false), ("light", true)] {
+            let cfg = crate::DockGlassConfig { theme: crate::DockThemePreset::LiquidGlass, ..Default::default() }
+                .over(light);
+            let theme = PopupTheme::from_glass_config(&cfg);
+            let mut dl = lp.build_draw_list(&theme);
+            let [w, h] = dl.size.map(|v| v as u32);
+            let menu = Rect::new(200.0, 150.0, 190.0, 180.0);
+            let tip = Rect::new(60.0, 80.0, 150.0, 22.0);
+            dl.push_overlay_solid(menu, crate::popups::MENU_SHADOW, 12.0);
+            dl.push_overlay_bordered(menu, theme.overlay_bg, theme.border_color, 1.0, 12.0);
+            dl.push_overlay_solid(Rect::new(206.0, 186.0, 178.0, 30.0), theme.accent_soft, 8.0);
+            dl.push_overlay_solid(tip, theme.overlay_bg, 6.0);
+            let bgra: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    let k = (((i % w) as f32 + (i / w) as f32 * 0.7) * 0.03).sin() * 0.5 + 0.5;
+                    let base = if light { 170.0 } else { 20.0 };
+                    [(base + 80.0 * k) as u8, (base + 60.0 * (1.0 - k)) as u8, (base + 40.0) as u8, 255]
+                })
+                .collect();
+            glass.upload_backdrop_bgra(&gpu, w, h, &bgra);
+            let res = [w as f32, h as f32];
+            let material = |q: &UiQuad| {
+                themes::popup_material(&cfg, res, q.pos, q.size, q.corner_radius, 1.0, true, None)
+            };
+            let (params, extra) = material(&UiQuad::solid([0.0; 2], res, [0.0; 4], 26.0));
+            let mut batches = vec![UiDrawBatch::solid(dl.quads[1..].to_vec())];
+            let mut panels = Vec::new();
+            let mut texts = |items: &[(Rect, String)], batches: &mut Vec<UiDrawBatch>| {
+                for (r, s) in items {
+                    let style = TextStyle::new(13.0).color(theme.text_primary).max_size(r.width, r.height);
+                    push_rasterized_text(
+                        &gpu, &mut ui, Some(&mut text), s, &style, [r.x, r.y, r.width, r.height],
+                        TextAlign::Center, batches,
+                    );
+                }
+            };
+            let under: Vec<_> = dl.texts.iter().map(|t| (t.rect, t.text.clone())).collect();
+            texts(&under, &mut batches);
+            push_overlay_quads(dl.overlay_quads.iter().copied(), Some(theme.overlay_bg), material, &mut batches, &mut panels);
+            assert_eq!(panels.len(), 2);
+            let mut over = vec![(tip, "Quit Neux & Restore".to_string())];
+            for (i, s) in ["Open", "Run as Administrator", "Pin to Front", "Copy Path", "Uninstall"].iter().enumerate() {
+                over.push((Rect::new(206.0, 156.0 + 32.0 * i as f32, 178.0, 30.0), s.to_string()));
+            }
+            texts(&over, &mut batches);
+            let rgba = neux_glass_wgpu::render_to_rgba(&gpu, w, h, format, SnapshotOptions::over_color([90, 90, 90, 255]), |view| {
+                draw_popup_frame(&gpu, view, res, &mut glass, &mut ui, (&params, &extra), &panels, &batches);
+            })
+            .unwrap();
+            neux_glass_wgpu::write_rgba_png(dir.join(format!("overlay_{name}.png")), w, h, &rgba).unwrap();
+        }
+    }
 }

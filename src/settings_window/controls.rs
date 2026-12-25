@@ -275,7 +275,7 @@ pub struct SettingsPalette {
     pub popup_border: Rgba,
 }
 
-/// Groups and controls are told apart by fill alone. Only Windows High Contrast draws their lines.
+/// Controls are told apart by fill alone. Only Windows High Contrast draws their lines.
 const NO_LINE: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.0);
 
 impl SettingsPalette {
@@ -293,7 +293,7 @@ impl SettingsPalette {
             card_bg: D4::CARD_FILL,
             card_glass_bg: D4::CARD_FILL,
             card_divider: NO_LINE,
-            card_border: NO_LINE,
+            card_border: Rgba::hex(0xFFFFFF, 0.16),
             text_primary: Rgba::hex(0xFFFFFF, 0.96),
             text_secondary: Rgba::hex(0xD1D1D6, 1.0),
             text_dim: Rgba::hex(0x98989F, 1.0),
@@ -313,17 +313,17 @@ impl SettingsPalette {
         Self {
             is_light: true,
             canvas_bg: Rgba::hex(0xF2F2F7, 1.0),
-            canvas_glass_bg: Rgba::hex(0xF2F2F7, 0.86),
+            canvas_glass_bg: Rgba::hex(0xF2F2F7, 0.60),
             sidebar_bg: Rgba::hex(0xE5E5EA, 0.96),
-            sidebar_glass_bg: Rgba::hex(0xE5E5EA, 0.80),
+            sidebar_glass_bg: Rgba::hex(0xFFFFFF, 0.34),
             sidebar_sel_fill: Rgba::hex(0xFFFFFF, 0.88),
             sidebar_sel_rim: NO_LINE,
             sidebar_hover: Rgba::hex(0x000000, 0.05),
             sidebar_fade_glass: Rgba::hex(0xE5E5EA, 0.90),
             card_bg: Rgba::hex(0xFFFFFF, 1.0),
-            card_glass_bg: Rgba::hex(0xFFFFFF, 0.90),
+            card_glass_bg: Rgba::hex(0xFFFFFF, 0.50),
             card_divider: NO_LINE,
-            card_border: NO_LINE,
+            card_border: Rgba::hex(0xFFFFFF, 0.80),
             text_primary: Rgba::hex(0x1C1C1E, 1.0),
             text_secondary: Rgba::hex(0x3A3A3C, 1.0),
             text_dim: Rgba::hex(0x636366, 1.0),
