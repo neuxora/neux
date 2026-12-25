@@ -237,7 +237,12 @@ struct ForegroundWindow {
     eligible: bool,
 }
 
-/// Name of the active app, as shown in the menu bar.
+/// Store apps all run inside ApplicationFrameHost, so its program says nothing about them.
+fn is_store_frame(class_name: &str) -> bool {
+    class_name.eq_ignore_ascii_case("ApplicationFrameWindow")
+}
+
+/// The active app, as shown in the menu bar.
 pub struct ForegroundApp {
     last_hwnd: isize,
     /// The active app's window, 0 on the desktop.
@@ -245,6 +250,8 @@ pub struct ForegroundApp {
     pids: PidExeCache,
     names: HashMap<String, String>,
     current: String,
+    /// What the icon of the active app is read from: its program, or its AppsFolder entry.
+    icon_path: String,
 }
 
 impl Default for ForegroundApp {
@@ -255,6 +262,7 @@ impl Default for ForegroundApp {
             pids: PidExeCache::default(),
             names: HashMap::new(),
             current: "Neux".to_string(),
+            icon_path: String::new(),
         }
     }
 }
@@ -277,6 +285,11 @@ impl ForegroundApp {
             }
             ForegroundKind::App => {
                 self.window = hwnd;
+                self.icon_path = if is_store_frame(&win.class_name) {
+                    platform::store_app_path(hwnd).unwrap_or_default()
+                } else {
+                    self.pids.resolve_pid(win.pid)
+                };
                 self.current = self.app_name(win);
             }
         }
@@ -285,6 +298,11 @@ impl ForegroundApp {
 
     pub fn has_window(&self) -> bool {
         self.window != 0
+    }
+
+    /// The active app's window and the path its icon comes from, `None` on the desktop.
+    pub fn icon_source(&self) -> Option<(isize, &str)> {
+        self.has_window().then_some((self.window, self.icon_path.as_str()))
     }
 
     /// Every window of the active app, the active one first.
@@ -296,8 +314,7 @@ impl ForegroundApp {
     }
 
     fn app_name(&mut self, win: ForegroundWindow) -> String {
-        // Store apps all run inside ApplicationFrameHost; only their title names them.
-        if win.class_name.eq_ignore_ascii_case("ApplicationFrameWindow") {
+        if is_store_frame(&win.class_name) {
             return win.title;
         }
         let exe = self.pids.resolve_pid(win.pid);
@@ -850,6 +867,25 @@ mod platform {
         }
     }
 
+    /// The shell path of the Store app in frame window `raw_hwnd`.
+    pub fn store_app_path(raw_hwnd: isize) -> Option<String> {
+        use windows::core::GUID;
+        use windows::Win32::UI::Shell::PropertiesSystem::{
+            IPropertyStore, SHGetPropertyStoreForWindow, PROPERTYKEY,
+        };
+        // PKEY_AppUserModel_ID
+        let key = PROPERTYKEY {
+            fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+            pid: 5,
+        };
+        let id = unsafe {
+            let store: IPropertyStore =
+                SHGetPropertyStoreForWindow(HWND(raw_hwnd as *mut c_void)).ok()?;
+            store.GetValue(&key).ok()?.to_string()
+        };
+        (!id.is_empty()).then(|| format!("shell:AppsFolder\\{id}"))
+    }
+
     /// The name an executable gives itself ("Google Chrome" for `chrome.exe`).
     pub fn file_description(exe: &str) -> Option<String> {
         let path: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1073,6 +1109,9 @@ mod platform {
             class_name: String::new(),
             eligible: false,
         }
+    }
+    pub fn store_app_path(_hwnd: isize) -> Option<String> {
+        None
     }
     pub fn file_description(_exe: &str) -> Option<String> {
         None

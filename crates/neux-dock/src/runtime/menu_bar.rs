@@ -14,6 +14,8 @@ const SIDE_PAD: f32 = 16.0;
 const FONT_PX: f32 = 13.0;
 const ICON_PX: f32 = 16.0;
 const LOGO_PX: f32 = 20.0;
+/// Icons of apps are read at this size and scaled down on the GPU.
+const APP_ICON_PX: u32 = 48;
 const WINDOW_LABEL: &str = "Window";
 /// Space between the Notch and the nearest item, and between the app name and the items.
 const GAP: f32 = 8.0;
@@ -130,6 +132,8 @@ fn notch_span(mon: &MonitorDescriptor, notch: DockLiveNotch) -> Option<[f32; 2]>
 #[derive(Clone, PartialEq)]
 struct Content {
     app: String,
+    /// Texture of the active app's icon, `None` for the Neux mark.
+    logo: Option<u64>,
     clock: String,
     /// Charge in percent, and whether the PC is plugged in.
     battery: Option<(u8, bool)>,
@@ -137,9 +141,26 @@ struct Content {
     wifi: Option<u8>,
     items: Vec<(BarItem, [f32; 4])>,
     hover: Option<BarItem>,
-    open: Option<BarItem>,
+    /// How far each item that is open, opening or closing is open, from 0 to 1.
+    opened: Vec<(BarItem, f32)>,
     /// How far the bar is moved up out of the screen, in physical pixels.
     lift: f32,
+}
+
+/// Size of an icon that is `t` open: it swells on the way and rests at its own size.
+fn pop_scale(t: f32) -> f32 {
+    1.0 + 0.22 * (t.clamp(0.0, 1.0) * std::f32::consts::PI).sin()
+}
+
+/// Scale `q` around `center`. A negative `sy` turns it upside down.
+fn scale_quad(q: &mut UiQuad, center: [f32; 2], sx: f32, sy: f32) {
+    let mid_y = center[1] + (q.pos[1] + q.size[1] * 0.5 - center[1]) * sy;
+    q.size = [q.size[0] * sx, (q.size[1] * sy.abs()).max(1.0)];
+    q.pos = [center[0] + (q.pos[0] - center[0]) * sx, mid_y - q.size[1] * 0.5];
+    q.corner_radius *= sx;
+    if sy < 0.0 {
+        std::mem::swap(&mut q.uv_min[1], &mut q.uv_max[1]);
+    }
 }
 
 fn battery_quads(rect: [f32; 4], (pct, plugged): (u8, bool), ink: [f32; 4], k: f32) -> Vec<UiQuad> {
@@ -199,7 +220,8 @@ fn watch_wifi() -> mpsc::Receiver<Option<u8>> {
     rx
 }
 
-/// The way out of the screen and back: 0 is at rest, 1 is out of sight. It moves like the Notch.
+/// A spring between 0 and 1 that moves like the Notch. For a bar 1 is out of sight; for an item
+/// 1 is open.
 #[derive(Default)]
 struct Slide {
     at: f32,
@@ -207,6 +229,15 @@ struct Slide {
 }
 
 impl Slide {
+    /// One step, or all the way when `dt` is infinite.
+    fn advance(&mut self, to_one: bool, dt: f32) {
+        if !dt.is_finite() {
+            *self = Self { at: if to_one { 1.0 } else { 0.0 }, vel: 0.0 };
+        } else if self.is_moving(to_one) {
+            self.step(to_one, dt);
+        }
+    }
+
     fn is_moving(&self, hide: bool) -> bool {
         self.at != if hide { 1.0 } else { 0.0 }
     }
@@ -239,6 +270,9 @@ struct MenuBarSurface {
     over_light: bool,
     fullscreen: bool,
     slide: Slide,
+    /// The item whose popup is open.
+    open: Option<BarItem>,
+    opening: Vec<(BarItem, Slide)>,
     reserve_tries: u32,
     /// What is on screen; `None` forces a redraw.
     drawn: Option<Content>,
@@ -261,6 +295,8 @@ pub(super) struct MenuBars {
     wifi: Option<u8>,
     /// The item whose popup is open, and its bar.
     open: Option<(BarItem, isize)>,
+    /// Where the active app's icon was read from, and the icon if it has one.
+    app_icon: Option<(String, Option<IconRgba>)>,
 }
 
 fn bar_rect(mon: &MonitorDescriptor) -> ScreenRect {
@@ -327,6 +363,8 @@ impl MenuBarSurface {
             over_light: false,
             fullscreen: false,
             slide: Slide::default(),
+            open: None,
+            opening: Vec::new(),
             reserve_tries: 0,
             drawn: None,
             items: Vec::new(),
@@ -337,6 +375,18 @@ impl MenuBarSurface {
         bar.show();
         shell::reserve_top_edge(bar.window.hwnd(), rect);
         Ok(bar)
+    }
+
+    /// Move the items toward `open`. `dt` is infinite when nothing may animate.
+    fn step_opening(&mut self, open: Option<BarItem>, dt: f32) {
+        self.open = open;
+        if let Some(item) = open.filter(|o| self.opening.iter().all(|(i, _)| i != o)) {
+            self.opening.push((item, Slide::default()));
+        }
+        for (item, s) in &mut self.opening {
+            s.advance(open == Some(*item), dt);
+        }
+        self.opening.retain(|(i, s)| open == Some(*i) || s.is_moving(false));
     }
 
     /// Ask for the space again if it is gone, for example after Explorer restarted.
@@ -391,6 +441,7 @@ impl MenuBarSurface {
         config: &DockConfig,
         mut rasterizer: Option<&mut TextRasterizer>,
         mut icons: Option<&mut SfIconRasterizer>,
+        app_icon: Option<&IconRgba>,
         content: Content,
     ) {
         let scale = self.monitor.scale_factor.max(1.0);
@@ -422,20 +473,30 @@ impl MenuBarSurface {
             [x, y - content.lift, w, h]
         };
 
+        let opened =
+            |item| content.opened.iter().find(|(i, _)| *i == item).map_or(0.0, |(_, t)| *t);
+
         let mut quads = Vec::new();
         for &(item, rect) in &content.items {
             let [x, y, w, h] = px(rect);
-            if [content.hover, content.open].contains(&Some(item)) {
+            let t = opened(item);
+            let lit = if content.hover == Some(item) { 1.0 } else { t.clamp(0.0, 1.0) };
+            if lit > 0.0 {
                 let inset = 4.0 * scale;
+                let [r, g, b, a] = tokens.tile_hover;
                 quads.push(UiQuad::solid(
                     [x, y + inset],
                     [w, h - inset * 2.0],
-                    tokens.tile_hover,
+                    [r, g, b, a * lit],
                     6.0 * scale,
                 ));
             }
             if let (BarItem::Battery, Some(battery)) = (item, content.battery) {
-                quads.extend(battery_quads([x, y, w, h], battery, ink, scale));
+                let mut parts = battery_quads([x, y, w, h], battery, ink, scale);
+                for q in &mut parts {
+                    scale_quad(q, [x + w * 0.5, y + h * 0.5], pop_scale(t), pop_scale(t));
+                }
+                quads.extend(parts);
             }
         }
         let mut batches = vec![UiDrawBatch::solid(quads)];
@@ -480,8 +541,25 @@ impl MenuBarSurface {
             let color = [ink[0], ink[1], ink[2], ink[3] * alpha];
             let size = if item == BarItem::Logo { LOGO_PX } else { ICON_PX };
             let size = (size * scale).round() as u32;
-            let icons = icons.as_deref_mut();
-            push_sf_icon_centered(gpu, &mut self.ui, icons, icon, size, color, px(rect), &mut batches);
+            let first = batches.len();
+            if let (BarItem::Logo, Some(tex), Some(app)) = (item, content.logo, app_icon) {
+                self.ui.upload_texture_bgra(gpu, tex, app.width, app.height, &app.pixels);
+                let ([x, y, w, h], size) = (px(rect), size as f32);
+                let at = [(x + (w - size) * 0.5).round(), (y + (h - size) * 0.5).round()];
+                let quad = UiQuad::textured(at, [size, size], [0.0, 0.0], [1.0, 1.0], 0.0);
+                batches.push(UiDrawBatch::textured(tex, vec![quad]));
+            } else {
+                let icons = icons.as_deref_mut();
+                push_sf_icon_centered(gpu, &mut self.ui, icons, icon, size, color, px(rect), &mut batches);
+            }
+            let t = opened(item);
+            let pop = pop_scale(t);
+            // The arrow of the tray turns over: up while closed, down while open.
+            let flip = if item == BarItem::Tray { 1.0 - 2.0 * t.clamp(0.0, 1.0) } else { 1.0 };
+            for q in batches[first..].iter_mut().flat_map(|b| &mut b.quads) {
+                let center = [q.pos[0] + q.size[0] * 0.5, q.pos[1] + q.size[1] * 0.5];
+                scale_quad(q, center, pop, pop * flip);
+            }
         }
 
         let frame = match self.surface_host.surface().get_current_texture() {
@@ -520,7 +598,18 @@ fn capture_behind(monitor: &MonitorDescriptor, config: &DockConfig) -> Option<De
 
 impl MenuBars {
     pub(super) fn is_sliding(&self) -> bool {
-        self.bars.iter().any(|b| b.slide.is_moving(b.fullscreen))
+        self.bars.iter().any(|b| {
+            b.slide.is_moving(b.fullscreen)
+                || b.opening.iter().any(|(i, s)| s.is_moving(b.open == Some(*i)))
+        })
+    }
+
+    /// Where the middle of the open item is, in logical pixels from the left of its monitor.
+    pub(super) fn open_center(&self) -> Option<f32> {
+        let (item, hwnd) = self.open?;
+        let bar = self.bars.iter().find(|b| b.window.hwnd() == hwnd)?;
+        let (_, [x, _, w, _]) = bar.items.iter().find(|(i, _)| *i == item)?;
+        Some(x + w * 0.5)
     }
 
     pub(super) fn create(
@@ -690,6 +779,26 @@ impl DockApp {
         .collect()
     }
 
+    /// Read the icon of the active app when that is another one than before.
+    fn update_bar_app_icon(&mut self) {
+        let bars = &mut self.menu_bars;
+        let Some((hwnd, path)) = bars.app.icon_source() else {
+            bars.app_icon = None;
+            return;
+        };
+        // A program that hides its path still has a window icon.
+        let key = if path.is_empty() { format!("bar:{hwnd}") } else { format!("bar:{path}") };
+        if bars.app_icon.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let icon = self.icon_cache.get(&key).or_else(|| {
+            let icon = icons::extract_app_icon_hires(path, Some(hwnd), APP_ICON_PX)?;
+            self.icon_cache.insert(key.clone(), icon.clone());
+            Some(icon)
+        });
+        bars.app_icon = Some((key, icon));
+    }
+
     pub(super) fn tick_menu_bars(&mut self) {
         if self.menu_bars.is_empty() {
             return;
@@ -729,6 +838,7 @@ impl DockApp {
             format!("{}  {time}", now.format("%a %b %-d"))
         };
         let app = self.menu_bars.app.poll(periodic).to_string();
+        self.update_bar_app_icon();
         let wanted = self.wanted_bar_items();
         let telemetry = &self.popups.state().control_center.telemetry;
         let battery = telemetry.battery_percent.map(|pct| (pct, telemetry.on_ac_power));
@@ -750,6 +860,10 @@ impl DockApp {
         let dt = self.menu_bars.last_tick.replace(tick).map_or(0.0, |t| (tick - t).as_secs_f32());
         let dt = if system_animations_enabled() { dt.min(0.017) } else { f32::INFINITY };
 
+        let app_icon = match &self.menu_bars.app_icon {
+            Some((key, Some(icon))) => Some((hash_str_u64(key), icon)),
+            _ => None,
+        };
         for bar in &mut self.menu_bars.bars {
             let fullscreen = shell::is_monitor_fullscreen(&bar.monitor, &[]);
             if fullscreen != bar.fullscreen {
@@ -769,12 +883,9 @@ impl DockApp {
             } else if !fullscreen && notch.is_some_and(|n| bar.window.is_above(n)) {
                 bar.show();
             }
+            bar.step_opening(open.filter(|o| o.1 == bar.window.hwnd()).map(|o| o.0), dt);
             if bar.slide.is_moving(fullscreen) {
-                if dt.is_finite() {
-                    bar.slide.step(fullscreen, dt);
-                } else {
-                    bar.slide = Slide { at: if fullscreen { 1.0 } else { 0.0 }, vel: 0.0 };
-                }
+                bar.slide.advance(fullscreen, dt);
                 if bar.slide.at >= 1.0 && fullscreen {
                     bar.window.hide();
                     bar.glass.release_transient_textures();
@@ -801,19 +912,20 @@ impl DockApp {
             bar.items.clone_from(&items);
             let content = Content {
                 app: app.clone(),
+                logo: app_icon.map(|(tex, _)| tex),
                 clock: clock.clone(),
                 battery,
                 wifi,
                 items,
                 hover: bar.hover,
-                open: open.filter(|o| o.1 == bar.window.hwnd()).map(|o| o.0),
+                opened: bar.opening.iter().map(|(i, s)| (*i, s.at)).collect(),
                 // A little further than its height, to take the lit bottom edge along. Coming back
                 // it stops at the edge of the screen instead of overshooting.
                 lift: bar.slide.at.max(0.0) * (bar.surface_cfg.height as f32 + 4.0 * scale),
             };
             if bar.drawn.as_ref() != Some(&content) {
                 let (text, icons) = (self.text_rasterizer.as_mut(), self.icon_rasterizer.as_mut());
-                bar.render(&gpu, &self.config, text, icons, content);
+                bar.render(&gpu, &self.config, text, icons, app_icon.map(|(_, i)| i), content);
             }
         }
     }
@@ -906,6 +1018,23 @@ mod tests {
         assert_eq!(run(false, 125), 0.0);
         assert_eq!(run(true, 125), 1.0);
         assert_eq!(run(false, 125), 0.0);
+    }
+
+    #[test]
+    fn an_open_arrow_is_the_closed_one_upside_down() {
+        let icon = || UiQuad::textured([10.0, 20.0], [16.0, 16.0], [0.0, 0.0], [1.0, 1.0], 0.0);
+        let center = [18.0, 28.0];
+        assert!((pop_scale(0.0) - 1.0).abs() < 1e-5 && (pop_scale(1.0) - 1.0).abs() < 1e-5);
+
+        let mut open = icon();
+        scale_quad(&mut open, center, 1.0, -1.0);
+        assert_eq!((open.pos, open.size), ([10.0, 20.0], [16.0, 16.0]));
+        assert_eq!((open.uv_min, open.uv_max), ([0.0, 1.0], [1.0, 0.0]));
+
+        // Halfway it is a flat line through the middle.
+        let mut half = icon();
+        scale_quad(&mut half, center, 1.0, 0.0);
+        assert_eq!((half.pos[1] + half.size[1] * 0.5, half.size[1]), (28.0, 1.0));
     }
 
     #[test]

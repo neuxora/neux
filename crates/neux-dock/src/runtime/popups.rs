@@ -702,11 +702,7 @@ impl DockApp {
         }
 
         // The opening starts with the first frame on screen, and a slow frame does not make it jump.
-        let dt = match full_screen {
-            true if pw.last_frame.is_none() => 0.0,
-            true => dt.min(0.02),
-            false => dt,
-        };
+        let dt = if pw.last_frame.is_none() { 0.0 } else { dt.min(0.02) };
         // Silky macOS Sequoia underdamped spring for popup open (scale + slide + fade)
         let open_spring_active = step_open_spring(&mut pw.open_anim, &mut pw.open_vel, dt);
         let popup_active_anim = open_spring_active
@@ -720,8 +716,17 @@ impl DockApp {
         self.popup_dirty = false;
         let open_t = pw.open_anim;
         let open_alpha = open_t.clamp(0.0, 1.0);
+        // A popup of the menu bar grows out of the item that opened it.
+        let bar_item_x = self
+            .menu_bars
+            .open_center()
+            .zip(self.popups.placement())
+            .filter(|(_, p)| !full_screen && p.edge == DockEdge::Top)
+            .map(|(x, p)| (x - p.rect.x).clamp(0.0, p.rect.width));
         let anim_scale = if full_screen {
             1.0 + 0.10 * (1.0 - open_alpha)
+        } else if bar_item_x.is_some() {
+            (0.80 + 0.20 * open_t).clamp(0.75, 1.04)
         } else {
             (0.90 + 0.10 * open_t).clamp(0.85, 1.04)
         };
@@ -738,7 +743,7 @@ impl DockApp {
         let res_px = [pw.width_px as f32, pw.height_px as f32];
         let panel_w_px = pw.logical_size[0] * scale;
         let panel_h_px = pw.logical_size[1] * scale;
-        let pivot_x = pad_px + panel_w_px * 0.5;
+        let pivot_x = pad_px + bar_item_x.map_or(panel_w_px * 0.5, |x| x * scale);
         let pivot_y = if full_screen {
             pad_px + panel_h_px * 0.5
         } else if slide_dir > 0.0 {
