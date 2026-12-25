@@ -145,6 +145,10 @@ pub struct DockWidgetsConfig {
     pub detachable_lyrics: bool,
     pub file_shelf: bool,
     pub calendar_agenda: bool,
+    /// The Calendar icon at the end of the Dock.
+    pub calendar: bool,
+    /// The Control Center icon at the end of the Dock.
+    pub control_center: bool,
     pub weather: bool,
     pub prayer_times: bool,
     pub sys_stats: bool,
@@ -173,6 +177,8 @@ impl Default for DockWidgetsConfig {
             detachable_lyrics: true,
             file_shelf: false,
             calendar_agenda: false,
+            calendar: true,
+            control_center: true,
             weather: false,
             prayer_times: false,
             sys_stats: false,
@@ -489,6 +495,7 @@ mod tests {
         assert!(cfg.widgets.detachable_lyrics);
         assert!(!cfg.widgets.file_shelf);
         assert!(!cfg.widgets.calendar_agenda);
+        assert!(cfg.widgets.calendar && cfg.widgets.control_center);
         assert!(!cfg.widgets.weather);
         assert!(!cfg.widgets.ask_neux);
         assert!(!cfg.widgets.workspaces);

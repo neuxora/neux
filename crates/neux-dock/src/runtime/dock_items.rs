@@ -86,21 +86,25 @@ impl DockApp {
         }
 
         // Section 3: Control Center + Calendar/Clock (uniform macOS squircle icons)
-        items.push(DockItemInput {
-            id: "sys:control_center".to_string(),
-            label: "Control Center".to_string(),
-            kind: DockItemKind::ControlCenter,
-            base_main_span: slot,
-            magnifiable: true,
-        });
-        let clock_str = chrono::Local::now().format("%b %d").to_string();
-        items.push(DockItemInput {
-            id: "sys:clock".to_string(),
-            label: clock_str,
-            kind: DockItemKind::Clock,
-            base_main_span: slot,
-            magnifiable: true,
-        });
+        if self.config.widgets.control_center {
+            items.push(DockItemInput {
+                id: "sys:control_center".to_string(),
+                label: "Control Center".to_string(),
+                kind: DockItemKind::ControlCenter,
+                base_main_span: slot,
+                magnifiable: true,
+            });
+        }
+        if self.config.widgets.calendar {
+            let clock_str = chrono::Local::now().format("%b %d").to_string();
+            items.push(DockItemInput {
+                id: "sys:clock".to_string(),
+                label: clock_str,
+                kind: DockItemKind::Clock,
+                base_main_span: slot,
+                magnifiable: true,
+            });
+        }
 
         // Locked 3-zone ordering: Left (Launchpad/Spotlight) | Center (Apps) | Right (Widgets/Control Center/Clock).
         // Within each zone, user drag order is preserved and newly opened apps always append inside the Center zone.
