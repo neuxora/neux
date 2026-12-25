@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-26
+
 ### Added
 
 - **Settings → Menu Bar**: a tab with a live preview, where the menu bar can have its own theme instead of the Dock's.
@@ -338,7 +340,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/neuxora/neux/releases/tag/v1.5.1
 [1.5.0]: https://github.com/neuxora/neux/releases/tag/v1.5.0
 [1.4.1]: https://github.com/neuxora/neux/releases/tag/v1.4.1
 [1.4.0]: https://github.com/neuxora/neux/releases/tag/v1.4.0

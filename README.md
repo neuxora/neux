@@ -8,13 +8,13 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Stable Release](https://img.shields.io/badge/Release-v1.5.0-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Stable Release](https://img.shields.io/badge/Release-v1.5.1-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-693%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-696%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.5.0 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.0.exe)**
+**[Download Windows Installer (v1.5.1 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.1.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -30,11 +30,12 @@
 
 ## What's New in v1.5
 
-- **Menu bar along the top edge:** The active app with its icon and menus on the left; tray apps, battery, Wi-Fi, Spotlight, Control Center, and the clock on the right. Turn it on in **Settings → Menu Bar → Show menu bar**.
+- **Menu bar along the top edge:** The active app with its icon and menus on the left; tray apps, battery, Wi-Fi, Spotlight, Control Center, and the clock on the right. Turn it on in **Settings → Menu Bar**, where it can have its own theme with a live preview.
 - **Full-screen Launchpad:** Pages of app icons over a blurred desktop, with search on top and Liquid Glass folders.
 - **Spotlight that starts small:** It opens as just the search bar, puts the Top Hit first, and completes the name while you type.
 - **A Dock that moves with your music:** An equalizer on the media icon and a rim that glows in the color of the album.
 - **Smoother Settings:** Scrolling and animations now follow the refresh rate of your display.
+- **Alt+Tab without the Dock:** The window grid works with the Dock off, and an auto-hidden Dock stays hidden while you switch.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
@@ -256,7 +257,7 @@ Disabled by default for security. Enable **Settings → General → Local API** 
 - `timer`: `seconds` is an integer from `1` to `86400`; `label` is optional (up to 80 characters).
 - `page`: use either `direction` (`next` or `prev`) or `name` (one of `music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Unknown names are rejected.
 - `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Menu Bar`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
-- `ping`: replies with `{"ok":true,"version":"1.5.0"}` (the running Neux version) and does not change any state.
+- `ping`: replies with `{"ok":true,"version":"1.5.1"}` (the running Neux version) and does not change any state.
 
 **PowerShell Client:**
 
@@ -267,7 +268,7 @@ $writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($pipe)
 
 $writer.WriteLine('{"type":"ping"}')
-$reader.ReadLine()  # {"ok":true,"version":"1.5.0"}
+$reader.ReadLine()  # {"ok":true,"version":"1.5.1"}
 
 $writer.WriteLine('{"type":"timer","seconds":300,"label":"Tea"}')
 $reader.ReadLine()  # ok
@@ -299,7 +300,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.5.0.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.0.exe)**.
+Download and run **[Neux-Setup-1.5.1.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.1.exe)**.
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -324,13 +325,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for commit conventions, PR guidelines, an
 git clone https://github.com/neuxora/neux.git
 cd neux
 
-# Run the full unit test suite (693 tests across workspace)
+# Run the full unit test suite (696 tests across workspace)
 cargo test --workspace
 
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.5.0.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.5.1.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
