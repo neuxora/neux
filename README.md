@@ -30,7 +30,7 @@
 
 ## What's New in v1.5
 
-- **Menu bar along the top edge:** The active app with its icon and menus on the left; tray apps, battery, Wi-Fi, Spotlight, Control Center, and the clock on the right. Turn it on in **Settings → Dock → Show menu bar**.
+- **Menu bar along the top edge:** The active app with its icon and menus on the left; tray apps, battery, Wi-Fi, Spotlight, Control Center, and the clock on the right. Turn it on in **Settings → Menu Bar → Show menu bar**.
 - **Full-screen Launchpad:** Pages of app icons over a blurred desktop, with search on top and Liquid Glass folders.
 - **Spotlight that starts small:** It opens as just the search bar, puts the Top Hit first, and completes the name while you type.
 - **A Dock that moves with your music:** An equalizer on the media icon and a rim that glows in the color of the album.
@@ -159,7 +159,7 @@ At rest, the bottom page indicator stays completely unobtrusive as pure minimali
 
 ![Settings & Preview Studio](docs/screenshots/settings-studio.png)
 
-Open Settings from the system tray or the Shortcuts page to access a native Direct2D iPadOS 26 / macOS Tahoe-inspired interface across **7 organized sections** (General, Dock, Notch, Media, Productivity, Widgets, About):
+Open Settings from the system tray or the Shortcuts page to access a native Direct2D iPadOS 26 / macOS Tahoe-inspired interface across **8 organized sections** (General, Dock, Menu Bar, Notch, Media, Productivity, Widgets, About):
 
 - **Dedicated Live Hero Preview & Studio:** Includes a 6-mode **Live Notch Hero Card** (`Idle`, `Mascot`, `Music`, `HUD`, `Popup`, `Activity`) with animated mascot expressions plus **10 live feature preview triggers** grouped into *HUD & System* (Volume HUD, Bluetooth Card, MagSafe Charging Card, Download Activity), *Alerts & Prayer* (Prayer Time Card, Notification Banner, Focus Summary Peek), and *Quick Tools* (Color Picker, Quick Mirror, Caffeine).
 - **Multi-Monitor & Auto-Scale:** Pin the island to your **Main display**, **Follow cursor** (250 ms hysteresis), or a **Specific monitor**, with automatic scale adaptation (`Auto`, `100%`, `115%`, `130%`, `150%`) and automatic hide in fullscreen apps/games (`QUNS_RUNNING_D3D_FULL_SCREEN` + foreground occlusion check).
@@ -206,7 +206,7 @@ neux.exe settings [section]
 - `notify` shows a notification popup in the island. `--title` is required; `--body` is optional.
 - `timer` starts a countdown timer in the island. Durations accept `s`, `m`, and `h` units (`5m`, `90s`, `1h30m`), from **1 second to 24 hours**. `--label` is optional (up to 80 characters).
 - `page` navigates the expanded island: `next`, `prev`, or a page name (`music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Navigating to a page hidden in Settings is a no-op.
-- `settings` opens the Settings window; pass a section (`General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About`) to jump straight to it. Defaults to `General`.
+- `settings` opens the Settings window; pass a section (`General`, `Dock`, `Menu Bar`, `Notch`, `Media`, `Productivity`, `Widgets`, `About`) to jump straight to it. Defaults to `General`.
 - All commands exit with code `0` on success, or `1` if Neux is not running or the arguments are invalid (the error is written to stderr and the Neux log).
 
 **PowerShell Examples:**
@@ -255,7 +255,7 @@ Disabled by default for security. Enable **Settings → General → Local API** 
 
 - `timer`: `seconds` is an integer from `1` to `86400`; `label` is optional (up to 80 characters).
 - `page`: use either `direction` (`next` or `prev`) or `name` (one of `music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Unknown names are rejected.
-- `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
+- `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Menu Bar`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
 - `ping`: replies with `{"ok":true,"version":"1.5.0"}` (the running Neux version) and does not change any state.
 
 **PowerShell Client:**

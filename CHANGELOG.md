@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Settings → Menu Bar**: a tab with a live preview, where the menu bar can have its own theme instead of the Dock's.
+
+### Changed
+
+- The menu bar's switches moved from **Settings → Dock** to **Settings → Menu Bar**.
+- **Alt+Tab Switcher** works with the Dock off.
+
+### Fixed
+
+- Alt+Tab no longer brings out an auto-hidden Dock.
+
 ## [1.5.0] - 2026-12-25
 
 ### Added

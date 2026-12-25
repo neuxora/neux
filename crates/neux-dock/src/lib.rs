@@ -204,12 +204,15 @@ fn default_font_family() -> String {
     "geist".to_string()
 }
 
-/// macOS-style menu bar along the top edge. Theme, font, clock format, monitors and capture
-/// privacy follow the Dock.
+/// macOS-style menu bar along the top edge. Font, clock format, monitors and capture privacy
+/// follow the Dock.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuBarConfig {
     pub enabled: bool,
+    /// Wear the Dock's theme instead of `theme`.
+    pub follow_dock_theme: bool,
+    pub theme: DockThemePreset,
     /// Only shows on a PC with a battery.
     pub show_battery: bool,
     pub show_wifi: bool,
@@ -221,6 +224,8 @@ impl Default for MenuBarConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            follow_dock_theme: true,
+            theme: DockThemePreset::default(),
             show_battery: true,
             show_wifi: true,
             show_tray: true,
@@ -262,9 +267,23 @@ pub struct DockConfig {
 }
 
 impl DockConfig {
-    /// Whether the Dock runtime has anything to show.
+    /// Whether the Dock runtime has anything to do.
     pub fn active(&self) -> bool {
+        self.has_bar() || self.alt_tab_switcher
+    }
+
+    /// Whether the Dock or the menu bar is on screen. Both show the system tray.
+    pub fn has_bar(&self) -> bool {
         self.enabled || self.menu_bar.enabled
+    }
+
+    /// The Dock's glass in the menu bar's theme.
+    pub fn menu_bar_glass(&self) -> DockGlassConfig {
+        let mut glass = self.glass.clone();
+        if !self.menu_bar.follow_dock_theme {
+            glass.theme = self.menu_bar.theme;
+        }
+        glass
     }
 
     /// The menu bar owns the top edge, so a Dock there moves to the bottom.
@@ -478,6 +497,26 @@ mod tests {
         cfg.normalize();
         assert!(cfg.active());
         assert_eq!(cfg.edge, DockEdge::Bottom);
+    }
+
+    #[test]
+    fn menu_bar_wears_the_dock_theme_until_it_gets_its_own() {
+        let mut cfg: DockConfig = serde_json::from_str(
+            r#"{"glass":{"theme":"nord_solid"},"menu_bar":{"enabled":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.menu_bar_glass(), cfg.glass);
+        cfg.menu_bar.follow_dock_theme = false;
+        cfg.menu_bar.theme = DockThemePreset::SnowSolid;
+        assert_eq!(cfg.menu_bar_glass().theme, DockThemePreset::SnowSolid);
+        assert_eq!(cfg.glass.theme, DockThemePreset::NordSolid);
+    }
+
+    #[test]
+    fn alt_tab_alone_runs_the_runtime_without_a_bar() {
+        let cfg = DockConfig { alt_tab_switcher: true, ..Default::default() };
+        assert!(cfg.active());
+        assert!(!cfg.has_bar());
     }
 
     #[test]

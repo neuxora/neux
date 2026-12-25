@@ -1760,7 +1760,7 @@ impl Win {
                 if let (Ctl::ThemeGrid(path), Some(swatch)) =
                     (self.rows[i].ctl, sections::DOCK_THEMES.get(idx))
                 {
-                    self.apply(path, Value::String(swatch.id.to_string()));
+                    self.apply_patch(sections::theme_patch(&self.json, path, swatch.id));
                 }
             }
             Some(Hit::PageRow(p)) => {
@@ -2061,19 +2061,13 @@ impl Win {
         if n == 0 {
             return;
         }
-        let active_id = self
-            .cur(path)
-            .and_then(|v| v.as_str())
-            .unwrap_or("tahoe_clear");
+        let active_id = sections::active_theme(&self.json, path);
         let cur = sections::DOCK_THEMES
             .iter()
             .position(|s| s.id == active_id)
             .unwrap_or(0) as i32;
         let next = (cur + delta).rem_euclid(n as i32) as usize;
-        self.apply(
-            path,
-            Value::String(sections::DOCK_THEMES[next].id.to_string()),
-        );
+        self.apply_patch(sections::theme_patch(&self.json, path, sections::DOCK_THEMES[next].id));
     }
 
     fn move_page_cursor(&mut self, delta: i32) {
@@ -2104,10 +2098,7 @@ impl Win {
             }
             Ctl::ThemeGrid(path) => {
                 let area = sections::control_rect(&Ctl::ThemeGrid(path), 0, lay);
-                let active_id = self
-                    .cur(path)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("tahoe_clear");
+                let active_id = sections::active_theme(&self.json, path);
                 let idx = sections::DOCK_THEMES
                     .iter()
                     .position(|s| s.id == active_id)
@@ -2636,7 +2627,7 @@ impl Win {
             p.ctx.PopAxisAlignedClip();
         }
 
-        // Sticky Live Hero Preview Card pinned above the scrolled list on all 7 tabs.
+        // Sticky Live Hero Preview Card pinned above the scrolled list on every tab.
         if !searching {
             let hero_ctx = hero_preview::HeroCtx {
                 json: &self.json,
@@ -2777,7 +2768,7 @@ impl Win {
                     continue;
                 }
                 Ctl::ThemeGrid(path) => {
-                    let active_id = self.cur(path).and_then(|v| v.as_str()).unwrap_or("tahoe_clear");
+                    let active_id = sections::active_theme(&self.json, path);
                     let rects = controls::theme_swatch_rects(rect, sections::DOCK_THEMES.len());
                     for (idx, (swatch, sr)) in sections::DOCK_THEMES.iter().zip(rects.into_iter()).enumerate() {
                         let selected = swatch.id == active_id;

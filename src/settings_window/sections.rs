@@ -19,6 +19,7 @@ use crate::services::i18n::{self, Language};
 pub enum Section {
     General,
     Dock,
+    MenuBar,
     Notch,
     Media,
     Productivity,
@@ -26,9 +27,10 @@ pub enum Section {
     About,
 }
 
-pub const SECTIONS: [Section; 7] = [
+pub const SECTIONS: [Section; 8] = [
     Section::General,
     Section::Dock,
+    Section::MenuBar,
     Section::Notch,
     Section::Media,
     Section::Productivity,
@@ -47,6 +49,7 @@ impl Section {
         match self {
             Section::General => s.section_general,
             Section::Dock => s.section_dock,
+            Section::MenuBar => s.section_menu_bar,
             Section::Notch => s.section_notch,
             Section::Media => s.section_media,
             Section::Productivity => s.section_productivity,
@@ -68,6 +71,7 @@ impl Section {
         match self {
             Section::General => Icon::Settings,
             Section::Dock => Icon::Grid,
+            Section::MenuBar => Icon::Wifi,
             Section::Notch => Icon::Sparkle,
             Section::Media => Icon::MusicNote,
             Section::Productivity => Icon::CheckboxChecked,
@@ -81,6 +85,7 @@ impl Section {
         match self {
             Section::General => Rgba::hex(0x8E8E93, 1.0),
             Section::Dock => Rgba::hex(0x0A84FF, 1.0),
+            Section::MenuBar => Rgba::hex(0x5E5CE6, 1.0),
             Section::Notch => Rgba::hex(0xBF5AF2, 1.0),
             Section::Media => Rgba::hex(0xFF375F, 1.0),
             Section::Productivity => Rgba::hex(0xFF9F0A, 1.0),
@@ -875,12 +880,6 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             group_row(s.group_dock_island, s.row_enable_neux_dock, Ctl::Toggle("/dock/enabled")),
             toggle(s.row_hide_windows_taskbar, "/dock/hide_windows_taskbar"),
             toggle(s.row_show_top_dynamic_island, "/general/islandEnabled"),
-            toggle(s.row_menu_bar, "/dock/menu_bar/enabled"),
-            row(s.info_menu_bar, Ctl::Info),
-            toggle(s.row_menu_bar_battery, "/dock/menu_bar/show_battery"),
-            toggle(s.row_menu_bar_wifi, "/dock/menu_bar/show_wifi"),
-            toggle(s.row_menu_bar_tray, "/dock/menu_bar/show_tray"),
-            toggle(s.row_menu_bar_spotlight, "/dock/menu_bar/show_spotlight"),
             group_row(s.group_position_autohide, s.row_screen_edge, Ctl::Seg("/dock/edge", dock_edge_opts(lang))),
             row(s.row_active_monitors, Ctl::Seg("/dock/monitors", dock_monitor_opts(lang))),
             toggle(s.row_auto_hide, "/dock/auto_hide"),
@@ -932,6 +931,16 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             toggle(s.row_automations, "/dock/widgets/automations"),
             group_row(s.group_dock_order, s.row_reset_dock_order, Ctl::Button(s.btn_reset, Action::ResetWidgetOrder)),
             row(s.info_drag_dock, Ctl::Info),
+        ],
+        Section::MenuBar => vec![
+            group_row(s.section_menu_bar, s.row_menu_bar, Ctl::Toggle("/dock/menu_bar/enabled")),
+            row(s.info_menu_bar, Ctl::Info),
+            group_row(s.group_menu_bar_theme, s.row_menu_bar_follow_dock, Ctl::Toggle(MENU_BAR_FOLLOWS_DOCK)),
+            row("", Ctl::ThemeGrid(MENU_BAR_THEME)),
+            group_row(s.group_menu_bar_items, s.row_menu_bar_battery, Ctl::Toggle("/dock/menu_bar/show_battery")),
+            toggle(s.row_menu_bar_wifi, "/dock/menu_bar/show_wifi"),
+            toggle(s.row_menu_bar_tray, "/dock/menu_bar/show_tray"),
+            toggle(s.row_menu_bar_spotlight, "/dock/menu_bar/show_spotlight"),
         ],
         Section::Notch => vec![
             group_row(s.group_shape_liquid_glass, s.row_shape, Ctl::Seg("/appearance/notchStyle", style_opts(lang))),
@@ -1165,6 +1174,26 @@ pub fn number_like(existing: Option<&Value>, v: f64) -> Value {
     } else {
         Value::from(((v * 1000.0).round()) / 1000.0)
     }
+}
+
+pub const DOCK_THEME: &str = "/dock/glass/theme";
+pub const MENU_BAR_THEME: &str = "/dock/menu_bar/theme";
+pub const MENU_BAR_FOLLOWS_DOCK: &str = "/dock/menu_bar/follow_dock_theme";
+
+/// The theme in use for a theme grid's `path`: the menu bar can wear the Dock's.
+pub fn active_theme<'a>(json: &'a Value, path: &str) -> &'a str {
+    let follows = path == MENU_BAR_THEME
+        && json_at(json, MENU_BAR_FOLLOWS_DOCK).and_then(Value::as_bool).unwrap_or(true);
+    let path = if follows { DOCK_THEME } else { path };
+    json_at(json, path).and_then(Value::as_str).unwrap_or("tahoe_clear")
+}
+
+/// The patch for a click on a theme. The menu bar stops wearing the Dock's theme.
+pub fn theme_patch(json: &Value, path: &str, id: &str) -> Value {
+    if path == MENU_BAR_THEME {
+        return serde_json::json!({"dock": {"menu_bar": {"theme": id, "follow_dock_theme": false}}});
+    }
+    build_patch(json, path, Value::from(id))
 }
 
 /// Convert an option string into a JSON value of the same kind as `existing`.
@@ -2103,7 +2132,7 @@ mod tests {
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Toggle("/appearance/glass"))));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Seg("/appearance/glassStyle", o) if o[0].0 == "Regular" && o[1].0 == "Clear")));
         assert!(rs.iter().any(|r| matches!(r.ctl, Ctl::Slider { path: "/appearance/glassTint", .. })));
-        assert_eq!(SECTIONS.len(), 7);
+        assert_eq!(SECTIONS.len(), 8);
         for s in SECTIONS {
             let (f, _) = s.icon().codepoints();
             assert!((0xE000..=0xF8FF).contains(&f));
@@ -2250,6 +2279,7 @@ mod tests {
             [
                 Section::General,
                 Section::Dock,
+                Section::MenuBar,
                 Section::Notch,
                 Section::Media,
                 Section::Productivity,
@@ -2267,6 +2297,19 @@ mod tests {
             hit_test(&rs, &lay, &n, None, grid.x + 12.0, grid.y + 12.0, 2000.0),
             Some(Hit::ThemeSwatch(grid_idx, 0))
         );
+    }
+
+    #[test]
+    fn picking_a_menu_bar_theme_stops_following_the_dock() {
+        let mut json = serde_json::json!({"dock": {
+            "glass": {"theme": "nord_solid"},
+            "menu_bar": {"theme": "tahoe_clear", "follow_dock_theme": true},
+        }});
+        assert_eq!(active_theme(&json, MENU_BAR_THEME), "nord_solid");
+        let patch = theme_patch(&json, MENU_BAR_THEME, "snow_solid");
+        json["dock"]["menu_bar"] = patch["dock"]["menu_bar"].clone();
+        assert_eq!(active_theme(&json, MENU_BAR_THEME), "snow_solid");
+        assert_eq!(active_theme(&json, DOCK_THEME), "nord_solid");
     }
 
     #[test]
