@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-26
+
+### Changed
+
+- The right-click menu in Launchpad and the tooltips in popups are Liquid Glass panels with their own shadow.
+- Cards on the glass Notch have a lit edge.
+- The Settings, onboarding, and update windows have lit card edges, and their light glass is clearer.
+- The Notch and the Dock share one default accent, `#0A84FF`. Settings that still use an old default move to it; other colors stay.
+
+### Fixed
+
+- Progress bars in widget popups are easier to see on light desktops.
 ## [1.5.1] - 2026-12-26
 
 ### Added
@@ -340,7 +352,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/neuxora/neux/releases/tag/v1.5.2
 [1.5.1]: https://github.com/neuxora/neux/releases/tag/v1.5.1
 [1.5.0]: https://github.com/neuxora/neux/releases/tag/v1.5.0
 [1.4.1]: https://github.com/neuxora/neux/releases/tag/v1.4.1
