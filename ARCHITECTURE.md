@@ -8,7 +8,7 @@ The Cargo workspace (`Cargo.toml`, resolver 2) contains three crates:
 
 | Crate | Path | Role |
 | :--- | :--- | :--- |
-| `neux` | root (`src/`) | Binary `neux.exe` (version 1.5.1): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
+| `neux` | root (`src/`) | Binary `neux.exe` (version 1.5.2): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
 | `neux-dock` | `crates/neux-dock` | Dock runtime, popups, widgets, system tray proxy, OS actions, layout, themes, text/icon rasterization. Depends on `neux-glass-wgpu`. |
 | `neux-glass-wgpu` | `crates/neux-glass-wgpu` | Shared `wgpu` 31 + WGSL rendering engine: Liquid Glass blur/composite, UI quad pass, Genie warp, DXGI desktop capture, and offscreen PNG snapshots. |
 
@@ -68,7 +68,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 
 | Module | Responsibility |
 | :--- | :--- |
-| `store.rs` | `SettingsState`, `SettingsStore`, schema v2 migration, atomic JSON writes, `app_data_dir()` / `local_data_dir()`, legacy XarrIsland migration. |
+| `store.rs` | `SettingsState`, `SettingsStore`, schema v3 migration, atomic JSON writes, `app_data_dir()` / `local_data_dir()`, legacy XarrIsland migration. |
 | `backup.rs` | Full backup/restore `.zip` (`manifest.json`, `settings.json`, `data/*`): format/version validation, zip-slip/symlink/entry/size limits, legacy settings migration, atomic data writes, `settings.json.bak`; excludes `ai.key.bin`, `ai.openai.key.bin`, and `logs/`. |
 | `updater.rs` | GitHub Releases auto-updater (Stable/Beta channels, asset selection, PE validation, detached apply helper). |
 | `activities.rs` | Live Activities state, `neux.exe` CLI command parsing (`activity`, `notify`, `timer`, `page`, `settings`), and `WM_COPYDATA` command payloads. |
@@ -164,9 +164,9 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 
 ### SettingsStore (`src/services/store.rs`)
 
-- Settings live in `%APPDATA%\Neux\settings.json` with `schemaVersion: 2` (`CURRENT_SCHEMA_VERSION = 2`).
+- Settings live in `%APPDATA%\Neux\settings.json` with `schemaVersion: 3` (`CURRENT_SCHEMA_VERSION = 3`).
 - `SettingsState` is serialized in camelCase with serde defaults and contains `general`, `display`, `appearance`, `pages`, `shortcuts`, `hud`, `music`, `shelf`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`, `askXarr`, `updates`, and `dock` (with a serde alias from legacy `taskbar`).
-- `migrate_settings(raw)` merges the raw JSON over a default `SettingsState`, upgrades `schemaVersion` to 2, renames legacy `taskbar` to `dock`, applies the schema-v2 default hidden pages when migrating from schema < 2, sanitizes values (clamps, enum validation, page order, shortcut tile padding), and auto-inserts the `shortcuts` page for older settings.
+- `migrate_settings(raw)` merges the raw JSON over a default `SettingsState`, upgrades `schemaVersion` to 3, renames legacy `taskbar` to `dock`, applies the schema-v2 default hidden pages when migrating from schema < 2, moves the old default accents to `#0A84FF` when migrating from schema < 3, sanitizes values (clamps, enum validation, page order, shortcut tile padding), and auto-inserts the `shortcuts` page for older settings.
 - `SettingsStore` wraps the state in an `RwLock`. `update_patch(patch)` deep-merges a JSON patch, deserializes, sanitizes, and persists with `write_json_atomic` (write to `*.json.tmp`, then rename with a Windows-safe fallback). `replace_state` applies an already-migrated `SettingsState` atomically (used by `services/backup.rs` full restore).
 - `general.language` (`"en"` / `"id"`, default `"en"`) is normalized by `sanitize_settings`. UI surfaces read it at render time through `services/i18n.rs` (`strings(lang)`), so changing the language in Settings re-renders the window, tray menu, HUD/popup copy, and Update popup immediately via the existing `SettingsChanged`/`reload_json` path.
 - `general.onboardingDone` (default `false`, serde default for legacy migration) tracks first-run onboarding completion; it is patched to `true` when the onboarding window is finished, skipped, or closed, and is not reset when the tour is reopened from Settings → About.
@@ -219,7 +219,7 @@ Background threads (media, HUD, clipboard, notifications, updater, local API, do
 
 | Path | Contents |
 | :--- | :--- |
-| `%APPDATA%\Neux\settings.json` | Atomic JSON configuration (`schemaVersion: 2`). |
+| `%APPDATA%\Neux\settings.json` | Atomic JSON configuration (`schemaVersion: 3`). |
 | `%APPDATA%\Neux\ai.key.bin` | Windows DPAPI-encrypted Gemini API key (`CryptProtectData`, current-user scope). |
 | `%APPDATA%\Neux\data\notes.json` | Quick Notes (up to 12). |
 | `%APPDATA%\Neux\data\todo.json` | To-do tasks and reminders. |
