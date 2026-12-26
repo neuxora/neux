@@ -336,6 +336,7 @@ struct DockApp {
     genie: GenieAnimator,
     bounces: BounceTracker,
     start_menu_indexed: bool,
+    app_index_rx: Option<mpsc::Receiver<Vec<crate::popups::launchpad::LaunchpadApp>>>,
     file_index_started: bool,
     file_index_in_flight: bool,
     last_file_index_at: Instant,
