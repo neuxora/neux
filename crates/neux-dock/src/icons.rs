@@ -247,6 +247,10 @@ impl IconLoader {
         self.asked.is_empty()
     }
 
+    pub fn allow_again(&mut self, key: &str) {
+        self.asked.remove(key);
+    }
+
     /// Drop what still waits, and allow every icon to be asked for again.
     pub fn forget(&mut self) {
         self.asked.clear();

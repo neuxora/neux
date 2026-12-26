@@ -81,6 +81,22 @@ impl DockApp {
                     }
                 }
             }
+            PopupAction::SetDarkMode(on) => {
+                diag_log(&format!("POPUP_ACTION SetDarkMode on={on}"));
+                os_actions::set_dark_mode_async(on);
+            }
+            PopupAction::StartTimer { seconds, label } => {
+                diag_log(&format!("POPUP_ACTION StartTimer seconds={seconds}"));
+                if let Some(cb) = &self.callbacks.on_start_timer {
+                    cb(seconds, label);
+                }
+            }
+            PopupAction::AddNote(text) => {
+                diag_log(&format!("POPUP_ACTION AddNote len={}", text.len()));
+                if let Some(cb) = &self.callbacks.on_add_note {
+                    cb(text);
+                }
+            }
             PopupAction::SetAppVolume { pid, volume } => {
                 let _ = audio::set_pid_volume(pid, volume);
             }

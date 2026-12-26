@@ -620,6 +620,12 @@ impl DockApp {
     fn handle_keyboard_input(&mut self, hwnd: isize, key: PopupKey) {
         if let Some(pw) = &self.popup_window {
             if pw.hwnd == hwnd {
+                if key == PopupKey::Paste && pw.kind == PopupKind::Spotlight {
+                    if let Some(text) = os_actions::clipboard_text() {
+                        self.popups.state_mut().spotlight.paste(&text);
+                    }
+                    return;
+                }
                 let action = self.popups.handle_key(key, Instant::now());
                 self.execute_popup_action(action);
                 return;

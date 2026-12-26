@@ -194,9 +194,14 @@ impl DockApp {
             .or(self.closing_popup.as_ref().map(|(pw, _)| pw))
             .filter(|pw| pw.kind == PopupKind::Launchpad)
             .map(|pw| pw.monitor.handle);
-        // A popup of the menu bar leaves a hidden Dock hidden, and so do Launchpad and Alt+Tab.
-        let dock_popup_open =
-            self.popup_window.is_some() && launchpad_on.is_none() && !self.popup_from_bar();
+        // A popup of the menu bar leaves a hidden Dock hidden, and so do Launchpad, Spotlight and
+        // Alt+Tab.
+        let dock_popup_open = self
+            .popup_window
+            .as_ref()
+            .is_some_and(|pw| !matches!(pw.kind, PopupKind::Launchpad | PopupKind::Spotlight))
+            && launchpad_on.is_none()
+            && !self.popup_from_bar();
 
         let launchpad_moving = self.launchpad_moving();
         for ms in self.surfaces.values_mut() {
@@ -1009,7 +1014,7 @@ impl DockApp {
             dm.dragging || dm.open_anim < 0.995 || dm.open_vel.abs() > 0.01
         });
         let any_anim = !self.bounces.is_idle()
-            || self.launchpad_waits
+            || self.icons_wait
             || self.genie.is_animating()
             || self.last_scroll_active
             || self.last_slide_active

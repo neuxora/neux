@@ -101,6 +101,35 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
+/// Text on the Windows clipboard, if it holds any.
+pub fn clipboard_text() -> Option<String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+        use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+        const CF_UNICODETEXT: u32 = 13;
+
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|handle| {
+            let mem = HGLOBAL(handle.0);
+            let ptr = GlobalLock(mem) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let wide = std::slice::from_raw_parts(ptr, GlobalSize(mem) / 2);
+            let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+            let text = String::from_utf16_lossy(&wide[..end]);
+            let _ = GlobalUnlock(mem);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        text
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 /// Target radio kind for native WinRT radio toggling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RadioTarget {
@@ -925,6 +954,7 @@ pub fn query_night_light_enabled() -> bool {
 pub fn set_night_light_async(enabled: bool) {
     #[cfg(windows)]
     {
+        use windows::Win32::System::Registry::REG_BINARY;
         std::thread::spawn(move || {
             let Some(mut data) = reg_binary_hkcu(NIGHT_LIGHT_REG_KEY, "Data") else {
                 open_ms_settings("ms-settings:nightlight");
@@ -957,7 +987,7 @@ pub fn set_night_light_async(enabled: bool) {
                     break;
                 }
             }
-            let _ = reg_set_binary_hkcu(NIGHT_LIGHT_REG_KEY, "Data", &data);
+            let _ = reg_set_hkcu(NIGHT_LIGHT_REG_KEY, "Data", REG_BINARY, &data);
         });
     }
     #[cfg(not(windows))]
@@ -966,12 +996,48 @@ pub fn set_night_light_async(enabled: bool) {
     }
 }
 
+/// Switch Windows and its apps between the dark and the light theme.
+pub fn set_dark_mode_async(dark: bool) {
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        use windows::core::w;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::System::Registry::REG_DWORD;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+        };
+        const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+        let light = u32::from(!dark).to_le_bytes();
+        for value in ["AppsUseLightTheme", "SystemUsesLightTheme"] {
+            let _ = reg_set_hkcu(KEY, value, REG_DWORD, &light);
+        }
+        // Open windows repaint once they hear about it.
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                LPARAM(w!("ImmersiveColorSet").as_ptr() as isize),
+                SMTO_ABORTIFHUNG,
+                200,
+                None,
+            );
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = dark;
+}
+
 #[cfg(windows)]
-fn reg_set_binary_hkcu(subkey: &str, value: &str, data: &[u8]) -> bool {
+fn reg_set_hkcu(
+    subkey: &str,
+    value: &str,
+    kind: windows::Win32::System::Registry::REG_VALUE_TYPE,
+    data: &[u8],
+) -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-        REG_BINARY,
     };
 
     let sub_u16: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
@@ -989,7 +1055,7 @@ fn reg_set_binary_hkcu(subkey: &str, value: &str, data: &[u8]) -> bool {
     if open.is_err() {
         return false;
     }
-    let set = unsafe { RegSetValueExW(hkey, PCWSTR(val_u16.as_ptr()), 0, REG_BINARY, Some(data)) };
+    let set = unsafe { RegSetValueExW(hkey, PCWSTR(val_u16.as_ptr()), 0, kind, Some(data)) };
     unsafe {
         let _ = RegCloseKey(hkey);
     }

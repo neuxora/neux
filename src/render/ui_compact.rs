@@ -385,7 +385,7 @@ pub struct ActivityView<'a> {
 }
 
 #[cfg(windows)]
-pub use win::{control_button, draw_activity, draw_art, draw_compact_pill, put};
+pub use win::{idle_face_rests, control_button, draw_activity, draw_art, draw_compact_pill, put};
 
 #[cfg(windows)]
 mod win {
@@ -800,6 +800,15 @@ mod win {
         let b1 = pulse(t % 3.7, 0.16);
         let b2 = pulse((t + 0.24) % 11.1, 0.14);
         b1.min(b2)
+    }
+
+    /// Whether the idle face only breathes from just before `t` until `ahead` seconds after it, with
+    /// no blink or glance.
+    pub fn idle_face_rests(t: f32, ahead: f32) -> bool {
+        // Closer together than the shortest blink, so none falls in between.
+        let mut around = [-0.05, 0.0, ahead * 0.5, ahead].map(|d| (t + d).max(0.0)).into_iter();
+        let gaze = auto_glance(t).0;
+        around.all(|t| natural_blink(t) > 0.999 && (auto_glance(t).0 - gaze).abs() < 0.001)
     }
 
     /// Draw a luminous glowing squircle eye with layered ambient halo and crisp specular inner core.
@@ -1545,6 +1554,19 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn idle_face_rests_between_blinks_and_glances() {
+        // Blink at 3.7 s: announced before it starts, and over only after its last frame.
+        for (t, rests) in [(1.0, true), (3.55, true), (3.65, false), (3.78, false), (3.88, false), (3.95, true)] {
+            assert_eq!(idle_face_rests(t, 0.1), rests, "t={t}");
+        }
+        // Glance from 2.4 to 3.0 s, then a steady look to the side.
+        assert!(!idle_face_rests(2.7, 0.1) && idle_face_rests(3.3, 0.1));
+        let resting = (0..12000).filter(|i| idle_face_rests(*i as f32 / 100.0, 0.1)).count();
+        assert!(resting > 7000, "rests {resting} of 12000");
+    }
 
     #[test]
     fn state_precedence() {

@@ -508,6 +508,20 @@ impl AppState {
                     );
                     need_render = true;
                 }
+                AppEvent::AddNote(text) => {
+                    if self.notes_store.add(text.clone()).is_some() {
+                        self.notes_selected = 0;
+                        // Shown in the notch, so that it is clear where the note went.
+                        self.bus.emit(AppEvent::Popup(PopupEventPayload {
+                            kind: "notify".to_string(),
+                            title: crate::services::i18n::strings(crate::services::i18n::language_from_settings(&self.settings)).page_quick_notes.to_string(),
+                            subtitle: text,
+                            level: None,
+                            state: "info".to_string(),
+                        }));
+                        need_render = true;
+                    }
+                }
                 AppEvent::OpenSettingsAtSection(section) => {
                     crate::settings_window::set_pending_section(&section);
                     unsafe {

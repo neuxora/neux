@@ -575,7 +575,7 @@ pub fn run() -> Result<(), String> {
         //   it is due, and waits for the next one without holding up the other windows of this thread
         let mut msg = MSG::default();
         let frame_timer = FrameTimer::new();
-        let mut next_frame = Instant::now();
+        let mut last_frame = Instant::now();
         loop {
             let animating = APP.with(|cell| {
                 let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -604,19 +604,27 @@ pub fn run() -> Result<(), String> {
                 if quit {
                     break;
                 }
+                // Asked again after every message: one may start something that moves faster.
+                let interval = APP.with(|cell| {
+                    let borrow = cell.try_borrow().ok()?;
+                    borrow.as_ref().map(|app| app.frame_interval())
+                });
                 let t0 = Instant::now();
+                let next_frame = last_frame + interval.unwrap_or_default();
                 if t0 < next_frame {
                     frame_timer.wait(next_frame - t0);
                     continue;
                 }
-                let interval = APP.with(|cell| {
-                    let mut borrow = cell.try_borrow_mut().ok()?;
-                    let app = borrow.as_mut().filter(|app| app.anim_timer_active)?;
-                    app.tick_eyedropper();
-                    app.render_frame();
-                    Some(app.frame_interval())
+                last_frame = t0;
+                APP.with(|cell| {
+                    let Ok(mut borrow) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    if let Some(app) = borrow.as_mut().filter(|app| app.anim_timer_active) {
+                        app.tick_eyedropper();
+                        app.render_frame();
+                    }
                 });
-                next_frame = t0 + interval.unwrap_or_default();
             } else {
                 if !GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
                     break;

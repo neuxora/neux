@@ -1,5 +1,6 @@
 use super::overlays::system_animations_enabled;
 use super::*;
+use crate::popups::spotlight::SPOTLIGHT_MAX_HEIGHT;
 
 const PREVIEW_THUMB_TEX_NAMESPACE: u64 = 0x5052_5657_0000_0000;
 const PREVIEW_REFRESH_INTERVAL_MS: u64 = 500;
@@ -31,6 +32,36 @@ fn popup_backdrop(
 /// The Dock on monitor `mon`.
 fn dock_on(surfaces: &HashMap<isize, MonitorSurface>, mon: &MonitorDescriptor) -> Option<isize> {
     surfaces.values().find(|s| s.monitor.handle == mon.handle).map(|s| s.hwnd)
+}
+
+/// Position and size in pixels of the window for a popup whose panel is `rect`.
+fn popup_window_bounds(kind: &PopupKind, rect: PopupRect, mon: &MonitorDescriptor) -> ([i32; 2], [u32; 2]) {
+    let scale = mon.scale_factor.max(1.0);
+    let pad = POPUP_SHADOW_PAD_LOGICAL;
+    let height = if *kind == PopupKind::Spotlight {
+        rect.height.max(SPOTLIGHT_MAX_HEIGHT)
+    } else {
+        rect.height
+    };
+    let size = |v: f32| ((v + pad * 2.0) * scale).round().max(64.0) as u32;
+    let at = |v: f32| ((v - pad) * scale).round() as i32;
+    (
+        [mon.bounds.left + at(rect.x), mon.bounds.top + at(rect.y)],
+        [size(rect.width), size(height)],
+    )
+}
+
+/// The part of a popup window `win_h` pixels high that its panel covers.
+fn panel_part(rect: PopupRect, win_h: u32, scale: f32) -> [f32; 4] {
+    let used = (rect.height + POPUP_SHADOW_PAD_LOGICAL * 2.0) * scale / win_h.max(1) as f32;
+    [0.0, 0.0, 1.0, used.min(1.0)]
+}
+
+/// Width in logical pixels of text being typed. Measured with a closing dot so that a trailing
+/// space counts.
+fn typed_width(r: Option<&mut TextRasterizer>, text: &str, font_size: f32, scale: f32) -> f32 {
+    let style = TextStyle::new(font_size * scale);
+    r.map_or(0.0, |r| r.measure(&format!("{text}."), &style).0 - r.measure(".", &style).0) / scale
 }
 
 impl DockApp {
@@ -68,13 +99,20 @@ impl DockApp {
             return;
         };
         self.tick_tray_click();
-        if self.popups.active_kind() != Some(&PopupKind::Launchpad) {
+        // When Spotlight or Launchpad opens over the other, it starts loading anew.
+        let kind = self.popups.active_kind();
+        let loading = matches!(kind, Some(PopupKind::Launchpad | PopupKind::Spotlight))
+            && self.popup_window.as_ref().map(|pw| &pw.kind) == kind;
+        if !loading {
             self.release_launchpad_icons();
         }
         // Lyrics can arrive, or go with the next song, while the player is open.
         if matches!(self.popups.active_kind(), Some(PopupKind::Widget(w)) if w == "media") {
             self.fit_widget_popup("media".to_string());
         }
+
+        // Results also arrive between key presses.
+        self.popups.fit_spotlight();
 
         // 1. Live Interactive Popup window
         if let (Some(kind), Some(placement)) = (
@@ -90,22 +128,37 @@ impl DockApp {
                 pw.kind == kind && mon.as_ref().is_none_or(|m| m.handle == pw.monitor.handle)
             });
             let needs_resize = self.popup_window.as_ref().is_some_and(|pw| {
-                let scale = pw.monitor.scale_factor.max(1.0);
-                let x = (pw.x_px - pw.monitor.bounds.left) as f32 / scale + POPUP_SHADOW_PAD_LOGICAL;
-                let y = (pw.y_px - pw.monitor.bounds.top) as f32 / scale + POPUP_SHADOW_PAD_LOGICAL;
-                (pw.logical_size[0] - placement.rect.width).abs() > 1.0
-                    || (pw.logical_size[1] - placement.rect.height).abs() > 1.0
-                    || (x - placement.rect.x).abs() > 1.0
-                    || (y - placement.rect.y).abs() > 1.0
+                let ([x, y], [w, h]) = popup_window_bounds(&kind, placement.rect, &pw.monitor);
+                pw.x_px.abs_diff(x) > 1
+                    || pw.y_px.abs_diff(y) > 1
+                    || pw.width_px.abs_diff(w) > 1
+                    || pw.height_px.abs_diff(h) > 1
             });
+            // Spotlight's panel grows and shrinks inside its window.
+            if let Some(pw) = self.popup_window.as_mut().filter(|_| same_kind && !needs_resize) {
+                let size = [placement.rect.width, placement.rect.height];
+                if pw.logical_size != size {
+                    pw.logical_size = size;
+                    if let Some(bd) = &pw.backdrop {
+                        let (bw, bh, px) = popup_backdrop(
+                            bd,
+                            &kind,
+                            [pw.x_px - pw.monitor.bounds.left, pw.y_px - pw.monitor.bounds.top],
+                            [pw.width_px, pw.height_px],
+                        );
+                        let part =
+                            panel_part(placement.rect, pw.height_px, pw.monitor.scale_factor.max(1.0));
+                        pw.over_light =
+                            themes::backdrop_is_light(&px, bw, bh, part, Some(pw.over_light));
+                    }
+                    self.popup_dirty = true;
+                }
+            }
             if same_kind && needs_resize {
                 if let (Some(pw), Some(mon)) = (self.popup_window.as_mut(), mon.as_ref()) {
-                    let scale = mon.scale_factor.max(1.0);
-                    let pad = POPUP_SHADOW_PAD_LOGICAL;
-                    let win_w = ((placement.rect.width + pad * 2.0) * scale).round().max(64.0) as u32;
-                    let win_h = ((placement.rect.height + pad * 2.0) * scale).round().max(64.0) as u32;
-                    let win_x = mon.bounds.left + ((placement.rect.x - pad) * scale).round() as i32;
-                    let win_y = mon.bounds.top + ((placement.rect.y - pad) * scale).round() as i32;
+                    let ([win_x, win_y], [win_w, win_h]) =
+                        popup_window_bounds(&kind, placement.rect, mon);
+                    let part = panel_part(placement.rect, win_h, mon.scale_factor.max(1.0));
                     pw._window.set_bounds(win_x, win_y, win_w, win_h);
                     if let Ok(surface_cfg) = pw.surface_host.configure(&gpu, win_w, win_h) {
                         pw.surface_cfg = surface_cfg;
@@ -125,7 +178,7 @@ impl DockApp {
                                 &px,
                                 bw,
                                 bh,
-                                WHOLE,
+                                part,
                                 Some(pw.over_light),
                             );
                             pw.glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
@@ -154,12 +207,9 @@ impl DockApp {
                     } else {
                         None
                     };
-                    let scale = mon.scale_factor.max(1.0);
-                    let pad = POPUP_SHADOW_PAD_LOGICAL;
-                    let win_w = ((placement.rect.width + pad * 2.0) * scale).round().max(64.0) as u32;
-                    let win_h = ((placement.rect.height + pad * 2.0) * scale).round().max(64.0) as u32;
-                    let win_x = mon.bounds.left + ((placement.rect.x - pad) * scale).round() as i32;
-                    let win_y = mon.bounds.top + ((placement.rect.y - pad) * scale).round() as i32;
+                    let ([win_x, win_y], [win_w, win_h]) =
+                        popup_window_bounds(&kind, placement.rect, &mon);
+                    let part = panel_part(placement.rect, win_h, mon.scale_factor.max(1.0));
 
                     if let Ok(window) = NativeWindow::create(
                         "Neux Dock Popup",
@@ -192,7 +242,7 @@ impl DockApp {
                                         [win_x - mon.bounds.left, win_y - mon.bounds.top],
                                         [win_w, win_h],
                                     );
-                                    over_light = themes::backdrop_is_light(&px, bw, bh, WHOLE, None);
+                                    over_light = themes::backdrop_is_light(&px, bw, bh, part, None);
                                     glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
                                 }
                                 let ui = UiRenderer::new(&gpu, surface_cfg.format);
@@ -621,10 +671,10 @@ impl DockApp {
         }
     }
 
-    /// Free the icons Launchpad loaded, except those it opens with.
+    /// Stop loading icons and free those Launchpad loaded, except the ones it opens with.
     fn release_launchpad_icons(&mut self) {
-        self.launchpad_waits = false;
-        let Some(loader) = self.launchpad_loader.as_mut().filter(|l| !l.is_idle()) else {
+        self.icons_wait = false;
+        let Some(loader) = self.icon_loader.as_mut().filter(|l| !l.is_idle()) else {
             return;
         };
         loader.forget();
@@ -689,15 +739,22 @@ impl DockApp {
         };
 
         let full_screen = pw.kind == PopupKind::Launchpad;
-        if let Some(loader) = self.launchpad_loader.as_ref().filter(|_| full_screen) {
-            for (key, icon) in loader.finished() {
+        let background_icons = full_screen || pw.kind == PopupKind::Spotlight;
+        if let Some(loader) = self.icon_loader.as_mut().filter(|_| background_icons) {
+            for (key, icon) in loader.finished().collect::<Vec<_>>() {
                 let icon = icon.unwrap_or_else(|| {
                     let c = themes::parse_hex_rgba(&self.config.glass.accent_hex, 1.0);
                     let [r, g, b, _] = c.map(|v| (v * 255.0).round() as u8);
                     icons::generate_fallback_icon(64, [b, g, r, 255])
                 });
-                self.launchpad_icons.insert(key, icon);
-                self.popup_dirty |= self.launchpad_waits;
+                if full_screen {
+                    self.launchpad_icons.insert(key, icon);
+                } else {
+                    // This cache drops old icons, which are then asked for again.
+                    loader.allow_again(&key);
+                    self.icon_cache.insert(key, icon);
+                }
+                self.popup_dirty |= self.icons_wait;
             }
         }
 
@@ -759,7 +816,11 @@ impl DockApp {
             .map(|[cx, cy]| [cx - POPUP_SHADOW_PAD_LOGICAL, cy - POPUP_SHADOW_PAD_LOGICAL])
             .or_else(|| self.popups.hover_pos());
         if full_screen {
-            self.popups.state_mut().launchpad.px_scale = scale;
+            let lp = &mut self.popups.state_mut().launchpad;
+            lp.px_scale = scale;
+            lp.query_widths = [lp.split_query().0, &lp.query].map(|text| {
+                typed_width(self.text_rasterizer.as_mut(), text, crate::popups::type_scale::LABEL, scale)
+            });
         }
         let (draw_list, hero_icon, album_art_rect, photo_gif_rect) = match self.popups.active_kind().cloned() {
             Some(PopupKind::Widget(wid)) => {
@@ -790,12 +851,10 @@ impl DockApp {
         dl.add_glass_rims(&popup_theme);
         if pw.kind == PopupKind::Spotlight {
             let sp = &self.popups.state().spotlight;
-            // Measured with a closing dot so that a trailing space counts.
-            let style = TextStyle::new(crate::popups::type_scale::LARGE * scale);
-            let width = self.text_rasterizer.as_mut().map_or(0.0, |r| {
-                r.measure(&format!("{}.", sp.query), &style).0 - r.measure(".", &style).0
-            });
-            sp.push_caret(&mut dl, &popup_theme, width / scale);
+            let size = crate::popups::type_scale::LARGE;
+            let widths = [&sp.query[..sp.cursor], &sp.query]
+                .map(|text| typed_width(self.text_rasterizer.as_mut(), text, size, scale));
+            sp.push_caret(&mut dl, &popup_theme, widths);
         }
 
         let is_media_popup =
@@ -961,6 +1020,7 @@ impl DockApp {
         }
 
         // Render extracted Windows app icons
+        self.icons_wait = false;
         if !dl.app_icons.is_empty() {
             let accent = themes::parse_hex_rgba(&self.config.glass.accent_hex, 0.95);
             let accent_bgra = [
@@ -969,28 +1029,32 @@ impl DockApp {
                 (accent[0] * 255.0).round() as u8,
                 255u8,
             ];
-            // A page of Launchpad needs dozens of icons, so other threads load them: first what is
-            // on screen, then every other page.
+            // Other threads load the icons of Spotlight and Launchpad, so typing and scrolling never
+            // wait for them. Launchpad goes on with every other page after what is on screen.
             let mut loader =
-                full_screen.then(|| self.launchpad_loader.get_or_insert_with(IconLoader::new));
-            if let Some(loader) = loader.as_mut().filter(|l| l.is_idle()) {
+                background_icons.then(|| self.icon_loader.get_or_insert_with(IconLoader::new));
+            if let Some(loader) = loader.as_mut().filter(|l| full_screen && l.is_idle()) {
                 for path in self.popups.state().launchpad.icon_paths() {
                     if !self.launchpad_icons.contains_key(path) {
                         loader.request(path, path, false);
                     }
                 }
             }
-            self.launchpad_waits = false;
             for app_icon in &dl.app_icons {
                 let tex_id = hash_str_u64(&app_icon.app_key);
                 if !pw.ui.has_texture(tex_id) {
                     let icon = if let Some(loader) = &mut loader {
-                        let Some(icon) = self.launchpad_icons.get(&app_icon.app_key) else {
+                        let loaded = if full_screen {
+                            self.launchpad_icons.get(&app_icon.app_key).cloned()
+                        } else {
+                            self.icon_cache.get(&app_icon.app_key)
+                        };
+                        let Some(icon) = loaded else {
                             loader.request(&app_icon.app_key, &app_icon.exe_path, true);
-                            self.launchpad_waits = true;
+                            self.icons_wait = true;
                             continue;
                         };
-                        icon.clone()
+                        icon
                     } else if let Some(cached) = self.icon_cache.get(&app_icon.app_key) {
                         cached
                     } else {
@@ -1076,6 +1140,7 @@ impl DockApp {
                 self.popup_dirty = true;
                 continue;
             }
+            let first = batches.len();
             push_rasterized_text(
                 gpu,
                 &mut pw.ui,
@@ -1086,6 +1151,9 @@ impl DockApp {
                 align,
                 &mut batches,
             );
+            for q in batches[first..].iter_mut().flat_map(|b| &mut b.quads) {
+                q.color[3] *= item.alpha;
+            }
         }
         // Composite live SMTC album art over Control Center's Mini Media Player art slot
         // (drawn after dl.icons so it cleanly covers the fallback music-note placeholder,

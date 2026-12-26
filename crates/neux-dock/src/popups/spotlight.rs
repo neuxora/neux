@@ -6,8 +6,9 @@
 //!   system commands (`Settings`, `Lock`, `Sleep`, `Restart`, `Shutdown`), and web fallback
 //! - Keyboard `Up` / `Down` / `Enter` / `Esc` navigation
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,12 @@ const INPUT_TEXT_X: f32 = 54.0;
 pub const SPOTLIGHT_MAX_VISIBLE_ROWS: usize = 8;
 
 const PANEL_PAD: f32 = 8.0;
+/// The tallest the panel gets: every row under a heading of its own. The window always has this
+/// height, because resizing it blanks it until the next frame.
+pub const SPOTLIGHT_MAX_HEIGHT: f32 = SPOTLIGHT_INPUT_HEIGHT
+    + 1.0
+    + PANEL_PAD * 2.0
+    + SPOTLIGHT_MAX_VISIBLE_ROWS as f32 * (SPOTLIGHT_ROW_HEIGHT + HEADER_HEIGHT);
 
 /// Indexed app, file, or folder record searchable by Spotlight.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +98,22 @@ impl SpotlightItem {
         }
     }
 
+    fn result(&self) -> SpotlightResult {
+        let (badge, kind) = if self.is_dir {
+            ("Dir", SpotlightResultKind::Folder(self.path.clone()))
+        } else if self.is_file {
+            ("File", SpotlightResultKind::File(self.path.clone()))
+        } else {
+            ("App", SpotlightResultKind::App(self.path.clone()))
+        };
+        SpotlightResult {
+            title: self.title.clone(),
+            subtitle: self.subtitle.clone(),
+            badge,
+            kind,
+        }
+    }
+
     fn title_lc(&self) -> String {
         if !self.title_lower.is_empty() {
             self.title_lower.clone()
@@ -124,6 +147,42 @@ impl SpotlightRunningWindow {
             search_lower,
         }
     }
+
+    /// Whether this is a window of the app called `app_lower`. A browser tab that only mentions
+    /// the app is not.
+    fn belongs_to(&self, app_lower: &str) -> bool {
+        !app_lower.is_empty()
+            && (self.app_name.to_lowercase() == app_lower
+                || self
+                    .title
+                    .to_lowercase()
+                    .strip_suffix(app_lower)
+                    .is_some_and(|rest| rest.is_empty() || rest.ends_with(' ')))
+    }
+}
+
+/// How often and how recently something was opened from Spotlight.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpotlightUsage {
+    /// Times opened, halved every [`USAGE_HALF_LIFE_SECS`].
+    count: f32,
+    /// Unix time of the last opening.
+    last: u64,
+}
+
+const USAGE_HALF_LIFE_SECS: f32 = 14.0 * 86_400.0;
+const USAGE_MAX_ENTRIES: usize = 200;
+
+impl SpotlightUsage {
+    fn score(&self, now: u64) -> f32 {
+        self.count * 0.5f32.powf(now.saturating_sub(self.last) as f32 / USAGE_HALF_LIFE_SECS)
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Category of a live Spotlight search result.
@@ -141,6 +200,8 @@ pub enum SpotlightResultKind {
     File(String),
     Folder(String),
     WebSearch { query: String, url: String },
+    Timer { seconds: u64, label: Option<String> },
+    Note(String),
 }
 
 /// Built-in system commands exposed directly in Spotlight.
@@ -149,6 +210,8 @@ pub enum SpotlightSystemCommand {
     Settings,
     EmptyRecycleBin,
     Power(PowerAction),
+    ToggleMute,
+    DarkMode(bool),
 }
 
 /// Single rendered row in Spotlight's live results list.
@@ -171,6 +234,7 @@ impl SpotlightResult {
             SpotlightResultKind::Url(_) => (2, "Websites"),
             SpotlightResultKind::App(_) => (3, "Applications"),
             SpotlightResultKind::Window { .. } => (4, "Open Windows"),
+            SpotlightResultKind::Timer { .. } | SpotlightResultKind::Note(_) => (5, "Neux"),
             SpotlightResultKind::SystemCommand(_) => (5, "System"),
             SpotlightResultKind::Setting { .. } => (6, "Settings"),
             SpotlightResultKind::File(_) => (7, "Documents"),
@@ -213,6 +277,17 @@ impl SpotlightResult {
             SpotlightResultKind::SystemCommand(SpotlightSystemCommand::Power(p)) => {
                 PopupAction::PowerCommand(*p)
             }
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::ToggleMute) => {
+                PopupAction::ToggleMasterMute
+            }
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::DarkMode(on)) => {
+                PopupAction::SetDarkMode(*on)
+            }
+            SpotlightResultKind::Timer { seconds, label } => PopupAction::StartTimer {
+                seconds: *seconds,
+                label: label.clone(),
+            },
+            SpotlightResultKind::Note(text) => PopupAction::AddNote(text.clone()),
             SpotlightResultKind::Url(url) => PopupAction::OpenUrl(url.clone()),
             SpotlightResultKind::Window { hwnd } => PopupAction::FocusWindow(*hwnd),
             SpotlightResultKind::App(path) => PopupAction::LaunchApp {
@@ -263,6 +338,13 @@ impl SpotlightLayout {
 #[derive(Debug, Clone)]
 pub struct SpotlightState {
     pub query: String,
+    /// Byte position of the caret in `query`.
+    pub cursor: usize,
+    /// Ctrl+A: the next edit replaces the whole query.
+    pub all_selected: bool,
+    /// What was opened from Spotlight before, by lowercase path.
+    usage: HashMap<String, SpotlightUsage>,
+    usage_changed: bool,
     pub indexed_apps: Vec<SpotlightItem>,
     pub indexed_files: Vec<SpotlightItem>,
     pub recent_files: Vec<SpotlightItem>,
@@ -287,6 +369,10 @@ impl Default for SpotlightState {
     fn default() -> Self {
         Self {
             query: String::new(),
+            cursor: 0,
+            all_selected: false,
+            usage: HashMap::new(),
+            usage_changed: false,
             indexed_apps: Vec::new(),
             indexed_files: Vec::new(),
             recent_files: Vec::new(),
@@ -315,6 +401,8 @@ impl SpotlightState {
 
     pub fn reset_transient(&mut self) {
         self.query.clear();
+        self.cursor = 0;
+        self.all_selected = false;
         self.fallback_query.clear();
         self.fallback_files.clear();
         self.results.clear();
@@ -396,7 +484,120 @@ impl SpotlightState {
 
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
+        self.cursor = self.query.len();
+        self.all_selected = false;
         self.recompute_results();
+    }
+
+    /// Type or paste `text` at the caret.
+    fn insert(&mut self, text: &str) {
+        self.delete_selection();
+        self.query.insert_str(self.cursor, text);
+        self.cursor += text.len();
+        self.recompute_results();
+    }
+
+    /// Paste clipboard text as one line.
+    pub fn paste(&mut self, text: &str) {
+        let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.insert(&line.chars().take(MAX_PASTE_CHARS).collect::<String>());
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        if self.all_selected {
+            self.query.clear();
+            self.cursor = 0;
+        }
+        std::mem::take(&mut self.all_selected)
+    }
+
+    /// Habits saved by [`Self::take_usage_json`]; anything unreadable starts over.
+    pub fn load_usage(&mut self, json: &str) {
+        self.usage = serde_json::from_str(json).unwrap_or_default();
+    }
+
+    /// The habits to save, when they changed since the last call.
+    pub fn take_usage_json(&mut self) -> Option<String> {
+        std::mem::take(&mut self.usage_changed)
+            .then(|| serde_json::to_string(&self.usage).ok())
+            .flatten()
+    }
+
+    fn record_usage(&mut self, path: &str) {
+        let now = unix_now();
+        let entry = self.usage.entry(path.to_lowercase()).or_default();
+        *entry = SpotlightUsage { count: entry.score(now) + 1.0, last: now };
+        if self.usage.len() > USAGE_MAX_ENTRIES {
+            let least = self
+                .usage
+                .iter()
+                .min_by(|a, b| a.1.score(now).total_cmp(&b.1.score(now)))
+                .map(|(path, _)| path.clone());
+            self.usage.remove(&least.unwrap_or_default());
+        }
+        self.usage_changed = true;
+    }
+
+    /// Lift the score of a match that is opened often, but never past an exact name.
+    fn with_habit(&self, score: i32, item: &SpotlightItem, now: u64) -> i32 {
+        match self.usage.get(&item.path_lower) {
+            Some(usage) if score < 1000 => {
+                let bonus = ((1.0 + usage.score(now)).log2() * 100.0).min(300.0);
+                (score + bonus as i32).min(999)
+            }
+            _ => score,
+        }
+    }
+
+    /// Open the result at `idx` and remember it.
+    fn activate(&mut self, idx: usize) -> PopupAction {
+        let Some(res) = self.results.get(idx).cloned() else {
+            return PopupAction::None;
+        };
+        match &res.kind {
+            SpotlightResultKind::App(path) => {
+                self.record_usage(path);
+                // A suggested app that is already open is switched to, like a searched one.
+                let title = res.title.to_lowercase();
+                let open = self.running_windows.iter().find(|w| w.belongs_to(&title));
+                if let Some(w) = open.filter(|_| self.query.trim().is_empty()) {
+                    return PopupAction::FocusWindow(w.hwnd);
+                }
+            }
+            SpotlightResultKind::File(path) | SpotlightResultKind::Folder(path) => {
+                self.record_usage(path);
+            }
+            SpotlightResultKind::Window { hwnd } => {
+                let win = self.running_windows.iter().find(|w| w.hwnd == *hwnd);
+                let app = win.and_then(|w| {
+                    self.indexed_apps.iter().find(|a| w.belongs_to(&a.title_lc()))
+                });
+                if let Some(path) = app.map(|a| a.path.clone()) {
+                    self.record_usage(&path);
+                }
+            }
+            _ => {}
+        }
+        res.to_action()
+    }
+
+    /// Shown before anything is typed: the apps opened most, then recent files.
+    fn suggest(&mut self) {
+        let now = unix_now();
+        let mut apps: Vec<(f32, &SpotlightItem)> = self
+            .indexed_apps
+            .iter()
+            .filter_map(|app| Some((self.usage.get(&app.path_lower)?.score(now), app)))
+            .collect();
+        apps.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let half = SPOTLIGHT_MAX_VISIBLE_ROWS / 2;
+        self.results = apps
+            .into_iter()
+            .map(|(_, app)| app)
+            .take(half)
+            .chain(self.recent_files.iter().take(half))
+            .map(SpotlightItem::result)
+            .collect();
     }
 
     pub fn set_fallback_results(&mut self, query: String, items: Vec<SpotlightItem>) {
@@ -435,6 +636,7 @@ impl SpotlightState {
 
         let trimmed = self.query.trim();
         if trimmed.is_empty() {
+            self.suggest();
             return;
         }
         if was_empty {
@@ -521,7 +723,7 @@ impl SpotlightState {
         }
 
         // 4. System commands
-        const SYSTEM_CMDS: [(&str, &str, &[&str], SpotlightSystemCommand); 6] = [
+        const SYSTEM_CMDS: [(&str, &str, &[&str], SpotlightSystemCommand); 9] = [
             (
                 "Neux Settings",
                 "Open Neux Dock & Notch preferences",
@@ -558,14 +760,62 @@ impl SpotlightState {
                 &["shutdown", "shut down", "power off"],
                 SpotlightSystemCommand::Power(PowerAction::Shutdown),
             ),
+            (
+                "Mute or Unmute Sound",
+                "Master volume",
+                &["mute", "unmute", "bisukan", "senyapkan"],
+                SpotlightSystemCommand::ToggleMute,
+            ),
+            (
+                "Dark Mode",
+                "Windows appearance",
+                &["dark mode", "mode gelap", "tema gelap"],
+                SpotlightSystemCommand::DarkMode(true),
+            ),
+            (
+                "Light Mode",
+                "Windows appearance",
+                &["light mode", "mode terang", "tema terang"],
+                SpotlightSystemCommand::DarkMode(false),
+            ),
         ];
 
         let mut commands = Vec::new();
+        if let Some((site, url, words)) = parse_quick_search(trimmed) {
+            commands.push(SpotlightResult {
+                title: format!("Search {site} for \"{words}\""),
+                subtitle: String::new(),
+                badge: "Web",
+                kind: SpotlightResultKind::WebSearch {
+                    query: words.to_string(),
+                    url: format!("{url}{}", url_encode_query(words)),
+                },
+            });
+        }
+        if let Some((seconds, label)) = parse_timer_command(trimmed) {
+            commands.push(SpotlightResult {
+                title: format!("Start a {} Timer", format_duration(seconds)),
+                subtitle: label.clone().unwrap_or_default(),
+                badge: "Timer",
+                kind: SpotlightResultKind::Timer { seconds, label },
+            });
+        }
+        if let Some(text) = parse_note_command(trimmed) {
+            commands.push(SpotlightResult {
+                title: format!("Add Note \"{}\"", clipboard_preview_title(text)),
+                subtitle: "Quick Notes".to_string(),
+                badge: "Note",
+                kind: SpotlightResultKind::Note(text.to_string()),
+            });
+        }
+        // Whole words only: "commute" is not about "mute".
+        let q_words = format!(" {q_lower} ");
+        let q_start = format!(" {q_lower}");
         for (title, subtitle, keywords, cmd) in SYSTEM_CMDS {
-            if title.to_lowercase().contains(&q_lower)
-                || keywords
-                    .iter()
-                    .any(|&k| k.contains(&q_lower) || q_lower.contains(k))
+            if format!(" {}", title.to_lowercase()).contains(&q_start)
+                || keywords.iter().any(|&k| {
+                    format!(" {k}").contains(&q_start) || q_words.contains(&format!(" {k} "))
+                })
             {
                 commands.push(SpotlightResult {
                     title: title.to_string(),
@@ -602,6 +852,8 @@ impl SpotlightState {
             })
             .collect();
         win_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        let filter = parse_file_filter(&q_lower);
+        let now = unix_now();
         // 5. Indexed apps (fuzzy + prefix/acronym ranked)
         let mut app_matches: Vec<(i32, &SpotlightItem)> = self
             .indexed_apps
@@ -617,14 +869,16 @@ impl SpotlightState {
                 } else {
                     fuzzy_match_score(&q_lower, &item.title_lc())?
                 };
-                Some((score, item))
+                Some((self.with_habit(score, item, now), item))
             })
+            // "pdf report" asks for files, unless an app is really called that.
+            .filter(|(score, _)| filter.is_none() || *score >= 500)
             .collect();
         app_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
         // An app that is already open is switched to instead of started again.
         let best_title = app_matches.first().map(|(_, app)| app.title_lc());
         let open_window = best_title
-            .and_then(|title| win_matches.iter().position(|(_, w)| w.search_lower.contains(&title)));
+            .and_then(|title| win_matches.iter().position(|(_, w)| w.belongs_to(&title)));
         if let Some(i) = open_window {
             win_matches[..=i].rotate_right(1);
         }
@@ -639,12 +893,7 @@ impl SpotlightState {
         if open_window.is_some() {
             apps.extend(windows.next());
         }
-        apps.extend(app_matches.into_iter().take(3).map(|(_, item)| SpotlightResult {
-            title: item.title.clone(),
-            subtitle: item.subtitle.clone(),
-            badge: "App",
-            kind: SpotlightResultKind::App(item.path.clone()),
-        }));
+        apps.extend(app_matches.into_iter().take(3).map(|(_, item)| item.result()));
         apps.extend(windows);
 
         // The first result is the top hit: an app whose name contains the query beats commands
@@ -675,28 +924,15 @@ impl SpotlightState {
                 }
                 .iter(),
             );
+        let name = filter.map_or(q_lower.as_str(), |(_, name)| name);
         for item in iter_files {
-            let score = if !item.title_lower.is_empty() {
-                fuzzy_match_score(&q_lower, &item.title_lower)
-                    .or_else(|| {
-                        if item.path_lower.contains(&q_lower) {
-                            Some(15)
-                        } else {
-                            None
-                        }
-                    })
-            } else {
-                let tl = item.title.to_lowercase();
-                fuzzy_match_score(&q_lower, &tl).or_else(|| {
-                    if item.path.to_lowercase().contains(&q_lower) {
-                        Some(15)
-                    } else {
-                        None
-                    }
-                })
-            };
-            if let Some(s) = score {
-                file_matches.push((s, item));
+            if filter.is_some_and(|(exts, _)| !is_of_type(&item.path_lower, item.is_dir, exts)) {
+                continue;
+            }
+            let score = fuzzy_match_score(name, &item.title_lower)
+                .or_else(|| item.path_lower.contains(name).then_some(15));
+            if let Some(score) = score {
+                file_matches.push((self.with_habit(score, item, now), item));
             }
         }
         file_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
@@ -713,17 +949,7 @@ impl SpotlightState {
                 continue;
             }
             seen_paths.push(item.path.as_str());
-            let (badge, kind) = if item.is_dir {
-                ("Dir", SpotlightResultKind::Folder(item.path.clone()))
-            } else {
-                ("File", SpotlightResultKind::File(item.path.clone()))
-            };
-            self.results.push(SpotlightResult {
-                title: item.title.clone(),
-                subtitle: item.subtitle.clone(),
-                badge,
-                kind,
-            });
+            self.results.push(item.result());
         }
 
         // 6b. Non-explicit clipboard text matches (when user searches clipboard text directly)
@@ -773,7 +999,13 @@ impl SpotlightState {
         let mut last = "";
         for (idx, res) in self.results.iter().take(SPOTLIGHT_MAX_VISIBLE_ROWS).enumerate() {
             let is_web = matches!(res.kind, SpotlightResultKind::WebSearch { .. });
-            let title = if idx == 0 && !is_web { "Top Hit" } else { res.section().1 };
+            let title = if self.query.trim().is_empty() {
+                if matches!(res.kind, SpotlightResultKind::App(_)) { "Suggestions" } else { "Recent" }
+            } else if idx == 0 && (!is_web || self.results.len() > 1) {
+                "Top Hit"
+            } else {
+                res.section().1
+            };
             if title != last {
                 headers.push((title, Rect::new(PANEL_PAD, y, row_w, HEADER_HEIGHT)));
                 y += HEADER_HEIGHT;
@@ -801,9 +1033,7 @@ impl SpotlightState {
         let layout = self.build_layout();
         if let Some(idx) = layout.hit_test(x, y) {
             self.selected_index = idx;
-            if let Some(res) = self.results.get(idx) {
-                return res.to_action();
-            }
+            return self.activate(idx);
         }
         PopupAction::None
     }
@@ -844,11 +1074,7 @@ impl SpotlightState {
                 }
                 PopupAction::None
             }
-            PopupKey::Enter => self
-                .results
-                .get(self.selected_index)
-                .map(SpotlightResult::to_action)
-                .unwrap_or(PopupAction::None),
+            PopupKey::Enter => self.activate(self.selected_index),
             PopupKey::CtrlEnter => self
                 .results
                 .get(self.selected_index)
@@ -856,22 +1082,74 @@ impl SpotlightState {
                 .map(|p| PopupAction::OpenFileLocation(p.to_string()))
                 .unwrap_or(PopupAction::None),
             PopupKey::Backspace => {
-                self.query.pop();
+                if !self.delete_selection() {
+                    let before = self.char_before();
+                    self.query.replace_range(before..self.cursor, "");
+                    self.cursor = before;
+                }
                 self.recompute_results();
                 PopupAction::None
             }
-            PopupKey::Char(ch) if !ch.is_control() => {
-                self.query.push(ch);
+            PopupKey::Delete => {
+                if !self.delete_selection() {
+                    self.query.replace_range(self.cursor..self.char_after(), "");
+                }
                 self.recompute_results();
+                PopupAction::None
+            }
+            PopupKey::Left | PopupKey::Right | PopupKey::Home | PopupKey::End => {
+                // From a selection, an arrow goes to its end on that side.
+                let all = std::mem::take(&mut self.all_selected);
+                self.cursor = match key {
+                    PopupKey::Left if !all => self.char_before(),
+                    PopupKey::Right if !all => self.char_after(),
+                    PopupKey::Left | PopupKey::Home => 0,
+                    _ => self.query.len(),
+                };
+                PopupAction::None
+            }
+            PopupKey::SelectAll => {
+                self.all_selected = !self.query.is_empty();
+                PopupAction::None
+            }
+            PopupKey::Tab => {
+                if self.completion().is_some() {
+                    self.set_query(self.results[0].title.clone());
+                }
+                PopupAction::None
+            }
+            PopupKey::Char(ch) if !ch.is_control() => {
+                self.insert(ch.encode_utf8(&mut [0; 4]));
                 PopupAction::None
             }
             _ => PopupAction::None,
         }
     }
 
+    fn char_before(&self) -> usize {
+        self.query[..self.cursor].char_indices().next_back().map_or(0, |(i, _)| i)
+    }
+
+    fn char_after(&self) -> usize {
+        self.cursor + self.query[self.cursor..].chars().next().map_or(0, char::len_utf8)
+    }
+
     /// Rest of the top hit's name after what was typed.
     fn completion(&self) -> Option<String> {
-        let title = &self.results.first()?.title;
+        let top = self.results.first()?;
+        let named = matches!(
+            top.kind,
+            SpotlightResultKind::App(_)
+                | SpotlightResultKind::Window { .. }
+                | SpotlightResultKind::File(_)
+                | SpotlightResultKind::Folder(_)
+                | SpotlightResultKind::Setting { .. }
+                | SpotlightResultKind::SystemCommand(_)
+        );
+        if !named || self.all_selected || self.cursor < self.query.len() {
+            return None;
+        }
+        let title = &top.title;
         let query = self.query.to_lowercase();
         if query.is_empty() || !title.to_lowercase().starts_with(&query) {
             return None;
@@ -879,15 +1157,23 @@ impl SpotlightState {
         Some(title.chars().skip(self.query.chars().count()).collect())
     }
 
-    /// Caret and completion behind the typed text, whose width only the renderer can measure.
-    pub fn push_caret(&self, dl: &mut PopupDrawList, theme: &PopupTheme, text_width: f32) {
+    /// Caret, selection and completion around the typed text. Only the renderer can measure how
+    /// wide the text before the caret is, and the whole of it.
+    pub fn push_caret(
+        &self,
+        dl: &mut PopupDrawList,
+        theme: &PopupTheme,
+        [before, whole]: [f32; 2],
+    ) {
         let end = SPOTLIGHT_WIDTH - 64.0;
-        let x = (INPUT_TEXT_X + text_width).min(end);
-        dl.push_solid(
-            Rect::new(x, (SPOTLIGHT_INPUT_HEIGHT - 24.0) * 0.5, 2.0, 24.0),
-            theme.accent,
-            1.0,
-        );
+        let x = (INPUT_TEXT_X + before).min(end);
+        let y = (SPOTLIGHT_INPUT_HEIGHT - 24.0) * 0.5;
+        if self.all_selected {
+            let width = whole.min(end - INPUT_TEXT_X);
+            dl.push_solid(Rect::new(INPUT_TEXT_X, y, width, 24.0), with_alpha(theme.accent, 0.35), 4.0);
+            return;
+        }
+        dl.push_solid(Rect::new(x, y, 2.0, 24.0), theme.accent, 1.0);
         if let Some(rest) = self.completion().filter(|_| end - x > 24.0) {
             dl.push_text(TextDrawItem::new(
                 Rect::new(x + 2.0, 0.0, end - x, SPOTLIGHT_INPUT_HEIGHT),
@@ -938,7 +1224,14 @@ impl SpotlightState {
                 }
                 SfIconKind::Monitor
             }
-            SpotlightResultKind::Clipboard(_) => SfIconKind::FileShelf,
+            SpotlightResultKind::Clipboard(_) | SpotlightResultKind::Note(_) => SfIconKind::FileShelf,
+            SpotlightResultKind::Timer { .. } => SfIconKind::Clock,
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::ToggleMute) => {
+                SfIconKind::VolumeMuted
+            }
+            SpotlightResultKind::SystemCommand(SpotlightSystemCommand::DarkMode(on)) => {
+                if *on { SfIconKind::PrayerMoon } else { SfIconKind::WeatherSun }
+            }
             SpotlightResultKind::SystemCommand(_) | SpotlightResultKind::Setting { .. } => {
                 SfIconKind::Settings
             }
@@ -1096,6 +1389,114 @@ impl SpotlightState {
 
         dl
     }
+}
+
+const MAX_PASTE_CHARS: usize = 500;
+const MAX_TIMER_LABEL_CHARS: usize = 40;
+
+/// First word of a query and the rest, when there is a rest.
+fn split_keyword(query: &str) -> Option<(String, &str)> {
+    let (word, rest) = query.trim().split_once(char::is_whitespace)?;
+    Some((word.to_lowercase(), rest.trim()))
+}
+
+/// `yt lagu` -> the site's name, its search URL, and what to look for.
+fn parse_quick_search(query: &str) -> Option<(&'static str, &'static str, &str)> {
+    let (word, rest) = split_keyword(query)?;
+    let (site, url) = match word.as_str() {
+        "yt" | "youtube" => ("YouTube", "https://www.youtube.com/results?search_query="),
+        "gh" | "github" => ("GitHub", "https://github.com/search?q="),
+        "maps" | "peta" => ("Google Maps", "https://www.google.com/maps/search/?api=1&query="),
+        _ => return None,
+    };
+    Some((site, url, rest))
+}
+
+/// `pdf skripsi` -> the extensions to keep (none for folders) and the name to look for.
+fn parse_file_filter(q_lower: &str) -> Option<(&'static [&'static str], &str)> {
+    let (word, rest) = q_lower.trim().split_once(char::is_whitespace)?;
+    let exts: &[&str] = match word {
+        "pdf" => &["pdf"],
+        "word" | "doc" | "docx" => &["doc", "docx", "odt", "rtf"],
+        "excel" | "xls" | "xlsx" => &["xls", "xlsx", "csv", "ods"],
+        "ppt" | "pptx" | "powerpoint" => &["ppt", "pptx", "odp"],
+        "foto" | "gambar" | "photo" | "image" => {
+            &["jpg", "jpeg", "png", "webp", "gif", "heic", "bmp", "svg"]
+        }
+        "video" => &["mp4", "mkv", "mov", "avi", "webm"],
+        "musik" | "music" | "audio" => &["mp3", "wav", "flac", "m4a", "ogg"],
+        "zip" | "arsip" => &["zip", "rar", "7z"],
+        "folder" => &[],
+        _ => return None,
+    };
+    Some((exts, rest.trim()))
+}
+
+fn is_of_type(path_lower: &str, is_dir: bool, exts: &[&str]) -> bool {
+    if exts.is_empty() || is_dir {
+        return is_dir && exts.is_empty();
+    }
+    path_lower.rsplit_once('.').is_some_and(|(_, ext)| exts.contains(&ext))
+}
+
+fn seconds_per(unit: &str) -> Option<u64> {
+    match unit {
+        "h" | "hr" | "hour" | "hours" | "j" | "jam" => Some(3600),
+        "m" | "min" | "mins" | "minute" | "minutes" | "mnt" | "menit" => Some(60),
+        "s" | "sec" | "secs" | "second" | "seconds" | "dtk" | "detik" => Some(1),
+        _ => None,
+    }
+}
+
+/// `timer 10 menit teh`, `timer 1h30m`, `timer 5` (minutes) -> seconds and label, up to a day.
+fn parse_timer_command(query: &str) -> Option<(u64, Option<String>)> {
+    let (_, rest) = split_keyword(query).filter(|(word, _)| word == "timer")?;
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let mut total = 0u64;
+    let mut number = None;
+    let mut used = 0;
+    for word in &words {
+        // One word of numbers and units, such as "10", "menit" or "1h30m".
+        let lower = word.to_lowercase();
+        let (mut left, mut sum, mut open) = (lower.as_str(), total, number);
+        while !left.is_empty() {
+            let digits = left.starts_with(|c: char| c.is_ascii_digit());
+            let len = left.find(|c: char| c.is_ascii_digit() != digits).unwrap_or(left.len());
+            let (run, after) = left.split_at(len);
+            if digits && open.is_none() {
+                open = run.parse::<u64>().ok();
+            } else {
+                match open.take().zip(seconds_per(run)) {
+                    Some((n, secs)) => sum = sum.checked_add(n.checked_mul(secs)?)?,
+                    None => break,
+                }
+            }
+            left = after;
+        }
+        if !left.is_empty() {
+            break;
+        }
+        (total, number) = (sum, open);
+        used += 1;
+    }
+    let total = total.checked_add(number.unwrap_or(0).checked_mul(60)?)?;
+    let label: String = words[used..].join(" ").chars().take(MAX_TIMER_LABEL_CHARS).collect();
+    (1..=86_400).contains(&total).then(|| (total, Some(label).filter(|l| !l.is_empty())))
+}
+
+/// `catat beli kopi` -> `beli kopi`.
+fn parse_note_command(query: &str) -> Option<&str> {
+    let (word, rest) = split_keyword(query)?;
+    matches!(word.as_str(), "catat" | "catatan" | "note").then_some(rest)
+}
+
+fn format_duration(seconds: u64) -> String {
+    [(seconds / 3600, "Hour"), (seconds / 60 % 60, "Minute"), (seconds % 60, "Second")]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n} {unit}"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Detect whether `query` looks like a URL or domain and normalize it with `https://`.
@@ -1793,40 +2194,39 @@ pub fn fuzzy_match_score(query_lower: &str, candidate_lower: &str) -> Option<i32
         return Some(500 + boundary_bonus - (pos as i32).min(120));
     }
 
-    // Subsequence fuzzy match (e.g. "vsc" -> "visual studio code", "lap26" -> "laporan_2026.pdf")
-    let mut q_iter = query_lower.chars().peekable();
-    let mut score: i32 = 120;
-    let mut prev_matched = false;
-    let mut prev_boundary = true;
-    let mut first_match_idx: Option<usize> = None;
+    // Pieces of the query (e.g. "vsc" -> "visual studio code", "lap26" -> "laporan_2026.pdf")
+    let (query, name) = (query_lower.as_bytes(), candidate_lower.as_bytes());
+    let mut rest = name.iter();
+    if !query.iter().all(|q| rest.any(|c| c == q)) {
+        return None;
+    }
+    match_pieces(query, name, 0, &mut 400).map(|score| (120 + score).min(450))
+}
 
-    for (idx, ch) in candidate_lower.chars().enumerate() {
-        if let Some(&qch) = q_iter.peek() {
-            if ch == qch {
-                if first_match_idx.is_none() {
-                    first_match_idx = Some(idx);
-                }
-                if prev_boundary {
-                    score += 45;
-                }
-                if prev_matched {
-                    score += 30;
-                }
-                prev_matched = true;
-                q_iter.next();
-            } else {
-                prev_matched = false;
-            }
+/// Match `query` as pieces of `name` in order, from byte `from` on. A piece starts at a word; after
+/// the first one it may also start inside a word when it is at least two letters long. Loose
+/// letters would match nearly any long name. `steps` bounds the work.
+fn match_pieces(query: &[u8], name: &[u8], from: usize, steps: &mut u32) -> Option<i32> {
+    for at in from..name.len() {
+        if name[at] != query[0] {
+            continue;
         }
-        prev_boundary = matches!(ch, ' ' | '_' | '-' | '.' | '\\' | '/');
+        *steps = steps.checked_sub(1)?;
+        let len = query.iter().zip(&name[at..]).take_while(|(q, c)| q == c).count();
+        let word_start = at == 0 || (name[at - 1].is_ascii() && !name[at - 1].is_ascii_alphanumeric());
+        if !word_start && (from == 0 || len < 2) {
+            continue;
+        }
+        let score = if word_start { 45 } else { 0 } + 30 * (len as i32 - 1)
+            - if from == 0 { (at as i32).min(60) } else { 0 };
+        if len == query.len() {
+            return Some(score);
+        }
+        if let Some(more) = match_pieces(&query[len..], name, at + len, steps) {
+            return Some(score + more);
+        }
     }
-
-    if q_iter.peek().is_none() {
-        let start_penalty = first_match_idx.unwrap_or(0) as i32;
-        Some((score - start_penalty.min(60)).max(1))
-    } else {
-        None
-    }
+    None
 }
 
 fn settings_entry_score(query_lower: &str, entry: &DockLiveSettingsEntry) -> Option<i32> {
@@ -1989,9 +2389,15 @@ pub fn index_files_in_dirs(roots: &[PathBuf], max_depth: usize, max_items: usize
 /// when the fast in-memory user-folder index has fewer than 3 file/folder matches.
 pub fn search_fallback_drives(query: &str, max_results: usize, budget_ms: u64) -> Vec<SpotlightItem> {
     let q_lower = query.trim().to_lowercase();
-    if q_lower.len() < 3 {
+    let filter = parse_file_filter(&q_lower);
+    let name_lower = filter.map_or(q_lower.as_str(), |(_, name)| name);
+    if name_lower.len() < 3 {
         return Vec::new();
     }
+    let wanted = |lower: &str, is_dir: bool| {
+        filter.is_none_or(|(exts, _)| is_of_type(lower, is_dir, exts))
+            && fuzzy_match_score(name_lower, lower).is_some()
+    };
     let deadline = Instant::now() + Duration::from_millis(budget_ms.max(20));
     let mut roots = Vec::new();
     for letter in b'D'..=b'Z' {
@@ -2033,7 +2439,7 @@ pub fn search_fallback_drives(query: &str, max_results: usize, budget_ms: u64) -
                     continue;
                 }
                 let lower = name.to_lowercase();
-                if fuzzy_match_score(&q_lower, &lower).is_some() {
+                if wanted(&lower, true) {
                     out.push(SpotlightItem::folder(name, path.to_string_lossy().to_string()));
                 }
                 if depth < 3 {
@@ -2041,7 +2447,7 @@ pub fn search_fallback_drives(query: &str, max_results: usize, budget_ms: u64) -
                 }
             } else if ft.is_file() {
                 let lower = name.to_lowercase();
-                if fuzzy_match_score(&q_lower, &lower).is_some() {
+                if wanted(&lower, false) {
                     out.push(SpotlightItem::file(name, path.to_string_lossy().to_string()));
                 }
             }
@@ -2246,7 +2652,7 @@ mod tests {
             evaluate_currency_conversion("250k idr to usd").expect("250k idr to usd");
         assert!(disp_k.ends_with("USD"));
 
-        // An empty query shows only the search bar; recent files are still searchable
+        // An empty query suggests recent files, which are also searchable
         let mut sp = SpotlightState::default();
         sp.recent_files.push(SpotlightItem::file(
             "Quarterly_Report.pdf",
@@ -2256,7 +2662,8 @@ mod tests {
         sp.clipboard_items.push("https://neuxora.dev".to_string());
 
         sp.reset_transient();
-        assert_eq!(sp.preferred_size(), [SPOTLIGHT_WIDTH, SPOTLIGHT_INPUT_HEIGHT]);
+        assert_eq!(sp.results.len(), 1);
+        assert_eq!(sp.build_layout().headers[0].0, "Recent");
         sp.set_query("quarterly");
         assert_eq!(sp.results[0].title, "Quarterly_Report.pdf");
 
@@ -2299,6 +2706,133 @@ mod tests {
             r.kind,
             SpotlightResultKind::SystemCommand(SpotlightSystemCommand::EmptyRecycleBin)
         )));
+    }
+
+    #[test]
+    fn a_browser_tab_about_an_app_is_not_its_window() {
+        let mut sp = SpotlightState::default();
+        sp.indexed_apps.push(SpotlightItem::app("Claude", "C:\\Claude.lnk"));
+        sp.running_windows.push(SpotlightRunningWindow::new(1, "claude - Google Search - Brave", "Brave"));
+        sp.set_query("claude");
+        assert!(matches!(sp.results[0].kind, SpotlightResultKind::App(_)));
+
+        sp.running_windows.push(SpotlightRunningWindow::new(2, "New chat", "Claude"));
+        sp.set_query("claude");
+        assert!(matches!(sp.results[0].kind, SpotlightResultKind::Window { hwnd: 2 }));
+
+        // Scattered letters are no match, and a long name does not take forever.
+        assert!(fuzzy_match_score("claude", "exploring_the_cell_and_a_blue_shade.pdf").is_none());
+        assert!(fuzzy_match_score(&format!("{}cc", "ab".repeat(20)), &format!("{}xcxc", "ab_".repeat(80))).is_none());
+        assert!(fuzzy_match_score("é", "résumé").is_some());
+    }
+
+    #[test]
+    fn the_query_is_edited_at_the_caret() {
+        let mut sp = SpotlightState::default();
+        sp.indexed_apps.push(SpotlightItem::app("Claude", "C:\\Claude.lnk"));
+        for c in "clé".chars() {
+            sp.handle_key(PopupKey::Char(c));
+        }
+        sp.handle_key(PopupKey::Backspace);
+        // Tab takes the completion.
+        assert_eq!(sp.completion().as_deref(), Some("aude"));
+        sp.handle_key(PopupKey::Tab);
+        assert_eq!((sp.query.as_str(), sp.cursor), ("Claude", 6));
+
+        sp.handle_key(PopupKey::Home);
+        sp.handle_key(PopupKey::Delete);
+        sp.handle_key(PopupKey::Char('é'));
+        sp.handle_key(PopupKey::Right);
+        sp.handle_key(PopupKey::Left);
+        sp.handle_key(PopupKey::Left);
+        assert_eq!((sp.query.as_str(), sp.cursor), ("élaude", 0));
+        sp.handle_key(PopupKey::Backspace);
+        assert_eq!(sp.query, "élaude");
+
+        sp.handle_key(PopupKey::SelectAll);
+        sp.paste("two\r\n lines ");
+        assert_eq!((sp.query.as_str(), sp.cursor), ("two lines", 9));
+        sp.handle_key(PopupKey::SelectAll);
+        sp.handle_key(PopupKey::Backspace);
+        assert_eq!((sp.query.as_str(), sp.all_selected), ("", false));
+    }
+
+    #[test]
+    fn what_is_opened_often_ranks_higher_and_is_suggested() {
+        let mut sp = SpotlightState::default();
+        for name in ["Paint", "Photoshop"] {
+            sp.indexed_apps.push(SpotlightItem::app(name, format!("C:\\{name}.lnk")));
+        }
+        sp.reset_transient();
+        assert!(sp.results.is_empty());
+        sp.set_query("p");
+        assert_eq!(sp.results[0].title, "Paint");
+
+        sp.set_query("photoshop");
+        sp.handle_key(PopupKey::Enter);
+        let saved = sp.take_usage_json().unwrap();
+        assert!(sp.take_usage_json().is_none());
+
+        let mut next = SpotlightState { indexed_apps: sp.indexed_apps.clone(), ..Default::default() };
+        next.load_usage(&saved);
+        next.set_query("p");
+        assert_eq!(next.results[0].title, "Photoshop");
+        next.reset_transient();
+        assert_eq!(next.results.len(), 1);
+        assert_eq!(next.build_layout().headers[0].0, "Suggestions");
+        next.running_windows.push(SpotlightRunningWindow::new(5, "Untitled", "Photoshop"));
+        assert_eq!(next.handle_key(PopupKey::Enter), PopupAction::FocusWindow(5));
+        next.load_usage("not json");
+        assert!(next.usage.is_empty());
+    }
+
+    #[test]
+    fn quick_searches_file_filters_and_neux_commands() {
+        let mut sp = SpotlightState::default();
+        sp.set_query("yt lagu Baru");
+        assert_eq!(
+            sp.results[0].to_action(),
+            PopupAction::OpenUrl("https://www.youtube.com/results?search_query=lagu+Baru".into())
+        );
+        assert_eq!(sp.build_layout().headers[0].0, "Top Hit");
+
+        for path in ["skripsi.pdf", "skripsi.docx"] {
+            sp.indexed_files.push(SpotlightItem::file(path, format!("D:\\{path}")));
+        }
+        sp.indexed_files.push(SpotlightItem::folder("skripsi", "D:\\skripsi"));
+        let files = |sp: &mut SpotlightState, q: &str| {
+            sp.set_query(q);
+            let found = sp.results.iter().filter(|r| r.file_location_path().is_some());
+            found.map(|r| r.title.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(files(&mut sp, "pdf skripsi"), ["skripsi.pdf"]);
+        assert_eq!(files(&mut sp, "folder skripsi"), ["skripsi"]);
+        assert_eq!(files(&mut sp, "skripsi").len(), 3);
+
+        for (query, seconds, label) in [
+            ("timer 10 menit", 600, None),
+            ("Timer 1h30m", 5400, None),
+            ("timer 1 jam 5 menit Masak Nasi", 3900, Some("Masak Nasi")),
+            ("timer 5 teh", 300, Some("teh")),
+        ] {
+            assert_eq!(parse_timer_command(query), Some((seconds, label.map(String::from))), "{query}");
+        }
+        for query in ["timer", "timer 0", "timer teh", "timer 25 jam", "timer 99999999999999999999 jam"] {
+            assert_eq!(parse_timer_command(query), None, "{query}");
+        }
+        assert_eq!(format_duration(3900), "1 Hour 5 Minute");
+
+        for (query, action) in [
+            ("catat Beli kopi", PopupAction::AddNote("Beli kopi".into())),
+            ("mute", PopupAction::ToggleMasterMute),
+            ("mode gelap", PopupAction::SetDarkMode(true)),
+            ("light mode", PopupAction::SetDarkMode(false)),
+        ] {
+            sp.set_query(query);
+            assert_eq!(sp.handle_key(PopupKey::Enter), action, "{query}");
+        }
+        sp.set_query("commute");
+        assert!(matches!(sp.results[0].kind, SpotlightResultKind::WebSearch { .. }));
     }
 
     #[test]

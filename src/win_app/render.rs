@@ -270,12 +270,33 @@ impl AppState {
             || self.webcam_mirror.is_some()
     }
 
-    /// Time between frames: 8 ms while something moves, 33 ms when only the compact equalizer or
-    /// mascot is alive (audio levels arrive at 30 Hz; a lyric line stands still between slides),
-    /// 16 ms for everything else.
+    /// Whether all that moves is the compact pill fitting itself to the next lyric line.
+    fn only_lyric_slides(&self) -> bool {
+        self.mode == 0
+            && !self.pointer_inside
+            && !self.eyedropper_active
+            && self.gesture.is_none()
+            && self.motion.value("hide") == 0.0
+            && self.springs.height.is_settled()
+            && self.springs.expand_pct.is_settled()
+    }
+
+    /// Whether the idle mascot does nothing but breathe for the next `ahead` seconds.
+    fn mascot_rests(&self, ahead: f32) -> bool {
+        self.settings.general.mascot_idle
+            && self.mode == 1
+            && !(self.media.has_session && self.media.playing)
+            && self.mascot_reaction.is_none()
+            && self.current_mood() != Some(crate::services::mood::Mood::Happy)
+            && crate::render::ui_compact::idle_face_rests(self.start_time.elapsed().as_secs_f32(), ahead)
+    }
+
+    /// Time between frames: 8 ms while something moves (16 ms for a lyric line, which comes every
+    /// few seconds all song long), 33 ms when only the compact equalizer or mascot is alive (audio
+    /// levels arrive at 30 Hz), 100 ms while that mascot just breathes, 16 ms for everything else.
     pub(super) fn frame_interval(&self) -> std::time::Duration {
         let ms = if self.needs_high_fps() {
-            8
+            if self.only_lyric_slides() { 16 } else { 8 }
         } else if self.overlay_state.is_expanded()
             || self.pointer_inside
             || self.ask.is_some()
@@ -288,6 +309,8 @@ impl AppState {
             || self.ocr_toast.is_some()
         {
             16
+        } else if self.mascot_rests(0.1) {
+            100
         } else {
             33
         };

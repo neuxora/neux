@@ -1,5 +1,11 @@
 use super::*;
 
+/// Where Spotlight keeps how often things were opened.
+fn spotlight_usage_path() -> Option<std::path::PathBuf> {
+    let base = std::path::PathBuf::from(std::env::var_os("APPDATA")?);
+    Some(base.join("Neux").join("data").join("spotlight_usage.json"))
+}
+
 const MEDIA_ART_TEX_NAMESPACE: u64 = 0x4D45_4441_0000_0000;
 
 impl DockApp {
@@ -38,6 +44,9 @@ impl DockApp {
     pub(super) fn ensure_start_menu_indexed(&mut self) {
         if !self.start_menu_indexed {
             self.start_menu_indexed = true;
+            if let Some(json) = spotlight_usage_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+                self.popups.state_mut().spotlight.load_usage(&json);
+            }
             self.trigger_app_index_refresh();
         }
         let lp = &mut self.popups.state_mut().launchpad;
@@ -130,6 +139,17 @@ impl DockApp {
 
     pub(super) fn poll_spotlight_indexers(&mut self) {
         self.handle_global_spotlight_toggle();
+        if let Some(json) = self.popups.state_mut().spotlight.take_usage_json() {
+            if let Some(path) = spotlight_usage_path() {
+                let tmp = path.with_extension("json.tmp");
+                let saved = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+                    .and_then(|_| std::fs::write(&tmp, json))
+                    .and_then(|_| std::fs::rename(&tmp, &path));
+                if let Err(e) = saved {
+                    diag_log(&format!("SPOTLIGHT usage not saved: {e}"));
+                }
+            }
+        }
         if self.config.widgets.spotlight {
             if !self.file_index_started {
                 self.ensure_file_index_started();

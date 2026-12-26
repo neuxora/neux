@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "neux"
-version = "1.5.2"
+version = "1.5.3"
 dependencies = [
  "chrono",
  "neux-dock",
