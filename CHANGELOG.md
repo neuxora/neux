@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-26
+
+### Added
+
+- **Spotlight suggestions**: an empty search shows the apps you use most, and results you often open rank higher.
+- **Spotlight commands**: `timer 10 min tea`, `note buy coffee`, `mute`, and `dark mode`, plus YouTube, GitHub, and Google Maps searches with `yt`, `gh`, and `maps`. Any other text can be searched on the web.
+- Spotlight finds names that are not typed exactly, switches to open windows, and filters files by type, such as `pdf report` or `folder work`.
+- The Spotlight search field has a movable caret, select all, paste, and Tab to complete.
+- Launchpad and Spotlight list Microsoft Store apps.
+
+### Changed
+
+- The Notch uses less CPU: lyric lines slide at 60 fps instead of 120, and the idle mascot draws fewer frames between blinks and glances.
+- Typing in the Launchpad search bar is animated.
+- Launchpad hides shortcuts to documents, web pages, and folders.
+
+### Fixed
+
+- Opening Spotlight no longer shows an auto-hidden Dock, and the panel no longer blinks out while you type.
+- WPF apps such as Fishstrap no longer crash while Neux handles the system tray.
+
 ## [1.5.2] - 2026-12-26
 
 ### Changed
@@ -352,7 +373,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/neuxora/neux/releases/tag/v1.6.0
 [1.5.2]: https://github.com/neuxora/neux/releases/tag/v1.5.2
 [1.5.1]: https://github.com/neuxora/neux/releases/tag/v1.5.1
 [1.5.0]: https://github.com/neuxora/neux/releases/tag/v1.5.0
