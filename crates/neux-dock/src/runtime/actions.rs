@@ -395,10 +395,9 @@ impl DockApp {
                 }
             }
             PopupAction::RefreshLaunchpadIndex => {
-                let apps = crate::popups::launchpad::index_start_menu_apps();
-                self.apply_indexed_start_menu_apps(apps);
+                self.trigger_app_index_refresh();
                 self.trigger_file_index_refresh();
-                diag_log("LAUNCHPAD refreshed Start Menu + Spotlight file index");
+                diag_log("LAUNCHPAD refreshing Start Menu + Spotlight file index");
             }
             PopupAction::ToggleCaffeine(on) => {
                 os_actions::set_caffeine(on);

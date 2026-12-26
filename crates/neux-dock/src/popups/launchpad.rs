@@ -3,7 +3,7 @@
 //! - Search field on top, account and quick folders to its left, refresh / quit / power to its right
 //! - One grid of every app, in pages: folders first, then pinned apps, then the rest A-Z
 //! - Page dots above the space kept free for the Dock
-//! - Recursive Start Menu `.lnk` indexer
+//! - Index of Start Menu `.lnk` files and Store apps
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -416,7 +416,9 @@ impl LaunchpadState {
             .map(|a| &a.path)
             .chain(self.folders.iter().flat_map(|f| &f.app_paths))
             .chain(&self.user_avatar_path)
-            .filter(|p| !Path::new(p.trim()).exists())
+            .filter(|p| {
+                !crate::apps::is_apps_folder_path(p.trim()) && !Path::new(p.trim()).exists()
+            })
             .cloned()
             .collect();
     }
@@ -429,7 +431,7 @@ impl LaunchpadState {
             .chain(self.pinned_apps.iter().chain(&self.all_apps).map(|a| &a.path))
     }
 
-    /// Populate `all_apps` by scanning the standard Windows Start Menu `.lnk` folders.
+    /// Populate `all_apps` from the Start Menu and the installed Store apps.
     pub fn refresh_start_menu_index(&mut self) {
         self.all_apps = index_start_menu_apps();
     }
@@ -1050,6 +1052,18 @@ impl LaunchpadState {
         items.push((LaunchpadMenuAction::CopyPath, "Copy Path".to_string()));
         items.push((LaunchpadMenuAction::Properties, "Properties".to_string()));
         items.push((LaunchpadMenuAction::Uninstall, "Uninstall".to_string()));
+        if crate::apps::is_apps_folder_path(&app.path) {
+            // These need a file. The Dock also matches its pins to running windows by file name.
+            items.retain(|(action, _)| {
+                !matches!(
+                    action,
+                    LaunchpadMenuAction::RunAsAdmin
+                        | LaunchpadMenuAction::TogglePinDock
+                        | LaunchpadMenuAction::OpenFileLocation
+                        | LaunchpadMenuAction::Properties
+                )
+            });
+        }
 
         self.context_menu = Some(LaunchpadContextMenu {
             app,
@@ -1943,8 +1957,10 @@ fn push_launchpad_tooltip(
     ));
 }
 
-/// Scan standard Windows Start Menu `Programs` directories for `.lnk` shortcuts.
+/// Every app in the Start Menu, A-Z: `.lnk` shortcuts plus Store apps, which have none. Listing
+/// the Store apps and reading every shortcut is slow, so call this off the UI thread.
 pub fn index_start_menu_apps() -> Vec<LaunchpadApp> {
+
     let mut dirs = Vec::new();
     if let Ok(program_data) = std::env::var("ProgramData") {
         dirs.push(
@@ -1964,10 +1980,23 @@ pub fn index_start_menu_apps() -> Vec<LaunchpadApp> {
                 .join("Programs"),
         );
     }
-    index_lnk_files_in_dirs(&dirs)
+    with_store_apps(index_lnk_files_in_dirs(&dirs), crate::apps::store_apps())
 }
 
-/// Recursively index `.lnk` files across `dirs`, skipping uninstall/help links,
+/// Add `(name, path)` Store apps to `apps`, keeping it A-Z. A shortcut of the same name wins.
+fn with_store_apps(apps: Vec<LaunchpadApp>, store: Vec<(String, String)>) -> Vec<LaunchpadApp> {
+    let mut by_name: BTreeMap<String, LaunchpadApp> =
+        apps.into_iter().map(|a| (a.name.to_lowercase(), a)).collect();
+    for (name, path) in store {
+        by_name
+            .entry(name.to_lowercase())
+            .or_insert_with(|| LaunchpadApp::new(name, path));
+    }
+    by_name.into_values().collect()
+}
+
+/// Recursively index `.lnk` files across `dirs`, skipping uninstall/help links and links to
+/// documents, web pages and folders,
 /// deduplicating by lowercase name, and sorting alphabetically.
 pub fn index_lnk_files_in_dirs(dirs: &[PathBuf]) -> Vec<LaunchpadApp> {
     let mut dedup: BTreeMap<String, LaunchpadApp> = BTreeMap::new();
@@ -2001,6 +2030,9 @@ fn walk_lnk_dir(root: &Path, current: &Path, out: &mut BTreeMap<String, Launchpa
         };
         let lower = stem.to_lowercase();
         if lower.contains("uninstall") || lower.contains("readme") || lower.contains("help") {
+            continue;
+        }
+        if !crate::apps::shortcut_opens_app(&path) {
             continue;
         }
 
@@ -2201,6 +2233,62 @@ mod tests {
         assert_eq!(indexed[0].name, "Alpha");
         assert_eq!(indexed[0].category, "Tools");
         assert_eq!(indexed[1].name, "Zebra");
+    }
+
+    #[test]
+    fn store_apps_join_the_index_and_shortcuts_win() {
+        let claude = "shell:AppsFolder\\Claude_x!Claude";
+        let apps = with_store_apps(
+            vec![
+                LaunchpadApp::new("Alpha", "C:\\Alpha.lnk"),
+                LaunchpadApp::new("Zebra", "C:\\Zebra.lnk"),
+            ],
+            vec![
+                ("Claude".into(), claude.into()),
+                ("ZEBRA".into(), "shell:AppsFolder\\Zebra_x!App".into()),
+            ],
+        );
+        let paths: Vec<_> = apps.iter().map(|a| a.path.as_str()).collect();
+        assert_eq!(paths, ["C:\\Alpha.lnk", claude, "C:\\Zebra.lnk"]);
+
+        // Pinned, it does not count as a deleted file, and its menu has no file actions.
+        let mut lp = LaunchpadState { pinned_apps: vec![apps[1].clone()], ..Default::default() };
+        lp.reset_transient();
+        assert!(lp.gone.is_empty());
+        let cell = lp.build_layout().cells[0].1;
+        lp.handle_right_click(cell.center_x(), cell.center_y());
+        let actions: Vec<_> = lp.context_menu.unwrap().items.iter().map(|(a, _)| *a).collect();
+        assert_eq!(
+            actions,
+            [
+                LaunchpadMenuAction::Open,
+                LaunchpadMenuAction::TogglePinStart,
+                LaunchpadMenuAction::CopyPath,
+                LaunchpadMenuAction::Uninstall,
+            ]
+        );
+    }
+
+    /// Reads the apps of this PC: `cargo test -p neux-dock live_store_apps -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_store_apps_have_icons() {
+        let start = std::time::Instant::now();
+        let store = crate::apps::store_apps();
+        println!("{} Store apps in {:?}", store.len(), start.elapsed());
+        assert!(!store.is_empty());
+        let start = std::time::Instant::now();
+        let index = index_start_menu_apps();
+        println!("{} apps in {:?}", index.len(), start.elapsed());
+        for app in &index {
+            println!("  {}", app.name);
+        }
+        for (name, path) in &store {
+            let icon = crate::icons::extract_app_icon_64(path, None).is_some();
+            let listed = index.iter().any(|a| a.name.eq_ignore_ascii_case(name));
+            println!("{name} | {path} | icon={icon} listed={listed}");
+            assert!(listed, "{name} is not in Launchpad");
+        }
     }
 
     #[test]

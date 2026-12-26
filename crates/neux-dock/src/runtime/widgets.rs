@@ -36,15 +36,23 @@ impl DockApp {
     }
 
     pub(super) fn ensure_start_menu_indexed(&mut self) {
-        if self.start_menu_indexed {
-            let lp = &mut self.popups.state_mut().launchpad;
-            lp.dock_pinned_paths = self.config.pinned_apps.clone();
-            lp.folders = self.config.launchpad_folders.clone();
-            return;
+        if !self.start_menu_indexed {
+            self.start_menu_indexed = true;
+            self.trigger_app_index_refresh();
         }
-        self.start_menu_indexed = true;
-        let apps = crate::popups::launchpad::index_start_menu_apps();
-        self.apply_indexed_start_menu_apps(apps);
+        let lp = &mut self.popups.state_mut().launchpad;
+        lp.dock_pinned_paths = self.config.pinned_apps.clone();
+        lp.folders = self.config.launchpad_folders.clone();
+    }
+
+    pub(super) fn trigger_app_index_refresh(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        self.app_index_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("neux-app-index".to_string())
+            .spawn(move || {
+                let _ = tx.send(crate::popups::launchpad::index_start_menu_apps());
+            });
     }
 
     pub(super) fn trigger_file_index_refresh(&mut self) {
@@ -130,6 +138,23 @@ impl DockApp {
             {
                 self.trigger_file_index_refresh();
             }
+        }
+        if !self.start_menu_indexed {
+            // Started with the Dock, so that Launchpad has its apps by the time it opens.
+            self.ensure_start_menu_indexed();
+        }
+        if let Some(apps) = self.app_index_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.app_index_rx = None;
+            diag_log(&format!("LAUNCHPAD indexed {} apps", apps.len()));
+            self.apply_indexed_start_menu_apps(apps);
+            let state = self.popups.state_mut();
+            // Both point into the list that was just replaced.
+            state.launchpad.hovered = None;
+            state.launchpad.drag_state = None;
+            if !state.spotlight.query.trim().is_empty() {
+                state.spotlight.recompute_results();
+            }
+            self.popup_dirty = true;
         }
         if let Some(rx) = &self.file_index_rx {
             if let Ok(items) = rx.try_recv() {

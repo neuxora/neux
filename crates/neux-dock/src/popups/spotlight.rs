@@ -229,6 +229,8 @@ impl SpotlightResult {
     /// Return the filesystem path if this result supports Open File Location (right-click / Ctrl+Enter).
     pub fn file_location_path(&self) -> Option<&str> {
         match &self.kind {
+            // Store apps have no file to show.
+            SpotlightResultKind::App(p) if crate::apps::is_apps_folder_path(p) => None,
             SpotlightResultKind::App(p)
             | SpotlightResultKind::File(p)
             | SpotlightResultKind::Folder(p) => Some(p.as_str()),

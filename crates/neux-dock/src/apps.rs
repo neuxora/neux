@@ -701,6 +701,47 @@ pub fn launch_app(target: &str) -> Result<(), String> {
     platform::launch_app(target)
 }
 
+/// Shell folder of every installed app. Store (MSIX) apps have no file to launch, only an entry here.
+const APPS_FOLDER: &str = "shell:AppsFolder\\";
+
+/// Whether `path` is an AppsFolder entry and not a file on disk.
+pub fn is_apps_folder_path(path: &str) -> bool {
+    path.get(..APPS_FOLDER.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(APPS_FOLDER))
+}
+
+/// Whether a shortcut to `target` starts a program, and not a document, web page or folder.
+/// `target` is empty for shell items without a path, such as File Explorer.
+fn is_app_target(target: &str, args: &str) -> bool {
+    // Installer shortcuts (WSL, for one) report their icon as the target.
+    const PROGRAMS: [&str; 17] = [
+        "exe", "com", "bat", "cmd", "msc", "cpl", "scr", "vbs", "js", "wsf", "ps1", "py", "pyw",
+        "jar", "ahk", "appref-ms", "ico",
+    ];
+    if target.is_empty() || target.starts_with("::") {
+        return true;
+    }
+    let path = Path::new(target);
+    let named = |name: &str| path.file_name().is_some_and(|f| f.eq_ignore_ascii_case(name));
+    if named("explorer.exe") && !args.trim().is_empty() {
+        // Explorer with an argument opens a folder, unless it is an entry like `shell:AppsFolder`.
+        return args.trim().trim_matches('"').to_ascii_lowercase().starts_with("shell:");
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| PROGRAMS.iter().any(|p| p.eq_ignore_ascii_case(e)))
+}
+
+/// Whether the `.lnk` file at `path` starts a program. One that cannot be read counts as an app.
+pub fn shortcut_opens_app(path: &Path) -> bool {
+    platform::shortcut_target(path).is_none_or(|(target, args)| is_app_target(&target, &args))
+}
+
+/// `(name, shell path)` of every installed Store (MSIX) app.
+pub fn store_apps() -> Vec<(String, String)> {
+    platform::store_apps()
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
@@ -883,7 +924,104 @@ mod platform {
                 SHGetPropertyStoreForWindow(HWND(raw_hwnd as *mut c_void)).ok()?;
             store.GetValue(&key).ok()?.to_string()
         };
-        (!id.is_empty()).then(|| format!("shell:AppsFolder\\{id}"))
+        (!id.is_empty()).then(|| format!("{APPS_FOLDER}{id}"))
+    }
+
+    /// Target and arguments of the `.lnk` file at `path`. A web address counts as a target.
+    pub fn shortcut_target(path: &Path) -> Option<(String, String)> {
+        use windows::core::Interface;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER,
+            COINIT_APARTMENTTHREADED, STGM_READ,
+        };
+        use windows::Win32::UI::Shell::{
+            IShellLinkW, SHGetNameFromIDList, ShellLink, SIGDN_DESKTOPABSOLUTEPARSING,
+        };
+
+        fn text(buf: &[u16]) -> String {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..len])
+        }
+
+        let file: Vec<u16> =
+            path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            link.cast::<IPersistFile>().ok()?.Load(PCWSTR(file.as_ptr()), STGM_READ).ok()?;
+            let mut buf = [0u16; 1024];
+            let _ = link.GetPath(&mut buf, std::ptr::null_mut(), 0);
+            let mut target = text(&buf);
+            if target.is_empty() {
+                if let Ok(id) = link.GetIDList() {
+                    if !id.is_null() {
+                        if let Ok(raw) = SHGetNameFromIDList(id, SIGDN_DESKTOPABSOLUTEPARSING) {
+                            let name = raw.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(raw.0 as *const c_void));
+                            if name.contains("://") {
+                                target = name;
+                            }
+                        }
+                        CoTaskMemFree(Some(id as *const c_void));
+                    }
+                }
+            }
+            buf.fill(0);
+            let _ = link.GetArguments(&mut buf);
+            Some((target, text(&buf)))
+        }
+    }
+
+    pub fn store_apps() -> Vec<(String, String)> {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::{
+            BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem,
+            SHGetKnownFolderItem, KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY,
+            SIGDN_PARENTRELATIVEPARSING,
+        };
+
+        unsafe fn text(item: &IShellItem, kind: SIGDN) -> Option<String> {
+            let raw = item.GetDisplayName(kind).ok()?;
+            let text = raw.to_string().ok();
+            CoTaskMemFree(Some(raw.0 as *const c_void));
+            text.filter(|t| !t.is_empty())
+        }
+
+        let mut out = Vec::new();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let items = SHGetKnownFolderItem::<_, IShellItem>(
+                &FOLDERID_AppsFolder,
+                KF_FLAG_DEFAULT,
+                None,
+            )
+            .and_then(|folder| folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems));
+            let Ok(items) = items else {
+                return out;
+            };
+            loop {
+                let mut next = [None];
+                if items.Next(&mut next, None).is_err() {
+                    break;
+                }
+                let [Some(item)] = next else {
+                    break;
+                };
+                // Store apps are listed as `family!app`; the rest are ordinary shortcuts.
+                let Some(id) = text(&item, SIGDN_PARENTRELATIVEPARSING)
+                    .filter(|id| id.contains('!') && !id.contains('\\'))
+                else {
+                    continue;
+                };
+                if let Some(name) = text(&item, SIGDN_NORMALDISPLAY) {
+                    out.push((name, format!("{APPS_FOLDER}{id}")));
+                }
+            }
+        }
+        out
     }
 
     /// The name an executable gives itself ("Google Chrome" for `chrome.exe`).
@@ -1113,6 +1251,12 @@ mod platform {
     pub fn store_app_path(_hwnd: isize) -> Option<String> {
         None
     }
+    pub fn shortcut_target(_path: &Path) -> Option<(String, String)> {
+        None
+    }
+    pub fn store_apps() -> Vec<(String, String)> {
+        Vec::new()
+    }
     pub fn file_description(_exe: &str) -> Option<String> {
         None
     }
@@ -1140,6 +1284,32 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_shortcuts_to_programs_are_apps() {
+        for (target, args) in [
+            ("C:\\Apps\\Code.exe", ""),
+            ("C:\\Tools\\PMV.BAT", ""),
+            ("C:\\Windows\\system32\\services.msc", ""),
+            ("C:\\Windows\\Installer\\{1}\\wsl.ico", ""),
+            ("C:\\Windows\\explorer.exe", ""),
+            ("C:\\Windows\\explorer.exe", "shell:AppsFolder\\Claude_x!Claude"),
+            ("", ""),
+        ] {
+            assert!(is_app_target(target, args), "{target} {args}");
+        }
+        for (target, args) in [
+            ("C:\\Apps\\Doc\\ReadMe.pdf", ""),
+            ("C:\\Apps\\license.txt", ""),
+            ("C:\\Apps\\App.chm", ""),
+            ("C:\\Apps\\Website.url", ""),
+            ("https://docs.python.org/3.14/", ""),
+            ("C:\\Apps\\Samples", ""),
+            ("C:\\Windows\\explorer.exe", "\"C:\\Program Files (x86)\\Windows Kits\\10\\\""),
+        ] {
+            assert!(!is_app_target(target, args), "{target} {args}");
+        }
+    }
 
     fn sample_win(hwnd: isize, exe: &str, focused: bool, minimized: bool) -> WindowInfo {
         WindowInfo {

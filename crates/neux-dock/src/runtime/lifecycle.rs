@@ -338,6 +338,7 @@ impl DockApp {
             genie: GenieAnimator::new(genie_enabled),
             bounces: BounceTracker::default(),
             start_menu_indexed: false,
+            app_index_rx: None,
             file_index_started: false,
             file_index_in_flight: false,
             last_file_index_at: Instant::now(),
