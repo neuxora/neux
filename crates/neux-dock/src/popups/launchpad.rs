@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,9 @@ use super::{on_color, type_scale, with_alpha,
 const TOP_ROW_Y: f32 = 60.0;
 const TOP_ROW_HEIGHT: f32 = 36.0;
 const SEARCH_WIDTH: f32 = 280.0;
+/// How long a typed letter takes to appear, and how long the caret stays on or off.
+const LETTER_SECS: f32 = 0.16;
+const CARET_BLINK_MS: u128 = 500;
 const GRID_TOP: f32 = TOP_ROW_Y + TOP_ROW_HEIGHT + 28.0;
 /// Space under the grid for the page dots and the Dock.
 const GRID_BOTTOM_RESERVE: f32 = 136.0;
@@ -361,6 +365,14 @@ pub struct LaunchpadState {
     /// Smooth zoom/fade progress (`0.0` -> `1.0`) for the folder card.
     pub folder_anim: f32,
     pub folder_vel: f32,
+    /// Width of the query without its last letter, and of all of it. Only the renderer can measure.
+    pub query_widths: [f32; 2],
+    /// Fade-in of the last typed letter (`0.0` -> `1.0`).
+    letter_anim: f32,
+    letter_is_new: bool,
+    caret_x: f32,
+    caret_on: bool,
+    typed_at: Instant,
 }
 
 impl Default for LaunchpadState {
@@ -389,6 +401,12 @@ impl Default for LaunchpadState {
             user_avatar_path: None,
             folder_anim: 0.0,
             folder_vel: 0.0,
+            query_widths: [0.0; 2],
+            letter_anim: 1.0,
+            letter_is_new: false,
+            caret_x: 0.0,
+            caret_on: true,
+            typed_at: Instant::now(),
         }
     }
 }
@@ -409,6 +427,11 @@ impl LaunchpadState {
         self.open_folder_id = None;
         self.folder_anim = 0.0;
         self.folder_vel = 0.0;
+        self.query_widths = [0.0; 2];
+        self.letter_anim = 1.0;
+        self.caret_x = 0.0;
+        self.caret_on = true;
+        self.typed_at = Instant::now();
         // Checked here and not while drawing, where every look at the disk costs frames.
         self.gone = self
             .pinned_apps
@@ -957,9 +980,35 @@ impl LaunchpadState {
         true
     }
 
-    /// Advance the zoom and fade of the open folder card. Returns `true` while it still moves.
+    /// Advance the folder card and the search field. Returns `true` while either still moves.
     pub fn step_anim(&mut self, dt: f32) -> bool {
         let dt = dt.clamp(0.001, 0.05);
+        let typing = self.step_typing(dt);
+        self.step_folder(dt) || typing
+    }
+
+    /// Fade in the last letter, glide the caret behind it, and blink the caret at rest.
+    fn step_typing(&mut self, dt: f32) -> bool {
+        let mut active = self.letter_anim < 1.0;
+        self.letter_anim = (self.letter_anim + dt / LETTER_SECS).min(1.0);
+        let diff = self.query_widths[1] - self.caret_x;
+        if diff != 0.0 {
+            self.caret_x += if diff.abs() < 0.3 { diff } else { diff * (1.0 - (-28.0 * dt).exp()) };
+            active = true;
+        }
+        let on = (self.typed_at.elapsed().as_millis() / CARET_BLINK_MS) % 2 == 0;
+        active |= on != self.caret_on;
+        self.caret_on = on;
+        active
+    }
+
+    /// The query without its last letter, and that letter.
+    pub fn split_query(&self) -> (&str, &str) {
+        let at = self.query.char_indices().next_back().map_or(0, |(i, _)| i);
+        self.query.split_at(at)
+    }
+
+    fn step_folder(&mut self, dt: f32) -> bool {
         let target = if self.open_folder_id.is_some() { 1.0 } else { 0.0 };
         if (target - self.folder_anim).abs() > 0.002 || self.folder_vel.abs() > 0.01 {
             let acc = 380.0 * (target - self.folder_anim) - 36.0 * self.folder_vel;
@@ -1239,6 +1288,11 @@ impl LaunchpadState {
         self.scroll_target = 0.0;
         self.selected_index = 0;
         self.keyboard_nav_active = !self.query.trim().is_empty();
+        // Also after a deletion, so that frames keep coming while the caret glides back.
+        self.letter_anim = 0.0;
+        self.letter_is_new = false;
+        self.caret_on = true;
+        self.typed_at = Instant::now();
     }
 
     /// Move the selection by `delta` places, turning the page when it leaves this one.
@@ -1289,6 +1343,7 @@ impl LaunchpadState {
                 self.query.push(ch);
                 self.pending_power_confirm = None;
                 self.query_changed();
+                self.letter_is_new = true;
                 PopupAction::None
             }
             PopupKey::Left | PopupKey::Right | PopupKey::Up | PopupKey::Down => {
@@ -1305,7 +1360,7 @@ impl LaunchpadState {
                 Some(&slot) => self.open_slot(slot),
                 None => PopupAction::None,
             },
-            PopupKey::Tab | PopupKey::Char(_) | PopupKey::CtrlEnter => PopupAction::None,
+            _ => PopupAction::None,
         }
     }
 
@@ -1346,29 +1401,49 @@ impl LaunchpadState {
         );
         dl.push_icon(search_icon, SfIconKind::Search, theme.text_secondary);
 
-        let search_text = if self.query.is_empty() {
-            "Search".to_string()
-        } else {
-            self.query.clone()
+        let text_x = search_icon.right() + 10.0;
+        let text_w = layout.search_box.width - 54.0;
+        let search_text = |x: f32, y: f32, text: &str, color: [f32; 4]| {
+            TextDrawItem::new(
+                Rect::new(
+                    text_x + x,
+                    layout.search_box.y + y,
+                    text_w - x,
+                    layout.search_box.height,
+                ),
+                text,
+                type_scale::LABEL,
+                color,
+                TextAlign::Left,
+                TextWeight::Regular,
+            )
         };
-        let search_color = if self.query.is_empty() {
-            theme.text_muted
+        let [before, full] = self.query_widths;
+        if self.query.is_empty() {
+            dl.push_text(search_text(4.0, 0.0, "Search", theme.text_muted));
+        } else if self.letter_is_new && self.letter_anim < 1.0 && full < text_w {
+            // The new letter rises into its place.
+            let (rest, letter) = self.split_query();
+            let t = 1.0 - (1.0 - self.letter_anim).powi(3);
+            if !rest.is_empty() {
+                dl.push_text(search_text(0.0, 0.0, rest, theme.text_primary));
+            }
+            let mut item = search_text(before, (1.0 - t) * 7.0, letter, theme.text_primary);
+            item.alpha = t;
+            dl.push_text(item);
         } else {
-            theme.text_primary
-        };
-        dl.push_text(TextDrawItem::new(
-            Rect::new(
-                search_icon.right() + 10.0,
-                layout.search_box.y,
-                layout.search_box.width - 54.0,
-                layout.search_box.height,
-            ),
-            search_text,
-            type_scale::LABEL,
-            search_color,
-            TextAlign::Left,
-            TextWeight::Regular,
-        ));
+            dl.push_text(search_text(0.0, 0.0, &self.query, theme.text_primary));
+        }
+        // Nothing can be typed behind an open folder.
+        if self.caret_on && self.open_folder_id.is_none() {
+            let caret = Rect::new(
+                text_x + self.caret_x.min(text_w),
+                layout.search_box.center_y() - 8.0,
+                2.0,
+                16.0,
+            );
+            dl.push_solid(caret, theme.accent, 1.0);
+        }
 
         // Refresh Index icon button next to search pill
         let refresh_hov = self.hovered == Some(LaunchpadHitTarget::RefreshIndex);
@@ -2528,6 +2603,29 @@ mod tests {
             .overlay_texts
             .iter()
             .any(|t| t.text == "Confirm Shut Down?"));
+    }
+
+    #[test]
+    fn typed_letter_fades_in_and_the_caret_follows() {
+        let theme = PopupTheme::default();
+        let mut lp = sample_launchpad();
+        lp.handle_key(PopupKey::Char('a'));
+        lp.handle_key(PopupKey::Char('\u{e9}'));
+        assert_eq!(lp.split_query(), ("a", "\u{e9}"));
+        lp.query_widths = [8.0, 16.0];
+        assert!(lp.step_anim(0.016));
+        let faded = |lp: &LaunchpadState| {
+            lp.build_draw_list(&theme).texts.iter().any(|t| t.text == "\u{e9}" && t.alpha < 1.0)
+        };
+        assert!(faded(&lp) && lp.caret_x > 0.0 && lp.caret_x < 16.0);
+        for _ in 0..60 {
+            lp.step_anim(0.016);
+        }
+        assert_eq!(lp.caret_x, 16.0);
+        assert!(lp.build_draw_list(&theme).texts.iter().any(|t| t.text == "a\u{e9}"));
+        // Deleting a letter must not fade in the one before it.
+        lp.handle_key(PopupKey::Backspace);
+        assert!(lp.build_draw_list(&theme).texts.iter().any(|t| t.text == "a" && t.alpha == 1.0));
     }
 
     #[test]

@@ -122,6 +122,8 @@ pub enum AppEvent {
     PageNavTo { name: String },
     /// Start a countdown timer (Local API / CLI).
     StartTimer { label: Option<String>, seconds: u64 },
+    /// Save a quick note (Dock Spotlight).
+    AddNote(String),
     /// Open Settings at a specific section (Local API / CLI).
     OpenSettingsAtSection(String),
     HotkeyAskXarr,

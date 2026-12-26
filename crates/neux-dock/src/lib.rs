@@ -477,6 +477,10 @@ pub struct DockCallbacks {
     pub on_dnd_changed: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// Fired when Control Center switches Scenario Profile (`"normal"`, `"work"`, `"gaming"`).
     pub on_scenario_profile_changed: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    /// Fired when Spotlight starts a timer; receives its seconds and label.
+    pub on_start_timer: Option<Arc<dyn Fn(u64, Option<String>) + Send + Sync>>,
+    /// Fired when Spotlight adds a note.
+    pub on_add_note: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 #[cfg(test)]

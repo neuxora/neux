@@ -317,9 +317,9 @@ struct DockApp {
     icon_cache: IconCache,
     /// Icons of Launchpad. All of them while it is open, the first page of them otherwise.
     launchpad_icons: HashMap<String, IconRgba>,
-    launchpad_loader: Option<IconLoader>,
-    /// Launchpad shows a gap where an icon is still loading.
-    launchpad_waits: bool,
+    icon_loader: Option<IconLoader>,
+    /// Launchpad or Spotlight shows a gap where an icon is still loading.
+    icons_wait: bool,
     ios_icons: IosIconCache,
     widgets: WidgetRegistry,
     media_album_art: Option<(u64, u32, u32, Vec<u8>)>,

@@ -117,8 +117,8 @@ mod imp {
     use windows::Win32::Graphics::Gdi::HBRUSH;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, SendInput, TrackMouseEvent, INPUT, INPUT_MOUSE, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
-        VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+        GetKeyState, SendInput, TrackMouseEvent, INPUT, INPUT_MOUSE, TME_LEAVE, TRACKMOUSEEVENT, VK_A, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+        VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP, VK_V,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow, GetWindow,
@@ -531,11 +531,13 @@ mod imp {
             }
             WM_KEYDOWN => {
                 let vk = (wparam.0 & 0xFFFF) as u16;
+                let down = |key: i32| (GetKeyState(key) as u16 & 0x8000) != 0;
+                // AltGr counts as Ctrl+Alt and types a character.
+                let ctrl_only = down(VK_CONTROL.0 as i32) && !down(VK_MENU.0 as i32);
                 let mapped = if vk == VK_ESCAPE.0 {
                     Some(PopupKey::Escape)
                 } else if vk == VK_RETURN.0 {
-                    let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-                    if ctrl_down {
+                    if down(VK_CONTROL.0 as i32) {
                         Some(PopupKey::CtrlEnter)
                     } else {
                         Some(PopupKey::Enter)
@@ -552,6 +554,16 @@ mod imp {
                     Some(PopupKey::Left)
                 } else if vk == VK_RIGHT.0 {
                     Some(PopupKey::Right)
+                } else if vk == VK_HOME.0 {
+                    Some(PopupKey::Home)
+                } else if vk == VK_END.0 {
+                    Some(PopupKey::End)
+                } else if vk == VK_DELETE.0 {
+                    Some(PopupKey::Delete)
+                } else if ctrl_only && vk == VK_A.0 {
+                    Some(PopupKey::SelectAll)
+                } else if ctrl_only && vk == VK_V.0 {
+                    Some(PopupKey::Paste)
                 } else {
                     None
                 };

@@ -144,6 +144,8 @@ pub struct TextDrawItem {
     pub weight: TextWeight,
     pub max_lines: u8,
     pub ellipsis: bool,
+    /// Opacity applied on the GPU, so a fade does not rasterize the text again. Main layer only.
+    pub alpha: f32,
 }
 
 impl TextDrawItem {
@@ -164,6 +166,7 @@ impl TextDrawItem {
             weight,
             max_lines: 1,
             ellipsis: true,
+            alpha: 1.0,
         }
     }
 
@@ -569,7 +572,14 @@ pub enum PopupKey {
     CtrlEnter,
     Escape,
     Backspace,
+    Delete,
+    Home,
+    End,
     Tab,
+    /// Ctrl+A
+    SelectAll,
+    /// Ctrl+V
+    Paste,
     Char(char),
 }
 
@@ -655,6 +665,12 @@ pub enum PopupAction {
     SetBrightness(f32),
     SetMasterVolume(f32),
     ToggleMasterMute,
+    SetDarkMode(bool),
+    StartTimer {
+        seconds: u64,
+        label: Option<String>,
+    },
+    AddNote(String),
     SetAppVolume {
         pid: u32,
         volume: f32,
@@ -1047,6 +1063,24 @@ impl PopupHost {
         }
     }
 
+    /// Fit Spotlight's panel to its results, with its top edge in place.
+    pub fn fit_spotlight(&mut self) {
+        if self.state.active != Some(PopupKind::Spotlight) {
+            return;
+        }
+        if let Some(prev) = self.state.placement {
+            let size = self.state.spotlight.preferred_size();
+            self.state.placement = Some(PopupPlacement::compute_top_center(
+                prev.edge,
+                prev.anchor,
+                prev.monitor,
+                size,
+                spotlight_top(prev.monitor),
+                self.margin,
+            ));
+        }
+    }
+
     /// Update pointer hover coordinates in popup-local logical pixels.
     pub fn handle_pointer_move(&mut self, local_x: f32, local_y: f32) {
         self.state.hover_pos = Some([local_x, local_y]);
@@ -1102,20 +1136,8 @@ impl PopupHost {
         };
 
         self.apply_post_action(&action, now);
-        // Keep Spotlight's top edge in place as results grow/shrink
-        if self.state.active == Some(PopupKind::Spotlight) {
-            if let Some(prev) = self.state.placement {
-                let size = self.state.spotlight.preferred_size();
-                self.state.placement = Some(PopupPlacement::compute_top_center(
-                    prev.edge,
-                    prev.anchor,
-                    prev.monitor,
-                    size,
-                    spotlight_top(prev.monitor),
-                    self.margin,
-                ));
-            }
-        } else if self.state.active == Some(PopupKind::ControlCenter) {
+        self.fit_spotlight();
+        if self.state.active == Some(PopupKind::ControlCenter) {
             if let Some(prev) = self.state.placement {
                 let size = self.state.control_center.preferred_size();
                 self.state.placement = Some(PopupPlacement::compute(
@@ -1224,20 +1246,8 @@ impl PopupHost {
         };
 
         self.apply_post_action(&action, now);
-        // Keep Spotlight's top edge in place as results grow/shrink
-        if self.state.active == Some(PopupKind::Spotlight) {
-            if let Some(prev) = self.state.placement {
-                let size = self.state.spotlight.preferred_size();
-                self.state.placement = Some(PopupPlacement::compute_top_center(
-                    prev.edge,
-                    prev.anchor,
-                    prev.monitor,
-                    size,
-                    spotlight_top(prev.monitor),
-                    self.margin,
-                ));
-            }
-        } else if self.state.active == Some(PopupKind::ControlCenter) {
+        self.fit_spotlight();
+        if self.state.active == Some(PopupKind::ControlCenter) {
             if let Some(prev) = self.state.placement {
                 let size = self.state.control_center.preferred_size();
                 self.state.placement = Some(PopupPlacement::compute(
@@ -1279,9 +1289,16 @@ impl PopupHost {
             | PopupAction::RunAsAdmin(_)
             | PopupAction::ShowFileProperties(_)
             | PopupAction::EmptyRecycleBin
+            | PopupAction::SetDarkMode(_)
+            | PopupAction::StartTimer { .. }
+            | PopupAction::AddNote(_)
             | PopupAction::SetPhotoGifAspect(_)
             | PopupAction::ChoosePhotoGif
             | PopupAction::ClearPhotoGif => {
+                self.close_at(now);
+            }
+            // Control Center stays open for it.
+            PopupAction::ToggleMasterMute if self.state.active == Some(PopupKind::Spotlight) => {
                 self.close_at(now);
             }
             _ => {}

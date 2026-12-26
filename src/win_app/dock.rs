@@ -59,6 +59,8 @@ impl AppState {
         let bus_restore = self.bus.clone();
         let bus_vol = self.bus.clone();
         let bus_quit = self.bus.clone();
+        let bus_timer = self.bus.clone();
+        let bus_note = self.bus.clone();
         let raw_hwnd = self.hwnd.0 as isize;
         neux_dock::DockCallbacks {
             on_open_settings: Some(Arc::new(move || {
@@ -110,6 +112,12 @@ impl AppState {
             })),
             on_quit_app: Some(Arc::new(move || {
                 bus_quit.emit(AppEvent::TrayAction(TrayCommand::Exit));
+            })),
+            on_start_timer: Some(Arc::new(move |seconds, label| {
+                bus_timer.emit(AppEvent::StartTimer { label, seconds });
+            })),
+            on_add_note: Some(Arc::new(move |text| {
+                bus_note.emit(AppEvent::AddNote(text));
             })),
             on_dnd_changed: Some(Arc::new(move |dnd| {
                 if raw_hwnd != 0 {
