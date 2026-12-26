@@ -42,7 +42,7 @@ pub const REDUCED_TWEEN_SECS: f32 = 0.15;
 pub const FAST_STIFFNESS: f32 = 1.4;
 
 const EPS_POS: f32 = 0.001;
-const EPS_VEL: f32 = 0.003;
+const EPS_VEL: f32 = 0.02;
 const MAX_SUBSTEP: f32 = 0.004;
 
 #[derive(Debug, Clone)]

@@ -92,9 +92,9 @@ impl Spring1D {
         self.velocity = 0.0;
     }
 
-    /// Returns true when the spring has converged within high-refresh idle sleep threshold.
+    /// Whether what is left of the movement is too small to see: a tenth of a pixel or percent.
     pub fn is_settled(&self) -> bool {
-        self.velocity.abs() < 0.03 && (self.target - self.value).abs() < 0.05
+        self.velocity.abs() < 1.0 && (self.target - self.value).abs() < 0.1
     }
 
     /// Advance the spring by `dt` seconds. Uses <=4ms substeps for unconditional stability.
