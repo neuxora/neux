@@ -337,9 +337,9 @@ mod platform {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-        EnumWindows, FindWindowW, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow,
-        PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW,
-        SendNotifyMessageW, SetTimer, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
+        EnumWindows, FindWindowW, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId,
+        IsWindow, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW,
+        SendNotifyMessageW, SetPropW, SetTimer, SetWindowPos, TranslateMessage, HWND_TOPMOST, MSG, MSGFLT_ALLOW,
         SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_COPYDATA, WM_ENDSESSION,
         WM_QUERYENDSESSION, WM_TIMER,
         WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
@@ -470,18 +470,33 @@ mod platform {
         });
     }
 
-    fn forward_to_explorer(msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        let mut real_raw = REAL_TASKBAR_HWND.load(Ordering::SeqCst);
-        let mut real = HWND(real_raw as *mut c_void);
-        if real_raw == 0 || !unsafe { IsWindow(real) }.as_bool() {
-            if let Some(found) = find_explorer_taskbar() {
-                real = found;
-                real_raw = found.0 as isize;
-                REAL_TASKBAR_HWND.store(real_raw, Ordering::SeqCst);
-            } else {
-                return LRESULT(0);
+    /// Explorer's taskbar, looked up again when Explorer has restarted.
+    fn explorer_taskbar() -> Option<HWND> {
+        let known = HWND(REAL_TASKBAR_HWND.load(Ordering::SeqCst) as *mut c_void);
+        if !known.0.is_null() && unsafe { IsWindow(known) }.as_bool() {
+            return Some(known);
+        }
+        let found = find_explorer_taskbar()?;
+        REAL_TASKBAR_HWND.store(found.0 as isize, Ordering::SeqCst);
+        Some(found)
+    }
+
+    /// Give `host` the task list handle of the taskbar `real`. Windows reads it from the topmost
+    /// `Shell_TrayWnd`; without it `ITaskbarList::HrInit` fails, which crashes some WPF apps.
+    pub(super) fn copy_task_list(real: HWND, host: HWND) {
+        let name = w!("TaskbandHWND");
+        unsafe {
+            let list = GetPropW(real, name);
+            if !list.0.is_null() && list != GetPropW(host, name) {
+                let _ = SetPropW(host, name, list);
             }
         }
+    }
+
+    fn forward_to_explorer(msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let Some(real) = explorer_taskbar() else {
+            return LRESULT(0);
+        };
         let mut answer = 0usize;
         let ok = unsafe {
             SendMessageTimeoutW(
@@ -517,6 +532,9 @@ mod platform {
             return LRESULT(0);
         }
         if msg == WM_TIMER {
+            if let Some(real) = explorer_taskbar() {
+                copy_task_list(real, hwnd);
+            }
             // Explorer raises its visible taskbar now and then, and apps report their icons to
             // whichever window is on top.
             // ponytail: an icon added before the next tick reaches Explorer but not our list.
@@ -632,6 +650,7 @@ mod platform {
             return;
         };
 
+        copy_task_list(real, hwnd);
         HOST_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         unsafe {
             let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
@@ -664,6 +683,38 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn proxy_follows_the_task_list_of_the_real_taskbar() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{HANDLE, HWND};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GetPropW, RemovePropW, SetPropW, WS_POPUP,
+        };
+        let window = || unsafe {
+            CreateWindowExW(
+                Default::default(), w!("STATIC"), None, WS_POPUP, 0, 0, 1, 1, None, None, None, None,
+            )
+            .unwrap()
+        };
+        let list = |hwnd: HWND| unsafe { GetPropW(hwnd, w!("TaskbandHWND")).0 as usize };
+        let (real, host) = (window(), window());
+        platform::copy_task_list(real, host);
+        assert_eq!(list(host), 0);
+        // The second value stands for Explorer after a restart.
+        for value in [0x1234usize, 0x5678] {
+            unsafe { SetPropW(real, w!("TaskbandHWND"), HANDLE(value as *mut _)).unwrap() };
+            platform::copy_task_list(real, host);
+            assert_eq!(list(host), value);
+        }
+        unsafe {
+            for hwnd in [real, host] {
+                let _ = RemovePropW(hwnd, w!("TaskbandHWND"));
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
 
     #[test]
     fn parses_shell_notify_icon_blob_and_rejects_bad_magic() {
