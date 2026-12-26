@@ -485,7 +485,7 @@ pub const THEME_FILE_FORMAT: &str = "neux-theme";
 /// Current portable Dock theme file version.
 pub const THEME_FILE_VERSION: u32 = 1;
 /// Fallback accent color used when exporting a config with an invalid accent hex.
-pub const DEFAULT_ACCENT_HEX: &str = "#5AC8FA";
+pub const DEFAULT_ACCENT_HEX: &str = "#0A84FF";
 
 /// Portable, optics-only Dock theme payload (`neux-theme.json`).
 ///

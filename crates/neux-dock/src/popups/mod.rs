@@ -190,6 +190,9 @@ pub struct PopupAppIconItem {
     pub corner_radius: f32,
 }
 
+/// Shadow quad under a floating menu. Left out where the menu is glass, which casts its own.
+pub const MENU_SHADOW: [f32; 4] = [0.0, 0.0, 0.0, 0.48];
+
 /// Complete batched draw payload for a single popup frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PopupDrawList {
@@ -386,7 +389,8 @@ pub struct PopupTheme {
     /// Cards and buttons catch the light on their edges like the lens glass around them.
     pub glass_rims: bool,
     pub surface_bg: [f32; 4],
-    /// Near-opaque surface for tooltips and menus floating above a popup.
+    /// Surface of tooltips and menus floating above a popup. An overlay quad in this color is
+    /// drawn as glass where popups are glass.
     pub overlay_bg: [f32; 4],
     pub card_bg: [f32; 4],
     pub card_hover_bg: [f32; 4],

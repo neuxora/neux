@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 pub const DEFAULT_PAGE_ORDER: [&str; 10] = [
     "music",
@@ -261,7 +261,7 @@ impl Default for AppearanceSettings {
             fast_animation: false,
             motion_blur: true,
             theme_id: "obsidian".to_string(),
-            accent_color: "#60a5fa".to_string(),
+            accent_color: neux_dock::themes::DEFAULT_ACCENT_HEX.to_string(),
             corner_radius_scale: 1.0,
             reduced_motion: false,
             idle_progress_strip: true,
@@ -773,7 +773,7 @@ pub fn merge_json(base: &mut Value, patch: Value) {
     }
 }
 
-/// Migrate older or partially populated settings JSON into `SettingsState` v2.
+/// Migrate older or partially populated settings JSON into the current `SettingsState`.
 pub fn migrate_settings(mut raw: Value) -> SettingsState {
     let mut base = serde_json::to_value(SettingsState::default()).unwrap_or(Value::Null);
     let raw_schema_ver = raw
@@ -801,6 +801,17 @@ pub fn migrate_settings(mut raw: Value) -> SettingsState {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
+    }
+    // Before v3 the Notch and the Dock had different default accents. A picked color stays.
+    if raw_schema_ver < 3 {
+        for (accent, old) in [
+            (&mut state.appearance.accent_color, "#60a5fa"),
+            (&mut state.dock.glass.accent_hex, "#5AC8FA"),
+        ] {
+            if accent.eq_ignore_ascii_case(old) {
+                *accent = neux_dock::themes::DEFAULT_ACCENT_HEX.to_string();
+            }
+        }
     }
     sanitize_settings(&mut state);
     state
@@ -1098,10 +1109,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn default_settings_has_schema_v2_and_four_active_pages() {
+    fn default_settings_has_current_schema_and_four_active_pages() {
         let s = SettingsState::default();
         assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(s.schema_version, 2);
+        assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(s.pages.order.len(), 10);
         assert_eq!(s.pages.order[0], "music");
         assert_eq!(s.pages.order[1], "shortcuts");
@@ -1405,7 +1416,7 @@ mod tests {
             "schemaVersion": 1,
             "pages": { "hidden": [] }
         }));
-        assert_eq!(v1_empty.schema_version, 2);
+        assert_eq!(v1_empty.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(v1_empty.pages.hidden, expected_hidden);
 
         // 2) Legacy schemaVersion: 1 with custom hidden: ["water"] preserves ["water"] and bumps to 2.
@@ -1413,7 +1424,7 @@ mod tests {
             "schemaVersion": 1,
             "pages": { "hidden": ["water"] }
         }));
-        assert_eq!(v1_custom.schema_version, 2);
+        assert_eq!(v1_custom.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(v1_custom.pages.hidden, vec!["water".to_string()]);
 
         // 3) schemaVersion: 2 with hidden: [] stays hidden: [].
@@ -1421,7 +1432,7 @@ mod tests {
             "schemaVersion": 2,
             "pages": { "hidden": [] }
         }));
-        assert_eq!(v2_empty.schema_version, 2);
+        assert_eq!(v2_empty.schema_version, CURRENT_SCHEMA_VERSION);
         assert!(v2_empty.pages.hidden.is_empty());
 
         // 4) SettingsStore::open_at persists v1 -> v2 migration immediately to disk.
@@ -1432,13 +1443,13 @@ mod tests {
         let _ = fs::remove_file(&tmp);
         fs::write(&tmp, r#"{"schemaVersion":1,"pages":{"hidden":[]}}"#).unwrap();
         let store = SettingsStore::open_at(tmp.clone());
-        assert_eq!(store.get().schema_version, 2);
+        assert_eq!(store.get().schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(store.get().pages.hidden, expected_hidden);
         let disk_raw: Value =
             serde_json::from_str(&fs::read_to_string(&tmp).unwrap()).unwrap();
         assert_eq!(
             disk_raw.get("schemaVersion").and_then(|v| v.as_u64()),
-            Some(2)
+            Some(CURRENT_SCHEMA_VERSION as u64)
         );
         let _ = fs::remove_file(&tmp);
     }
@@ -1656,6 +1667,22 @@ mod tests {
     }
 
     #[test]
+    fn migrate_settings_joins_default_accents_and_keeps_picked_ones() {
+        let accents = |ver: u32, notch: &str, dock: &str| {
+            let m = migrate_settings(json!({
+                "schemaVersion": ver,
+                "appearance": { "accentColor": notch },
+                "dock": { "glass": { "accent_hex": dock } }
+            }));
+            (m.appearance.accent_color, m.dock.glass.accent_hex)
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(accents(2, "#60a5fa", "#5AC8FA"), pair("#0A84FF", "#0A84FF"));
+        assert_eq!(accents(2, "#f472b6", "#34D399"), pair("#f472b6", "#34D399"));
+        assert_eq!(accents(3, "#60a5fa", "#5AC8FA"), pair("#60a5fa", "#5AC8FA"));
+    }
+
+    #[test]
     fn migrate_settings_schema_version_upgrade_edge_cases() {
         let expected_hidden: Vec<String> = DEFAULT_HIDDEN_PAGES
             .iter()
@@ -1821,17 +1848,17 @@ mod tests {
         assert_eq!(array_store.get(), SettingsState::default());
         let disk: Value = serde_json::from_str(&fs::read_to_string(&array_path).unwrap()).unwrap();
         assert!(disk.is_object());
-        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(2));
+        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(CURRENT_SCHEMA_VERSION as u64));
         let _ = fs::remove_file(&array_path);
 
         let legacy_path = std::env::temp_dir().join(format!("neux_store_legacy_{pid}.json"));
         let _ = fs::remove_file(&legacy_path);
         fs::write(&legacy_path, r#"{"general":{"size":"150"}}"#).unwrap();
         let legacy_store = SettingsStore::open_at(legacy_path.clone());
-        assert_eq!(legacy_store.get().schema_version, 2);
+        assert_eq!(legacy_store.get().schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(legacy_store.get().general.size, "150");
         let disk: Value = serde_json::from_str(&fs::read_to_string(&legacy_path).unwrap()).unwrap();
-        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(2));
+        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(CURRENT_SCHEMA_VERSION as u64));
         let _ = fs::remove_file(&legacy_path);
     }
 
@@ -1857,7 +1884,7 @@ mod tests {
         assert_eq!(store.get(), SettingsState::default());
         assert_eq!(SettingsStore::open_at(store_path.clone()).get(), SettingsState::default());
         let disk: Value = serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
-        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(2));
+        assert_eq!(disk.get("schemaVersion").and_then(|v| v.as_u64()), Some(CURRENT_SCHEMA_VERSION as u64));
 
         // Reset recreates the settings file if it was removed externally.
         fs::remove_file(&store_path).unwrap();

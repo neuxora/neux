@@ -2319,15 +2319,28 @@ mod win_impl {
             let Some(g) = self.cached_squircle_geometry(rect, radius) else {
                 return;
             };
-            let (fill, rim) = if light { (0.50, 0.75) } else { (0.14, 0.26) };
+            let fill = if light { 0.50 } else { 0.14 };
             let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
             unsafe {
                 self.text_brush.SetColor(&white.with_alpha(fill * alpha).to_d2d());
                 self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 self.d2d_ctx.FillGeometry(&g, &self.text_brush, None);
                 self.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-                self.text_brush.SetColor(&white.with_alpha(rim * alpha).to_d2d());
-                self.d2d_ctx.DrawGeometry(&g, &self.text_brush, 0.8, &self.round_stroke);
+            }
+            self.glass_rim(rect, radius, alpha);
+        }
+
+        /// The lit edge of a card or panel on the glass Notch. A solid Notch has none.
+        pub fn glass_rim(&self, rect: (f32, f32, f32, f32), radius: f32, alpha: f32) {
+            let Some(light) = self.glass_over_light.get() else {
+                return;
+            };
+            let rim = if light { 0.75 } else { 0.26 };
+            if let Some(g) = self.cached_squircle_geometry(rect, radius) {
+                unsafe {
+                    self.text_brush.SetColor(&Rgba::new(1.0, 1.0, 1.0, rim * alpha).to_d2d());
+                    self.d2d_ctx.DrawGeometry(&g, &self.text_brush, 0.8, &self.round_stroke);
+                }
             }
         }
 

@@ -1746,7 +1746,7 @@ impl LaunchpadState {
             let mr = menu.menu_rect();
             dl.push_overlay_solid(
                 Rect::new(mr.x + 2.0, mr.y + 4.0, mr.width, mr.height),
-                [0.0, 0.0, 0.0, 0.48],
+                super::MENU_SHADOW,
                 12.0,
             );
             dl.push_overlay_bordered(

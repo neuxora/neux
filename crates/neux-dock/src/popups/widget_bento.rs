@@ -2303,7 +2303,7 @@ fn build_generic_bento(
                     theme,
                     Rect::new(text_left, row_rect.bottom() - 9.0, row_rect.right() - 11.0 - text_left, 4.0),
                     prog,
-                    item.accent_rgba.unwrap_or(accent),
+                    theme.hue(item.accent_rgba.unwrap_or(accent)),
                 );
             }
 

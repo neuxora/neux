@@ -127,7 +127,7 @@ impl Default for DockGlassConfig {
             rim_intensity: 0.55,
             vibrancy: 0.60,
             opacity: 0.86,
-            accent_hex: "#5AC8FA".to_string(),
+            accent_hex: themes::DEFAULT_ACCENT_HEX.to_string(),
             custom_start_icon: None,
             custom_app_icons: BTreeMap::new(),
             over_light: false,

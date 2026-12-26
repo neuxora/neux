@@ -23,6 +23,7 @@ pub use glass_pass::{
     GlassRenderer, GAUSSIAN_FROST_SIGMA, KAWASE_CRYSTAL_OFFSET, LIQUID_GLASS_WGSL,
 };
 pub use snapshot::{
+    render_to_rgba,
     encode_rgba_png, render_frame_to_png, render_frame_to_rgba, write_rgba_png, SnapshotOptions,
 };
 pub use ui_pass::{UiDrawBatch, UiRenderer, DEFAULT_MAX_CACHED_TEXTURES, DOCK_UI_WGSL};

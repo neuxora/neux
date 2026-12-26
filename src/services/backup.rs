@@ -1023,7 +1023,7 @@ mod tests {
         let summary = restore_backup_zip(&zip_path, &store).unwrap();
         assert_eq!(summary.data_files, 0);
         let state = store.get();
-        assert_eq!(state.schema_version, 2);
+        assert_eq!(state.schema_version, crate::services::store::CURRENT_SCHEMA_VERSION);
         assert_eq!(state.general.size, "115");
         assert_eq!(state.appearance.glass_tint, 100);
         assert_eq!(state.pages.order[0], "prayer");
