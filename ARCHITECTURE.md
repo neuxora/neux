@@ -8,7 +8,7 @@ The Cargo workspace (`Cargo.toml`, resolver 2) contains three crates:
 
 | Crate | Path | Role |
 | :--- | :--- | :--- |
-| `neux` | root (`src/`) | Binary `neux.exe` (version 1.6.0): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
+| `neux` | root (`src/`) | Binary `neux.exe` (version 1.5.3): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
 | `neux-dock` | `crates/neux-dock` | Dock runtime, popups, widgets, system tray proxy, OS actions, layout, themes, text/icon rasterization. Depends on `neux-glass-wgpu`. |
 | `neux-glass-wgpu` | `crates/neux-glass-wgpu` | Shared `wgpu` 31 + WGSL rendering engine: Liquid Glass blur/composite, UI quad pass, Genie warp, DXGI desktop capture, and offscreen PNG snapshots. |
 

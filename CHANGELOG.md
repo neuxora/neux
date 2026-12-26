@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.6.0] - 2026-12-26
+## [1.5.3] - 2026-12-26
 
 ### Added
 
@@ -373,8 +373,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.6.0...HEAD
-[1.6.0]: https://github.com/neuxora/neux/releases/tag/v1.6.0
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/neuxora/neux/releases/tag/v1.5.3
 [1.5.2]: https://github.com/neuxora/neux/releases/tag/v1.5.2
 [1.5.1]: https://github.com/neuxora/neux/releases/tag/v1.5.1
 [1.5.0]: https://github.com/neuxora/neux/releases/tag/v1.5.0
