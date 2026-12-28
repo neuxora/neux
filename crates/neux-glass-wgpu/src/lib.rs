@@ -789,7 +789,8 @@ mod tests {
             glass.upload_backdrop_bgra(&gpu, 1024, 256, &px);
             gpu.trim();
         }
-        // The GPU may still be reading the last few.
+        // Wait for the GPU, which is slow on machines without one. This submits nothing itself.
+        gpu.device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let grown = held().saturating_sub(before) / px.len() as u64;
         assert!(grown < 20, "{grown} of 40 uploads are still in memory");
     }
