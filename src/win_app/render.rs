@@ -56,6 +56,18 @@ impl AppState {
         (today_view, widgets_view, prayer_view)
     }
 
+    /// The call panel in place of the idle Notch, or of the music while the mute warning shows.
+    fn call_only(&self) -> bool {
+        let music = self.media.has_session && self.media.playing && !self.media.title.is_empty();
+        self.call_since.is_some() && (!music || self.call_warned.is_some())
+    }
+
+    /// Room for the call strip under the expanded page.
+    fn call_strip(&self) -> f32 {
+        let page = self.ask.is_none() && self.webcam_mirror.is_none() && self.qr_share.is_none();
+        if page && self.call_since.is_some() { crate::render::call::STRIP_H } else { 0.0 }
+    }
+
     pub(super) fn compute_target_mode_and_pill(&self) -> (u8, crate::render::tokens::PillGeometry) {
         let classic = self.is_classic();
         let (mode, pill) = if self.overlay_state.is_expanded() {
@@ -91,7 +103,7 @@ impl AppState {
                 6,
                 crate::render::tokens::PillGeometry {
                     width: w,
-                    height: h,
+                    height: h + self.call_strip(),
                     ..PILL_EXPANDED
                 },
             )
@@ -120,18 +132,27 @@ impl AppState {
             (4, PILL_REMINDER)
         } else if self.activities.primary(self.settings.general.live_activities).is_some() {
             (3, crate::render::tokens::PILL_ACTIVITY)
+        } else if self.call_only() {
+            (1, crate::render::tokens::PILL_CALL)
         } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
+            let mic = if self.call_since.is_some() { crate::render::call::MIC_SLOT } else { 0.0 };
             if self.settings.music.compact_lyrics {
                 let (w, _) = self.compact_lyric_target_width();
                 (
                     0,
                     crate::render::tokens::PillGeometry {
-                        width: w,
+                        width: w + mic,
                         ..PILL_COMPACT_LYRICS
                     },
                 )
             } else {
-                (1, PILL_COMPACT_MEDIA)
+                (
+                    1,
+                    crate::render::tokens::PillGeometry {
+                        width: PILL_COMPACT_MEDIA.width + mic,
+                        ..PILL_COMPACT_MEDIA
+                    },
+                )
             }
         } else if self.settings.general.mascot_idle {
             (1, PILL_MASCOT_IDLE)
@@ -166,6 +187,8 @@ impl AppState {
             10
         } else if self.activities.primary(self.settings.general.live_activities).is_some() {
             5
+        } else if self.call_only() {
+            12
         } else if self.media.has_session && self.media.playing && !self.media.title.is_empty() {
             6 + self.settings.music.compact_lyrics as u8
         } else if self.settings.general.mascot_idle {
@@ -248,6 +271,7 @@ impl AppState {
         }
         self.overlay_state.set_expanded(expanded);
         if expanded {
+            neux_dock::memory::in_use();
             self.clip_pill = None;
             self.shot_pill = None;
         }
@@ -307,6 +331,7 @@ impl AppState {
             || self.clip_pill.is_some()
             || self.shot_pill.is_some()
             || self.ocr_toast.is_some()
+            || self.call_shakes()
         {
             16
         } else if self.mascot_rests(0.1) {
@@ -315,6 +340,11 @@ impl AppState {
             33
         };
         std::time::Duration::from_millis(ms)
+    }
+
+    fn call_shakes(&self) -> bool {
+        self.call_warned
+            .is_some_and(|t| t.elapsed().as_secs_f32() < crate::render::call::SHAKE_SECS)
     }
 
     pub(super) fn needs_continuous_animation(&self) -> bool {
@@ -350,6 +380,7 @@ impl AppState {
             || self.clip_pill.is_some()
             || self.shot_pill.is_some()
             || self.ocr_toast.is_some()
+            || self.call_shakes()
         {
             return true;
         }
@@ -372,6 +403,7 @@ impl AppState {
             && (self.settings.general.mascot_idle
                 || (!self.settings.general.minimal && self.settings.general.mascot))
             && (!self.media.has_session || !self.media.playing)
+            && self.call_since.is_none()
             && self.active_hud.is_none()
             && self.active_popup.is_none()
         {
@@ -725,6 +757,31 @@ impl AppState {
             self.compositor.draw_pill_rim_glow(&shell, rim_col);
         }
         self.pages.peek_hits.clear();
+        self.call_hits = Default::default();
+        let still_muted = crate::services::i18n::strings(
+            crate::services::i18n::language_from_settings(&self.settings),
+        )
+        .call_still_muted;
+        let call = self.call_since.map(|since| crate::render::call::CallView {
+            secs: since.elapsed().as_secs(),
+            muted: self.call_duck.muted(),
+            warning: self.call_warned.map(|t| (still_muted, t.elapsed().as_secs_f32())),
+            balance: self
+                .settings
+                .music
+                .discord_call
+                .then_some(self.call_drag.unwrap_or(self.settings.music.call_balance)),
+        });
+        // The mute button takes the right end of the pill; the rest is drawn beside it.
+        let call_layout = matches!(self.layout_key, 6 | 7 | 12);
+        let mut beside = pill;
+        if let Some(v) = call.as_ref().filter(|_| compact_opacity > 0.02 && call_layout) {
+            beside.width -= crate::render::call::MIC_SLOT;
+            let (comp, motion, hover) = (&self.compositor, &mut self.motion, self.hover_logical);
+            self.call_hits.0 = comp.with_light_ink_remap(notch_theme.is_light, || {
+                crate::render::call::draw_mic(comp, motion, &pill, v.muted, hover, compact_opacity)
+            });
+        }
         if compact_opacity > 0.02 && self.mode == 4 && self.ocr_toast.is_some() {
             if let Some(t) = self.ocr_toast.as_mut() {
                 let comp = &self.compositor;
@@ -795,6 +852,11 @@ impl AppState {
                     );
                 });
             }
+        } else if let Some(v) = call.as_ref().filter(|_| compact_opacity > 0.02 && self.layout_key == 12) {
+            let comp = &self.compositor;
+            comp.with_light_ink_remap(notch_theme.is_light, || {
+                crate::render::call::draw_compact(comp, &beside, v, compact_opacity * liquid_p.clamp(0.0, 1.0));
+            });
         } else if compact_opacity > 0.02 {
             let (cur_lyric, _) = self.compact_lyric_pair();
             let compact_line = crate::render::ui_compact::compact_lyric_display(
@@ -913,7 +975,7 @@ impl AppState {
                 pill_center(&pill),
             );
             self.compositor.with_layer(fx, |c| {
-                draw_compact_pill(c, &pill, &vm, album_bmp.as_ref())
+                draw_compact_pill(c, &beside, &vm, album_bmp.as_ref())
             });
         }
         if expanded_opacity > 0.05 {
@@ -1073,10 +1135,18 @@ impl AppState {
             self.expanded_hits = if self.ask.is_some() {
                 ExpandedHitTargets::default()
             } else {
+                let mut page = pill;
+                page.height -= self.call_strip();
                 self.compositor.with_layer(fx, |c| {
-                    draw_expanded_notch(c, &pill, &vm, album_bmp.as_ref())
+                    draw_expanded_notch(c, &page, &vm, album_bmp.as_ref())
                 })
             };
+            if let Some(v) = call.as_ref().filter(|_| self.call_strip() > 0.0) {
+                let (comp, motion, hover) = (&self.compositor, &mut self.motion, self.hover_logical);
+                self.call_hits = comp.with_light_ink_remap(notch_theme.is_light, || {
+                    crate::render::call::draw_strip(comp, motion, &pill, v, hover, expanded_opacity)
+                });
+            }
             if let Some(a) = self.ask.as_mut() {
                 let focused = self.overlay_state.is_input_focused();
                 let ui = crate::render::pages::common::Ui {

@@ -8,6 +8,7 @@ pub mod genie;
 pub mod icons;
 pub mod ios_icons;
 pub mod layout;
+pub mod memory;
 pub mod os_actions;
 pub mod popups;
 pub mod preview;
@@ -481,6 +482,8 @@ pub struct DockCallbacks {
     pub on_start_timer: Option<Arc<dyn Fn(u64, Option<String>) + Send + Sync>>,
     /// Fired when Spotlight adds a note.
     pub on_add_note: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    /// Fired when the user picks, drops or clears (empty path) the picture of the Photo & GIF widget.
+    pub on_photo_gif_changed: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 #[cfg(test)]

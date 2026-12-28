@@ -235,17 +235,8 @@ impl DockApp {
             );
         }
 
-        let frame = match dm.surface_host.surface().get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                dm.surface_host
-                    .surface()
-                    .configure(gpu.device(), &dm.surface_cfg);
-                dm.surface_host.commit();
-                return;
-            }
-            _ => return,
+        let Some(frame) = dm.surface_host.acquire(gpu, &dm.surface_cfg) else {
+            return;
         };
         let view = frame
             .texture
@@ -467,17 +458,8 @@ impl DockApp {
             quad.border_color[3] *= anim;
         }
 
-        let frame = match sw.surface_host.surface().get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                sw.surface_host
-                    .surface()
-                    .configure(gpu.device(), &sw.surface_cfg);
-                sw.surface_host.commit();
-                return;
-            }
-            _ => return,
+        let Some(frame) = sw.surface_host.acquire(gpu, &sw.surface_cfg) else {
+            return;
         };
         let view = frame
             .texture
@@ -502,17 +484,8 @@ impl DockApp {
         let Some((_, first_frame)) = frames.first() else {
             return;
         };
-        let frame = match gw.surface_host.surface().get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                gw.surface_host
-                    .surface()
-                    .configure(gpu.device(), &gw.surface_cfg);
-                gw.surface_host.commit();
-                return;
-            }
-            _ => return,
+        let Some(frame) = gw.surface_host.acquire(gpu, &gw.surface_cfg) else {
+            return;
         };
         let view = frame
             .texture

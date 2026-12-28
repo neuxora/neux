@@ -87,7 +87,7 @@ impl DockApp {
         self.trigger_file_index_refresh();
     }
 
-    fn handle_global_spotlight_toggle(&mut self) {
+    pub(super) fn handle_global_spotlight_toggle(&mut self) {
         if !self.spotlight_toggle_flag.swap(false, Ordering::SeqCst) {
             return;
         }
@@ -138,7 +138,6 @@ impl DockApp {
     }
 
     pub(super) fn poll_spotlight_indexers(&mut self) {
-        self.handle_global_spotlight_toggle();
         if let Some(json) = self.popups.state_mut().spotlight.take_usage_json() {
             if let Some(path) = spotlight_usage_path() {
                 let tmp = path.with_extension("json.tmp");

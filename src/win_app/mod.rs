@@ -274,6 +274,17 @@ struct AppState {
     water_goal_met: Option<bool>,
     /// F1: apps using the microphone / camera, foreground category, Code-focus timing, last nudge.
     context_gate: Arc<crate::platform::privacy::ContextGate>,
+    call_duck: crate::platform::call::CallDuck,
+    /// Notifications held back during the current Discord call.
+    call_held: u32,
+    /// Start of the call that the Notch panel shows; `None` without a call or a panel.
+    call_since: Option<Instant>,
+    /// When "You're still muted" appeared.
+    call_warned: Option<Instant>,
+    /// Mute button and slider of the panel, as last drawn.
+    call_hits: (crate::render::ui_expanded::HitRect, crate::render::ui_expanded::HitRect),
+    /// Music level under the pointer while the slider is dragged.
+    call_drag: Option<u32>,
     privacy_mic: Option<String>,
     privacy_cam: Option<String>,
     fg_category: crate::platform::foreground::AppCategory,

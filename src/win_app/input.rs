@@ -387,6 +387,30 @@ impl AppState {
         true
     }
 
+    /// Starts a drag on the "Music vs Discord" slider; the caller must SetCapture on true.
+    pub(super) fn begin_call_drag(&mut self, lx: f32, ly: f32) -> bool {
+        if !self.overlay_state.is_expanded() || !self.call_hits.1.contains(lx, ly) {
+            return false;
+        }
+        self.call_drag = Some(crate::render::call::balance_at(lx, self.call_hits.1));
+        self.render_frame();
+        true
+    }
+
+    pub(super) fn finish_call_drag(&mut self, lx: f32) -> bool {
+        if self.call_drag.take().is_none() {
+            return false;
+        }
+        let pct = crate::render::call::balance_at(lx, self.call_hits.1);
+        let _ = self
+            .settings_store
+            .update_patch(serde_json::json!({ "music": { "callBalance": pct } }));
+        self.settings = self.settings_store.get();
+        self.call_duck.update(&self.settings.music);
+        self.render_frame();
+        true
+    }
+
     pub(super) fn toggle_compact_lyrics(&mut self) {
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_HOVER_OPEN);
@@ -401,6 +425,13 @@ impl AppState {
     }
 
     pub(super) fn handle_left_click(&mut self, lx: f32, ly: f32) {
+        if self.call_hits.0.contains(lx, ly) {
+            self.call_duck.toggle_mute();
+            self.call_warned = None;
+            self.sync_target_springs();
+            self.render_frame();
+            return;
+        }
         if !self.overlay_state.is_expanded() {
             if self.mode == 4 {
                 if let Some(t) = &self.ocr_toast {

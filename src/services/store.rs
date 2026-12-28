@@ -364,6 +364,14 @@ pub struct MusicSettings {
     pub duration_tolerance_secs: u32,
     pub unsynced_fallback: bool,
     pub romaji_opacity_pct: u32,
+    /// Discord Call Mode: music gets quieter during a Discord call.
+    pub discord_call: bool,
+    /// Music level in percent during a quiet call; it drops further while friends speak.
+    pub call_balance: u32,
+    /// Hold app notifications back during a Discord call and count them in one summary after it.
+    pub call_quiet: bool,
+    /// Call time and a mute button for Discord in the Notch.
+    pub call_panel: bool,
 }
 
 impl Default for MusicSettings {
@@ -383,6 +391,10 @@ impl Default for MusicSettings {
             duration_tolerance_secs: 5,
             unsynced_fallback: true,
             romaji_opacity_pct: 75,
+            discord_call: false,
+            call_balance: 60,
+            call_quiet: false,
+            call_panel: false,
         }
     }
 }
@@ -877,6 +889,7 @@ fn sanitize_settings(state: &mut SettingsState) {
     state.music.lyrics_offset_ms = state.music.lyrics_offset_ms.clamp(-3000, 3000);
     state.music.duration_tolerance_secs = state.music.duration_tolerance_secs.clamp(1, 15);
     state.music.romaji_opacity_pct = state.music.romaji_opacity_pct.clamp(30, 100);
+    state.music.call_balance = state.music.call_balance.clamp(20, 100);
     state.music.track_offsets.retain(|k, _| !k.trim().is_empty());
     for value in state.music.track_offsets.values_mut() {
         *value = (*value).clamp(-3000, 3000);
@@ -956,6 +969,32 @@ pub fn load_ask_settings() -> AskXarrSettings {
         .unwrap_or_default()
 }
 
+fn is_kept_picture(media_dir: &Path, slot: &str, path: &Path) -> bool {
+    path.parent() == Some(media_dir)
+        && path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(slot))
+}
+
+/// Copy a picture the user chose into `media_dir` and point `path` at the copy, so it still shows
+/// after the original is moved or deleted. The hash in the name makes a changed picture a new path.
+fn keep_picture(media_dir: &Path, slot: &str, path: &mut String) {
+    let src = Path::new(path.trim());
+    if is_kept_picture(media_dir, slot, src) || !src.is_file() {
+        return;
+    }
+    let Some(name) = src.file_name() else { return };
+    let copy = fs::read(src).and_then(|bytes| {
+        let hash = crate::platform::media::fnv1a_hex(&bytes);
+        let dest = media_dir.join(format!("{slot}{hash}-{}", name.to_string_lossy()));
+        fs::create_dir_all(media_dir)?;
+        fs::write(&dest, bytes)?;
+        Ok(dest)
+    });
+    match copy {
+        Ok(dest) => *path = dest.to_string_lossy().into_owned(),
+        Err(e) => crate::services::log::error("store", format!("Failed to copy a picture: {e}")),
+    }
+}
+
 /// Thread-safe settings store backed by `%APPDATA%\Neux\settings.json`.
 pub struct SettingsStore {
     path: PathBuf,
@@ -1017,7 +1056,18 @@ impl SettingsStore {
         let mut next: SettingsState =
             serde_json::from_value(merged).map_err(|e| format!("invalid settings patch: {e}"))?;
         sanitize_settings(&mut next);
+        let media_dir = self.path.with_file_name("media");
+        keep_picture(&media_dir, "avatar-", &mut next.general.profile_avatar_path);
+        keep_picture(&media_dir, "photo-", &mut next.general.photo_gif_path);
         write_json_atomic(&self.path, &next)?;
+        for (slot, old, new) in [
+            ("avatar-", &guard.general.profile_avatar_path, &next.general.profile_avatar_path),
+            ("photo-", &guard.general.photo_gif_path, &next.general.photo_gif_path),
+        ] {
+            if old != new && is_kept_picture(&media_dir, slot, Path::new(old)) {
+                let _ = fs::remove_file(old);
+            }
+        }
         *guard = next.clone();
         Ok(next)
     }
@@ -1510,6 +1560,37 @@ mod tests {
         assert_eq!(populated.general.profile_avatar_path, "C:\\Users\\Alex\\avatar.png");
         assert_eq!(populated.general.photo_gif_path, "C:\\Users\\Alex\\cat.gif");
         assert!(populated.general.photo_gif_enabled);
+    }
+
+    #[test]
+    fn chosen_pictures_survive_when_the_original_is_moved() {
+        let dir = std::env::temp_dir().join(format!("neux_pictures_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (cat, dog, json_path) = (dir.join("cat.gif"), dir.join("dog.gif"), dir.join("settings.json"));
+        fs::write(&cat, b"cat").unwrap();
+        fs::write(&dog, b"dog").unwrap();
+
+        let store = SettingsStore::open_at(json_path.clone());
+        store
+            .update_patch(json!({ "general": { "profileAvatarPath": cat, "photoGifPath": cat } }))
+            .unwrap();
+        fs::remove_file(&cat).unwrap();
+        store.update_patch(json!({ "general": { "minimal": true } })).unwrap();
+
+        let general = SettingsStore::open_at(json_path).get().general;
+        assert_eq!(fs::read(&general.profile_avatar_path).unwrap(), b"cat");
+        assert_eq!(fs::read(&general.photo_gif_path).unwrap(), b"cat");
+
+        // A new picture replaces only the copy it stands in for.
+        let next = store
+            .update_patch(json!({ "general": { "photoGifPath": dog } }))
+            .unwrap()
+            .general;
+        assert_eq!(fs::read(&next.photo_gif_path).unwrap(), b"dog");
+        assert!(dog.exists() && !Path::new(&general.photo_gif_path).exists());
+        assert!(Path::new(&next.profile_avatar_path).exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2104,6 +2185,7 @@ mod tests {
                 "lyricsOffsetMs": 99999,
                 "durationToleranceSecs": 0,
                 "romajiOpacityPct": 999,
+                "callBalance": 5,
                 "trackOffsets": { "a": 9000, "b": -9000, "": 5 }
             }
         }));
@@ -2112,6 +2194,7 @@ mod tests {
         assert_eq!(high.music.lyrics_offset_ms, 3000);
         assert_eq!(high.music.duration_tolerance_secs, 1);
         assert_eq!(high.music.romaji_opacity_pct, 100);
+        assert_eq!(high.music.call_balance, 20);
         assert_eq!(high.music.track_offsets.get("a"), Some(&3000));
         assert_eq!(high.music.track_offsets.get("b"), Some(&-3000));
         assert!(!high.music.track_offsets.contains_key(""));

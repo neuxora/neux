@@ -98,9 +98,22 @@ impl DCompSurfaceHost {
         self.uses_dcomp
     }
 
-    /// No-op on `wgpu 31` `DxgiFromVisual`, which commits the DirectComposition visual
-    /// tree internally when configuring and presenting the swapchain.
-    pub fn commit(&self) {}
+    /// The next frame to draw, or `None` when there is none now and this one has to be skipped.
+    pub fn acquire(
+        &self,
+        gpu: &GpuContext,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> Option<wgpu::SurfaceTexture> {
+        use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Suboptimal, Success};
+        match self.surface.get_current_texture() {
+            Success(frame) | Suboptimal(frame) => return Some(frame),
+            Lost | Outdated => self.surface.configure(&gpu.device, config),
+            _ => {}
+        }
+        // The skipped frame does not submit what was uploaded for it, so that would pile up.
+        gpu.trim();
+        None
+    }
 
     /// Configures the underlying `wgpu::Surface` for mandatory premultiplied transparent
     /// composition at `(width, height)`.
@@ -411,8 +424,10 @@ impl GpuContext {
         )
     }
 
-    /// Hint the GPU driver to reclaim unused staging/transient memory.
+    /// Free staging and other transient memory the GPU is done with. Uploads keep theirs until a
+    /// submit, so this submits those that still wait for one.
     pub fn trim(&self) {
+        self.queue.submit([]);
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
 }
@@ -757,5 +772,25 @@ mod tests {
         let retinted = UiQuad::textured([0.0, 0.0], [16.0, 16.0], [0.0, 0.0], [1.0, 1.0], 4.0)
             .with_tint([1.0, 0.5, 0.25, 0.5]);
         assert_eq!(retinted.color, [1.0, 0.5, 0.25, 0.5]);
+    }
+
+    #[test]
+    fn trim_frees_uploads_that_no_frame_submitted() {
+        let Ok(gpu) = GpuContext::new() else {
+            return;
+        };
+        let held = || gpu.device().generate_allocator_report().map_or(0, |r| r.total_allocated_bytes);
+        let mut glass = GlassRenderer::new(&gpu, wgpu::TextureFormat::Bgra8Unorm);
+        let px = vec![128u8; 1024 * 256 * 4];
+        glass.upload_backdrop_bgra(&gpu, 1024, 256, &px);
+        gpu.trim();
+        let before = held();
+        for _ in 0..40 {
+            glass.upload_backdrop_bgra(&gpu, 1024, 256, &px);
+            gpu.trim();
+        }
+        // The GPU may still be reading the last few.
+        let grown = held().saturating_sub(before) / px.len() as u64;
+        assert!(grown < 20, "{grown} of 40 uploads are still in memory");
     }
 }

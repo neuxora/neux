@@ -302,6 +302,7 @@ impl AppState {
             && self.ocr_toast.is_none()
             && self.clip_pill.is_none()
             && self.shot_pill.is_none()
+            && !self.hover_logical.is_some_and(|(x, y)| self.call_hits.0.contains(x, y))
     }
 
     pub(super) fn chime(&self) {

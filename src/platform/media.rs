@@ -16,6 +16,9 @@ pub struct MediaState {
     pub art_hash: Option<String>,
     pub source_app: String,
     pub has_session: bool,
+    /// Every app with a media session, `source_app` included.
+    #[serde(skip)]
+    pub all_apps: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -255,6 +258,46 @@ impl MediaController {
     }
 }
 
+/// Which of the sessions, given as `(app id, plays a titled track)`, is the music. Discord counts
+/// only when it is alone: Windows makes it the current session during calls, over the player.
+fn pick_session(sessions: &[(String, bool)]) -> Option<usize> {
+    let rank = |i: &usize| {
+        let (app, playing) = &sessions[*i];
+        (!app.to_ascii_lowercase().contains("discord"), *playing)
+    };
+    // `max_by_key` keeps the last of equals; the first one is the current session.
+    (0..sessions.len()).rev().max_by_key(rank)
+}
+
+/// The session to show and control: the current one of Windows, unless another one is the music.
+/// Also returns the apps of all sessions.
+#[cfg(windows)]
+fn music_session(
+    mgr: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager,
+) -> Option<(windows::Media::Control::GlobalSystemMediaTransportControlsSession, Vec<String>)> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+
+    let mut sessions: Vec<_> = mgr.GetCurrentSession().into_iter().collect();
+    sessions.extend(mgr.GetSessions().into_iter().flatten());
+    let facts: Vec<_> = sessions
+        .iter()
+        .map(|s| {
+            let app = s.SourceAppUserModelId().map(|id| id.to_string_lossy()).unwrap_or_default();
+            let playing = s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()) == Ok(Status::Playing)
+                && s.TryGetMediaPropertiesAsync()
+                    .and_then(|op| op.get())
+                    .and_then(|p| p.Title())
+                    .is_ok_and(|t| !t.is_empty());
+            (app, playing)
+        })
+        .collect();
+    let session = sessions.swap_remove(pick_session(&facts)?);
+    let mut apps: Vec<String> = facts.into_iter().map(|(app, _)| app).collect();
+    apps.sort();
+    apps.dedup();
+    Some((session, apps))
+}
+
 #[cfg(windows)]
 fn with_current_session<F>(f: F) -> Result<(), String>
 where
@@ -267,9 +310,7 @@ where
     let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.get())
         .map_err(|e| format!("SMTC manager unavailable: {e}"))?;
-    let session = mgr
-        .GetCurrentSession()
-        .map_err(|e| format!("no active media session: {e}"))?;
+    let (session, _) = music_session(&mgr).ok_or("no active media session")?;
     f(&session).map_err(|e| format!("SMTC command failed: {e}"))
 }
 
@@ -291,7 +332,7 @@ fn poll_smtc_state(
         return MediaState::default();
     };
 
-    let Ok(session) = mgr.GetCurrentSession() else {
+    let Some((session, all_apps)) = music_session(&mgr) else {
         last_art_track_key.clear();
         *last_art_hash = None;
         return MediaState::default();
@@ -357,6 +398,7 @@ fn poll_smtc_state(
         art_hash: last_art_hash.clone(),
         source_app,
         has_session: true,
+        all_apps,
     }
 }
 
@@ -400,7 +442,25 @@ fn read_thumbnail_to_cache(
 
 #[cfg(test)]
 mod tests {
-    use super::extrapolate_position;
+    use super::{extrapolate_position, pick_session};
+
+    #[test]
+    fn discord_does_not_hide_the_music() {
+        let pick = |s: &[(&str, bool)]| {
+            pick_session(&s.iter().map(|(a, p)| (a.to_string(), *p)).collect::<Vec<_>>())
+        };
+        let discord = "com.squirrel.Discord.Discord";
+        assert_eq!(pick(&[(discord, false), ("Spotify.exe", true)]), Some(1));
+        assert_eq!(pick(&[(discord, true), ("Spotify.exe", true)]), Some(1));
+        // Paused music stays, so that Play resumes it.
+        assert_eq!(pick(&[(discord, true), ("Spotify.exe", false)]), Some(1));
+        assert_eq!(pick(&[(discord, true)]), Some(0));
+        // Otherwise the current session wins unless only another one plays.
+        assert_eq!(pick(&[("Brave", true), ("Spotify.exe", true)]), Some(0));
+        assert_eq!(pick(&[("Brave", false), ("Spotify.exe", false)]), Some(0));
+        assert_eq!(pick(&[("Brave", false), ("Spotify.exe", true)]), Some(1));
+        assert_eq!(pick(&[]), None);
+    }
 
     #[test]
     fn extrapolation_clamps_and_respects_pause() {

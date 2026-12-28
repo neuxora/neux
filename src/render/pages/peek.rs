@@ -18,6 +18,7 @@ pub fn header_for(source: PeekSource) -> &'static str {
         PeekSource::Water => "Time to hydrate",
         PeekSource::Focus | PeekSource::FocusSummary => "Focus",
         PeekSource::Meeting => "Meeting",
+        PeekSource::CallSummary => "Discord",
     }
 }
 
@@ -27,6 +28,7 @@ fn look(source: PeekSource) -> (Icon, Rgba) {
         PeekSource::Water => (Icon::WaterDrop, colors::WATER_FILL),
         PeekSource::Focus | PeekSource::FocusSummary => (Icon::Timer, colors::PURPLE),
         PeekSource::Meeting => (Icon::Calendar, colors::BLUE),
+        PeekSource::CallSummary => (Icon::Bell, colors::PURPLE),
         PeekSource::Task(_, ReminderKind::End) => (Icon::Bell, colors::ORANGE),
         PeekSource::Task(..) => (Icon::Bell, colors::BLUE),
     }
@@ -54,7 +56,9 @@ pub fn draw(
         peek.shown_at.map_or(CARD_SETTLED, |s| s.elapsed().as_secs_f32())
     };
     let effect = match peek.source {
-        PeekSource::Task(..) | PeekSource::Focus | PeekSource::FocusSummary => SymbolEffect::Wiggle,
+        PeekSource::Task(..) | PeekSource::Focus | PeekSource::FocusSummary | PeekSource::CallSummary => {
+            SymbolEffect::Wiggle
+        },
         PeekSource::Water | PeekSource::Meeting => SymbolEffect::Bounce,
     };
     let tc = (left + tile * 0.5, cy);

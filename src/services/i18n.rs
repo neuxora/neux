@@ -184,6 +184,7 @@ define_strings! {
     group_music_lyrics,
     group_lyrics,
     group_audio,
+    group_discord_call,
     group_shortcuts,
     group_keyboard_gestures,
     group_shelf_clipboard,
@@ -360,6 +361,12 @@ define_strings! {
     row_unsynced_fallback,
     row_romaji_opacity,
     row_audio_output_switcher,
+    row_discord_call,
+    row_call_balance,
+    row_call_quiet,
+    row_call_panel,
+    call_still_muted,
+    info_call_mute,
 
     // Productivity rows
     row_smart_ocr,
@@ -753,6 +760,7 @@ pub(crate) const EN: Strings = Strings {
     group_music_lyrics: "Music & lyrics",
     group_lyrics: "Lyrics",
     group_audio: "Audio",
+    group_discord_call: "Discord Call",
     group_shortcuts: "Shortcuts",
     group_keyboard_gestures: "Keyboard & gestures",
     group_shelf_clipboard: "Shelf & clipboard",
@@ -929,6 +937,12 @@ pub(crate) const EN: Strings = Strings {
     row_unsynced_fallback: "Show plain lyrics fallback",
     row_romaji_opacity: "Romaji opacity",
     row_audio_output_switcher: "Audio output switcher",
+    row_discord_call: "Lower music during calls",
+    row_call_balance: "Music vs Discord",
+    row_call_quiet: "Hold notifications during calls",
+    row_call_panel: "Call controls in the Notch",
+    call_still_muted: "You're still muted",
+    info_call_mute: "For the mute button, open Discord Settings > Keybinds and add Toggle Mute with Ctrl+Shift+M. If the icon is the wrong way round, right-click it.",
 
     // Productivity rows
     row_smart_ocr: "Smart OCR",
@@ -1322,6 +1336,7 @@ pub(crate) const ID: Strings = Strings {
     group_music_lyrics: "Musik & lirik",
     group_lyrics: "Lirik",
     group_audio: "Audio",
+    group_discord_call: "Discord Call",
     group_shortcuts: "Pintasan",
     group_keyboard_gestures: "Keyboard & gestur",
     group_shelf_clipboard: "Shelf & clipboard",
@@ -1498,6 +1513,12 @@ pub(crate) const ID: Strings = Strings {
     row_unsynced_fallback: "Tampilkan lirik polos",
     row_romaji_opacity: "Opasitas romaji",
     row_audio_output_switcher: "Pengalih output audio",
+    row_discord_call: "Kecilkan lagu saat call",
+    row_call_balance: "Lagu vs Discord",
+    row_call_quiet: "Tahan notifikasi saat call",
+    row_call_panel: "Kontrol call di Notch",
+    call_still_muted: "Kamu masih mute",
+    info_call_mute: "Untuk tombol mute, buka Pengaturan Discord > Keybinds, lalu tambahkan Toggle Mute dengan Ctrl+Shift+M. Kalau ikonnya terbalik, klik kanan ikon itu.",
 
     // Productivity rows
     row_smart_ocr: "OCR Pintar",

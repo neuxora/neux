@@ -77,6 +77,9 @@ impl DockApp {
             .as_secs_f32()
             .clamp(0.001, 0.05);
         self.last_frame = now;
+        if self.is_used() {
+            crate::memory::in_use();
+        }
 
         self.drain_live_data();
         self.poll_spotlight_indexers();
@@ -914,17 +917,8 @@ impl DockApp {
                 );
             }
 
-            let frame = match ms.surface_host.surface().get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(f)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                    ms.surface_host
-                        .surface()
-                        .configure(gpu.device(), &ms.surface_cfg);
-                    ms.surface_host.commit();
-                    continue;
-                }
-                _ => continue,
+            let Some(frame) = ms.surface_host.acquire(&gpu, &ms.surface_cfg) else {
+                continue;
             };
             let view = frame
                 .texture
@@ -972,6 +966,20 @@ impl DockApp {
                     || self.popup_window.is_some()
                     || self.closing_popup.is_some()
                     || self.spotlight_toggle_flag.load(Ordering::SeqCst)))
+    }
+
+    /// Whether the user is at the Dock, or it is on its way in or out.
+    fn is_used(&self) -> bool {
+        self.popups.is_open()
+            || self.popup_window.is_some()
+            || self.closing_popup.is_some()
+            || self.switcher.is_active()
+            || self.active_preview.is_some()
+            || self.spotlight_toggle_flag.load(Ordering::SeqCst)
+            || self.surfaces.values().any(|s| {
+                s.cursor_local_logical.is_some()
+                    || (s.hide_progress > 0.002 && s.hide_progress < 0.998)
+            })
     }
 
     /// Whether the next frame of Launchpad differs from the last one.

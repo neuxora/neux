@@ -198,7 +198,7 @@ impl DockWidget for PhotoGifWidget {
     fn handle_action(&mut self, action: &WidgetAction) -> WidgetCommand {
         match action {
             WidgetAction::Click => WidgetCommand::OpenPopup(self.id()),
-            WidgetAction::Trigger(cmd) if cmd == "choose_photo_gif" => WidgetCommand::Redraw,
+            WidgetAction::Trigger(cmd) if cmd == "choose_photo_gif" => WidgetCommand::ChoosePhotoGif,
             WidgetAction::Trigger(cmd) if cmd == "size_s" => {
                 self.size_preset = PhotoSizePreset::Small;
                 WidgetCommand::Redraw
@@ -213,12 +213,12 @@ impl DockWidget for PhotoGifWidget {
             }
             WidgetAction::Trigger(cmd) if cmd == "clear_photo_gif" => {
                 self.clear();
-                WidgetCommand::Redraw
+                WidgetCommand::SavePhotoGif(String::new())
             }
             WidgetAction::DropFiles(paths) => {
                 for p in paths {
                     if is_supported_media_path(p) && self.load_file(p).is_ok() {
-                        return WidgetCommand::Redraw;
+                        return WidgetCommand::SavePhotoGif(p.to_string_lossy().into_owned());
                     }
                 }
                 WidgetCommand::Redraw
@@ -651,7 +651,7 @@ mod tests {
         // Clear resets everything
         assert_eq!(
             widget.handle_action(&WidgetAction::Trigger("clear_photo_gif".into())),
-            WidgetCommand::Redraw
+            WidgetCommand::SavePhotoGif(String::new())
         );
         assert!(widget.current_frame_bgra().is_none());
         assert!(widget.media_path.is_none());
@@ -671,6 +671,20 @@ mod tests {
         assert_eq!((w, h), (128, 128));
         assert_eq!(px.len(), 128 * 128 * 4);
         assert!(!widget.is_animated());
+
+        // A picture the user gives must be saved; one that comes from the settings must not.
+        let path = tmp.to_string_lossy().into_owned();
+        assert_eq!(
+            PhotoGifWidget::default().handle_action(&WidgetAction::DropFiles(vec![tmp.clone()])),
+            WidgetCommand::SavePhotoGif(path.clone())
+        );
+        assert_eq!(
+            PhotoGifWidget::default().handle_action(&WidgetAction::Custom {
+                name: "set_media_path".into(),
+                payload: path,
+            }),
+            WidgetCommand::Redraw
+        );
 
         let _ = std::fs::remove_file(&tmp);
     }

@@ -583,6 +583,31 @@ fn visual_qa_notch() {
             }
             comp.reduced_motion.set(true);
 
+            use crate::render::call::{self, CallView};
+            for (name, geom, muted, warning) in [
+                ("live", tokens::PILL_CALL, false, None),
+                ("muted", tokens::PILL_CALL, true, None),
+                ("warning", tokens::PILL_CALL, true, Some(("Kamu masih mute", 1.0))),
+                ("strip", tokens::PILL_EXPANDED, false, None),
+            ] {
+                let pill = shell(geom);
+                let mut motion = Motion::new();
+                motion.configure(true, false);
+                let view = CallView { secs: 754, muted, warning, balance: Some(60) };
+                comp.with_light_ink_remap(theme.is_light, || {
+                    if name == "strip" {
+                        call::draw_strip(&comp, &mut motion, &pill, &view, None, 1.0);
+                    } else {
+                        let mut beside = pill;
+                        beside.width -= call::MIC_SLOT;
+                        call::draw_mic(&comp, &mut motion, &pill, muted, None, 1.0);
+                        call::draw_compact(&comp, &beside, &view, 1.0);
+                    }
+                });
+                comp.end_frame().expect("frame");
+                save(&format!("notch_{theme_name}_call_{name}"));
+            }
+
             // The other small cards that carry buttons, and symbols inside a line of text.
             let card = |name: &str, draw: &mut dyn FnMut(&PillRect, &mut Motion)| {
                 let pill = shell(tokens::PILL_PEEK);
@@ -597,6 +622,7 @@ fn visual_qa_notch() {
                 ("meeting", PeekSource::Meeting, Some("https://example.invalid".to_string())),
                 ("focus", PeekSource::Focus, None),
                 ("summary", PeekSource::FocusSummary, None),
+                ("call", PeekSource::CallSummary, None),
             ] {
                 let peek = Peek { source, title: peek::header_for(source).into(), url, ..peek.clone() };
                 let mut over = None;

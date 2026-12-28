@@ -273,6 +273,11 @@ pub fn run() -> Result<(), String> {
         let context_gate = Arc::new(crate::platform::privacy::ContextGate::new(
             settings.general.context_aware,
         ));
+        neux_dock::memory::spawn();
+        let call_duck = crate::platform::call::CallDuck::spawn(
+            crate::services::store::app_data_dir().join("data"),
+        );
+        call_duck.update(&settings.music);
         let mut app_state = AppState {
             hwnd,
             taskbar_created_msg,
@@ -362,6 +367,12 @@ pub fn run() -> Result<(), String> {
             happy_until: None,
             water_goal_met: None,
             context_gate: Arc::clone(&context_gate),
+            call_duck,
+            call_held: 0,
+            call_since: None,
+            call_warned: None,
+            call_hits: Default::default(),
+            call_drag: None,
             privacy_mic: None,
             privacy_cam: None,
             fg_category: Default::default(),
@@ -644,6 +655,7 @@ pub fn run() -> Result<(), String> {
         remove_tray_icon(hwnd);
         APP.with(|cell| {
             if let Some(app) = cell.borrow_mut().take() {
+                app.call_duck.shutdown();
                 app.tokio_rt.shutdown_background();
             }
         });
@@ -864,6 +876,10 @@ unsafe extern "system" fn wnd_proc(
                             app.clip_pill.is_some(),
                             app.shot_pill.is_some(),
                         );
+                        let call_changed = app.tick_call();
+                        if app.overlay_state.is_expanded() {
+                            neux_dock::memory::in_use();
+                        }
                         app.tick_pages();
                         app.tick_c2();
                         app.tick_quick();
@@ -903,6 +919,8 @@ unsafe extern "system" fn wnd_proc(
                             || app.pages.focus.timer.running
                             || app.media.playing
                             || app.overlay_state.is_expanded()
+                            || call_changed
+                            || app.call_since.is_some()
                             || app.settings.general.compact_sys_pulse;
                         if !app.anim_timer_active && needs_redraw {
                             app.render_frame();
@@ -971,6 +989,7 @@ unsafe extern "system" fn wnd_proc(
                 handled = true;
             }
             WM_MOUSEMOVE => {
+                neux_dock::memory::in_use();
                 let px = (lparam.0 & 0xFFFF) as i16 as f32;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                 let lx = px / app.compositor.effective_scale;
@@ -980,6 +999,15 @@ unsafe extern "system" fn wnd_proc(
 
                 if app.seek_drag_ms.is_some() {
                     app.seek_drag_ms = Some(app.seek_ms_at(lx));
+                    if !app.anim_timer_active {
+                        app.render_frame();
+                    }
+                    handled = true;
+                    return;
+                }
+
+                if app.call_drag.is_some() {
+                    app.call_drag = Some(crate::render::call::balance_at(lx, app.call_hits.1));
                     if !app.anim_timer_active {
                         app.render_frame();
                     }
@@ -1038,7 +1066,8 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
 
-                if (app.overlay_state.is_expanded() || app.mode == 4) && !app.anim_timer_active {
+                if (app.overlay_state.is_expanded() || app.mode == 4 || app.call_since.is_some())
+                    && !app.anim_timer_active {
                     app.render_frame();
                 }
                 handled = true;
@@ -1080,7 +1109,7 @@ unsafe extern "system" fn wnd_proc(
                         None,
                     );
                     let _ = SetCapture(hwnd);
-                } else if app.begin_seek(lx, ly) {
+                } else if app.begin_call_drag(lx, ly) || app.begin_seek(lx, ly) {
                     let _ = SetCapture(hwnd);
                 } else if app.begin_shelf_press(lx, ly) {
                     let _ = SetCapture(hwnd);
@@ -1106,7 +1135,7 @@ unsafe extern "system" fn wnd_proc(
                     // Click without drag: open. ShellExecute may pump messages, so defer.
                     deferred = Some(Deferred::Open(Arc::clone(&app.shelf), id));
                     release_capture = true;
-                } else if app.finish_seek(lx) {
+                } else if app.finish_call_drag(lx) || app.finish_seek(lx) {
                     // ReleaseCapture sends WM_CAPTURECHANGED synchronously (re-entrant
                     // borrow of APP), so it is called after the borrow ends.
                     release_capture = true;
@@ -1118,7 +1147,11 @@ unsafe extern "system" fn wnd_proc(
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
                 let lx = px / app.compositor.effective_scale;
                 let ly = py / app.compositor.effective_scale;
-                if app.settings.appearance.open_click
+                if app.call_hits.0.contains(lx, ly) {
+                    app.call_duck.flip_mute();
+                    app.call_warned = None;
+                    app.render_frame();
+                } else if app.settings.appearance.open_click
                     && app.can_toggle_compact_lyrics()
                     && app.current_pill_rect().contains_logical(lx, ly)
                 {
@@ -1134,7 +1167,7 @@ unsafe extern "system" fn wnd_proc(
                     app.motion.spring("gesture_nx", 0.0, MotionPreset::Bump);
                     app.ensure_anim_timer();
                 }
-                if app.seek_drag_ms.take().is_some() {
+                if app.call_drag.take().is_some() | app.seek_drag_ms.take().is_some() {
                     app.render_frame();
                 }
                 handled = true;
@@ -1251,6 +1284,7 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
+                    app.call_duck.shutdown();
                     app.shutdown_dock_and_restore_shell();
                     let _ = KillTimer(hwnd, TIMER_ANIM);
                     let _ = KillTimer(hwnd, TIMER_CLOCK);

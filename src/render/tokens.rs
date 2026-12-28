@@ -99,6 +99,13 @@ pub const PILL_COMPACT_MEDIA: PillGeometry = PillGeometry {
     corner_radius: 10.0,
 };
 
+/// Discord call without music: live dot, time and mute button.
+pub const PILL_CALL: PillGeometry = PillGeometry {
+    width: 196.0,
+    height: NOTCH_COMPACT_H,
+    corner_radius: 10.0,
+};
+
 /// Lyric mode minimum (the real width follows the lyric line, see [`lyric_mode_width`]).
 pub const PILL_COMPACT_LYRICS: PillGeometry = PillGeometry {
     width: LYRIC_W_MIN,

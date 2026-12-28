@@ -563,15 +563,8 @@ impl MenuBarSurface {
             }
         }
 
-        let frame = match self.surface_host.surface().get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface_host.surface().configure(gpu.device(), &self.surface_cfg);
-                self.surface_host.commit();
-                return;
-            }
-            _ => return,
+        let Some(frame) = self.surface_host.acquire(gpu, &self.surface_cfg) else {
+            return;
         };
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = gpu.device().create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -678,6 +671,7 @@ impl DockApp {
                     .iter()
                     .find(|(i, r)| x >= r[0] && x < r[0] + r[2] && (*i != BarItem::App || has_window))
                     .copied();
+                crate::memory::in_use();
                 let entered = over.filter(|(item, _)| bar.hover != Some(*item));
                 bar.hover = over.map(|(item, _)| item);
                 let mon = bar.monitor.clone();

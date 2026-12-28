@@ -61,6 +61,8 @@ impl AppState {
         let bus_quit = self.bus.clone();
         let bus_timer = self.bus.clone();
         let bus_note = self.bus.clone();
+        let bus_photo = self.bus.clone();
+        let store_photo = Arc::clone(&self.settings_store);
         let raw_hwnd = self.hwnd.0 as isize;
         neux_dock::DockCallbacks {
             on_open_settings: Some(Arc::new(move || {
@@ -118,6 +120,14 @@ impl AppState {
             })),
             on_add_note: Some(Arc::new(move |text| {
                 bus_note.emit(AppEvent::AddNote(text));
+            })),
+            on_photo_gif_changed: Some(Arc::new(move |path| {
+                if let Err(e) = store_photo
+                    .update_patch(serde_json::json!({ "general": { "photoGifPath": path } }))
+                {
+                    crate::services::log::error("store", format!("Failed to save the photo: {e}"));
+                }
+                bus_photo.emit(AppEvent::SettingsChanged);
             })),
             on_dnd_changed: Some(Arc::new(move |dnd| {
                 if raw_hwnd != 0 {

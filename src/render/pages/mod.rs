@@ -82,6 +82,8 @@ pub enum PeekAction {
 pub enum PeekSource {
     /// G5 "Focus done · N notifications".
     FocusSummary,
+    /// Notifications held back during a Discord call.
+    CallSummary,
     Task(u64, ReminderKind),
     Water,
     /// G4 meeting countdown.
@@ -122,7 +124,7 @@ impl Peek {
                 ("Later", PeekAction::Dismiss),
             ],
             PeekSource::Meeting => vec![("OK", PeekAction::Dismiss)],
-            PeekSource::FocusSummary => vec![
+            PeekSource::FocusSummary | PeekSource::CallSummary => vec![
                 ("Show", PeekAction::Show),
                 ("OK", PeekAction::Dismiss),
             ],

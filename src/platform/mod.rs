@@ -1,6 +1,7 @@
 pub mod audio_devices;
 pub mod audio_pulse;
 pub mod autostart;
+pub mod call;
 pub mod caffeine;
 pub mod clipboard;
 pub mod color_picker;

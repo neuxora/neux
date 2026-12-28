@@ -119,6 +119,10 @@ pub enum WidgetCommand {
     DetachLyricsPlayer,
     ClearRam,
     RunAutomation(String),
+    /// Let the user pick the picture of the Photo & GIF widget.
+    ChoosePhotoGif,
+    /// The user changed that picture; empty when cleared.
+    SavePhotoGif(String),
     /// Left click on an icon of the system tray.
     ClickTrayIcon(TrayAppEntry),
     /// Right click on an icon of the system tray.

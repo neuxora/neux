@@ -160,23 +160,6 @@ impl DockApp {
                                         self.toggle_detached_media();
                                         return;
                                     }
-                                    if wid == "photo_gif"
-                                        && matches!(
-                                            &action,
-                                            WidgetAction::Trigger(s) if s == "choose_photo_gif"
-                                        )
-                                    {
-                                        if let Some(path) = os_actions::pick_image_or_gif_file() {
-                                            let _ = self.widgets.dispatch_action(
-                                                "photo_gif",
-                                                &WidgetAction::Custom {
-                                                    name: "set_media_path".to_string(),
-                                                    payload: path,
-                                                },
-                                            );
-                                        }
-                                        return;
-                                    }
                                     let cmd = self.widgets.dispatch_action(&wid, &action);
                                     self.execute_widget_command(cmd, None);
                                     if self.popups.active_kind()

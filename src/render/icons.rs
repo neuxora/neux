@@ -85,6 +85,7 @@ pub enum Icon {
     Camera,
     /// Microphone privacy indicator.
     Mic,
+    MicOff,
     Scan,
     Copy,
     /// Open in new window.
@@ -116,7 +117,7 @@ impl Icon {
     }
 
     /// One of every variant (batteries at a few levels) - used by tests and icon galleries.
-    pub const SAMPLES: [Icon; 65] = [
+    pub const SAMPLES: [Icon; 66] = [
         Icon::Play, Icon::Pause, Icon::Previous, Icon::Next, Icon::Volume, Icon::VolumeMute,
         Icon::Brightness, Icon::Wifi, Icon::WifiOff, Icon::Bluetooth, Icon::Battery(0),
         Icon::Battery(5), Icon::Battery(10), Icon::BatteryCharging(0), Icon::BatteryCharging(4),
@@ -126,7 +127,7 @@ impl Icon {
         Icon::Calendar, Icon::Clock, Icon::WaterDrop, Icon::Moon, Icon::Sun, Icon::Cloud,
         Icon::Rain, Icon::Snow, Icon::Storm, Icon::Fog, Icon::Night, Icon::Bell, Icon::Sparkle,
         Icon::Search, Icon::Settings, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown,
-        Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Mic, Icon::Scan, Icon::Copy, Icon::External,
+        Icon::ChevronUp, Icon::Globe, Icon::Camera, Icon::Mic, Icon::MicOff, Icon::Scan, Icon::Copy, Icon::External,
         Icon::Battery(7), Icon::Grid, Icon::Lyrics, Icon::Notes, Icon::Snooze(10), Icon::Video,
         Icon::ArrowUp, Icon::ArrowDown, Icon::ArrowRight,
     ];
@@ -187,6 +188,7 @@ impl Icon {
             Icon::Globe => (0xE774, 0xE774),
             Icon::Camera => (0xE722, 0xE722),
             Icon::Mic => (0xE720, 0xE720),
+            Icon::MicOff => (0xEC54, 0xEC54),
             Icon::Scan => (0xE8FE, 0xE8FE),
             Icon::Copy => (0xE8C8, 0xE8C8),
             Icon::External => (0xE8A7, 0xE8A7),
@@ -1322,7 +1324,7 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
             });
         }
 
-        Icon::Mic => {
+        Icon::Mic | Icon::MicOff => {
             // Apple SF-style microphone capsule + U-cradle arc + vertical stem + base.
             ops.push(VectorOp::RoundRect {
                 rect: (-0.26, -0.82, 0.26, 0.14),
@@ -1343,6 +1345,9 @@ pub fn build_icon_ops(icon: Icon, frame: &EffectFrame) -> Vec<VectorOp> {
             });
             ops.push(line_op((0.0, 0.46), (0.0, 0.82), 0.95, 1.0));
             ops.push(line_op((-0.30, 0.82), (0.30, 0.82), 0.95, 1.0));
+            if icon == Icon::MicOff {
+                ops.push(line_op((-0.72, -0.72), (0.72, 0.72), 1.05, 1.0));
+            }
         }
 
         Icon::Scan => {
@@ -2108,7 +2113,7 @@ mod tests {
     #[test]
     fn every_sample_icon_builds_valid_vector_ops() {
         let id = EffectFrame::identity();
-        assert_eq!(Icon::SAMPLES.len(), 65);
+        assert_eq!(Icon::SAMPLES.len(), 66);
         for ic in Icon::SAMPLES {
             let ops = build_icon_ops(ic, &id);
             assert!(!ops.is_empty(), "{ic:?} produced no vector ops");

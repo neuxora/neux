@@ -2075,6 +2075,13 @@ fn send_vk_tap(vk: u16) {
 
 #[cfg(windows)]
 fn send_vk_chord(vks: &[u16]) {
+    hold_vk_chord(vks, Duration::ZERO);
+}
+
+/// Press the keys in order, wait, and release them in reverse. Blocks for `hold`: some programs
+/// miss a global shortcut that is over at once.
+#[cfg(windows)]
+pub fn hold_vk_chord(vks: &[u16], hold: Duration) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_LEFT, VK_LWIN,
@@ -2085,6 +2092,9 @@ fn send_vk_chord(vks: &[u16]) {
         vk == VK_LWIN.0 || vk == VK_RWIN.0 || vk == VK_LEFT.0 || vk == VK_RIGHT.0
     };
 
+    let send = |inputs: &[INPUT]| unsafe {
+        let _ = SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    };
     let mut inputs = Vec::with_capacity(vks.len() * 2);
     for &vk in vks {
         let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
@@ -2106,6 +2116,11 @@ fn send_vk_chord(vks: &[u16]) {
             },
         });
     }
+    if !hold.is_zero() {
+        send(&inputs);
+        inputs.clear();
+        std::thread::sleep(hold);
+    }
     for &vk in vks.iter().rev() {
         let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
         let mut flags = KEYEVENTF_KEYUP;
@@ -2125,10 +2140,7 @@ fn send_vk_chord(vks: &[u16]) {
             },
         });
     }
-
-    unsafe {
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-    }
+    send(&inputs);
 }
 
 /// Local fixed storage drive usage snapshot.

@@ -202,6 +202,55 @@ pub fn list_app_audio_sessions() -> Result<Vec<AppAudioSession>, String> {
     platform::list_app_audio_sessions()
 }
 
+/// One running audio session, kept open so that it can be read many times a second.
+pub struct AppSession {
+    /// Stays the same when the app restarts; Windows remembers the volume under it.
+    pub key: String,
+    pub pid: u32,
+    pub exe: Option<String>,
+    /// Audio was flowing when the session was listed.
+    pub is_active: bool,
+    inner: platform::SessionHandle,
+}
+
+impl AppSession {
+    /// `None` once the app is gone.
+    pub fn volume(&self) -> Option<f32> {
+        self.inner.volume()
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        self.inner.set_volume(volume.clamp(0.0, 1.0));
+    }
+
+    /// Current level in `0.0..=1.0`.
+    pub fn peak(&self) -> f32 {
+        self.inner.peak()
+    }
+}
+
+/// Listens to what one process and its children play, and to nothing else.
+///
+/// The peak meter of a session is no substitute: an app that also listens to the speakers, as
+/// Discord does for echo cancellation, shows every other app on its own meter.
+pub struct OutputTap(platform::TapHandle);
+
+impl OutputTap {
+    pub fn open(pid: u32) -> Result<Self, String> {
+        platform::open_tap(pid).map(Self)
+    }
+
+    /// Loudest sample since the last call in `0.0..=1.0`; `None` when the tap stopped working.
+    pub fn peak(&self) -> Option<f32> {
+        self.0.peak()
+    }
+}
+
+/// The sessions of every app on every active device: microphones when `capture`, else outputs.
+pub fn app_sessions(capture: bool) -> Vec<AppSession> {
+    platform::app_sessions(capture)
+}
+
 /// Set scalar volume (`0.0..=1.0`) for all WASAPI sessions belonging to `pid`.
 pub fn set_pid_volume(pid: u32, volume: f32) -> Result<f32, String> {
     platform::set_pid_volume(pid, volume.clamp(0.0, 1.0))
@@ -260,9 +309,16 @@ mod platform {
     use windows::core::Interface;
     use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, eRender, AudioSessionStateActive, EDataFlow, IAudioSessionControl2,
-        IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume,
-        MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+        eCapture, eConsole, eRender, ActivateAudioInterfaceAsync, AudioSessionStateActive,
+        AudioSessionStateExpired, EDataFlow, IActivateAudioInterfaceAsyncOperation,
+        IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+        IAudioCaptureClient, IAudioClient, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume,
+        MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+        AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+        AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+        DEVICE_STATE_ACTIVE, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, WAVE_FORMAT_PCM,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -448,6 +504,187 @@ mod platform {
                 .map_err(|e| format!("SetMute(mic) error: {e}"))?;
             Ok(next_mute)
         }
+    }
+
+    pub struct SessionHandle {
+        control: IAudioSessionControl2,
+        volume: ISimpleAudioVolume,
+        meter: IAudioMeterInformation,
+    }
+
+    impl SessionHandle {
+        fn expired(&self) -> bool {
+            unsafe { self.control.GetState() }.map_or(true, |s| s == AudioSessionStateExpired)
+        }
+
+        pub fn volume(&self) -> Option<f32> {
+            if self.expired() {
+                return None;
+            }
+            unsafe { self.volume.GetMasterVolume() }.ok()
+        }
+
+        pub fn set_volume(&self, volume: f32) {
+            let _ = unsafe { self.volume.SetMasterVolume(volume, std::ptr::null()) };
+        }
+
+        pub fn peak(&self) -> f32 {
+            unsafe { self.meter.GetPeakValue() }.unwrap_or(0.0)
+        }
+    }
+
+    pub struct TapHandle {
+        client: IAudioClient,
+        capture: IAudioCaptureClient,
+    }
+
+    impl TapHandle {
+        pub fn peak(&self) -> Option<f32> {
+            let mut peak = 0u16;
+            unsafe {
+                while self.capture.GetNextPacketSize().ok()? > 0 {
+                    let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                    self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).ok()?;
+                    let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+                    if !silent && !data.is_null() {
+                        let samples =
+                            std::slice::from_raw_parts(data as *const i16, frames as usize * 2);
+                        peak = samples.iter().fold(peak, |p, s| p.max(s.unsigned_abs()));
+                    }
+                    self.capture.ReleaseBuffer(frames).ok()?;
+                }
+            }
+            Some((peak as f32 / 32768.0).min(1.0))
+        }
+    }
+
+    impl Drop for TapHandle {
+        fn drop(&mut self) {
+            let _ = unsafe { self.client.Stop() };
+        }
+    }
+
+    #[windows::core::implement(IActivateAudioInterfaceCompletionHandler)]
+    struct Activated(std::sync::mpsc::Sender<()>);
+
+    impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+        fn ActivateCompleted(
+            &self,
+            _operation: Option<&IActivateAudioInterfaceAsyncOperation>,
+        ) -> windows::core::Result<()> {
+            let _ = self.0.send(());
+            Ok(())
+        }
+    }
+
+    pub fn open_tap(pid: u32) -> Result<TapHandle, String> {
+        /// `PROPVARIANT` holding a `VT_BLOB`.
+        #[repr(C)]
+        struct BlobVariant {
+            vt: u16,
+            reserved: [u16; 3],
+            size: u32,
+            data: *const c_void,
+        }
+        const VT_BLOB: u16 = 65;
+
+        let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        };
+        let variant = BlobVariant {
+            vt: VT_BLOB,
+            reserved: [0; 3],
+            size: std::mem::size_of_val(&params) as u32,
+            data: &params as *const _ as *const c_void,
+        };
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 2,
+            nSamplesPerSec: 48_000,
+            nAvgBytesPerSec: 192_000,
+            nBlockAlign: 4,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        let (done, wait) = std::sync::mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler = Activated(done).into();
+        let open = || unsafe {
+            ensure_com();
+            let operation = ActivateAudioInterfaceAsync(
+                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                &IAudioClient::IID,
+                Some(&variant as *const _ as *const _),
+                &handler,
+            )?;
+            // On a timeout the result below is an error too.
+            let _ = wait.recv_timeout(std::time::Duration::from_millis(500));
+            let (mut result, mut client) = (windows::core::HRESULT(0), None);
+            operation.GetActivateResult(&mut result, &mut client)?;
+            result.ok()?;
+            let client: IAudioClient = client
+                .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?
+                .cast()?;
+            client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+                2_000_000, // 200 ms
+                0,
+                &format,
+                None,
+            )?;
+            let capture = client.GetService()?;
+            client.Start()?;
+            Ok(TapHandle { client, capture })
+        };
+        open().map_err(|e: windows::core::Error| e.to_string())
+    }
+
+    pub fn app_sessions(capture: bool) -> Vec<AppSession> {
+        let mut out = Vec::new();
+        unsafe {
+            ensure_com();
+            let flow = if capture { eCapture } else { eRender };
+            let devices = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .and_then(|e: IMMDeviceEnumerator| e.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE));
+            let Ok(devices) = devices else {
+                return out;
+            };
+            for d in 0..devices.GetCount().unwrap_or(0) {
+                let sessions = devices
+                    .Item(d)
+                    .and_then(|dev| dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None))
+                    .and_then(|manager| manager.GetSessionEnumerator());
+                let Ok(sessions) = sessions else {
+                    continue;
+                };
+                for i in 0..sessions.GetCount().unwrap_or(0) {
+                    out.extend(sessions.GetSession(i).and_then(|s| open_session(&s.cast()?)).ok());
+                }
+            }
+        }
+        out.retain(|s| !s.inner.expired());
+        out
+    }
+
+    unsafe fn open_session(control: &IAudioSessionControl2) -> windows::core::Result<AppSession> {
+        let pid = control.GetProcessId()?;
+        Ok(AppSession {
+            key: pwstr_to_string_and_free(control.GetSessionIdentifier()?),
+            pid,
+            exe: resolve_process_exe_path(pid),
+            is_active: control.GetState()? == AudioSessionStateActive,
+            inner: SessionHandle {
+                control: control.clone(),
+                volume: control.cast()?,
+                meter: control.cast()?,
+            },
+        })
     }
 
     pub fn list_app_audio_sessions() -> Result<Vec<AppAudioSession>, String> {
@@ -874,6 +1111,34 @@ mod platform {
         })
     }
 
+    pub struct SessionHandle;
+
+    pub struct TapHandle;
+
+    impl TapHandle {
+        pub fn peak(&self) -> Option<f32> {
+            None
+        }
+    }
+
+    pub fn open_tap(_pid: u32) -> Result<TapHandle, String> {
+        Err("Listening to one app is only supported on Windows".to_string())
+    }
+
+    impl SessionHandle {
+        pub fn volume(&self) -> Option<f32> {
+            None
+        }
+        pub fn set_volume(&self, _volume: f32) {}
+        pub fn peak(&self) -> f32 {
+            0.0
+        }
+    }
+
+    pub fn app_sessions(_capture: bool) -> Vec<AppSession> {
+        Vec::new()
+    }
+
     pub fn list_app_audio_sessions() -> Result<Vec<AppAudioSession>, String> {
         Ok(Vec::new())
     }
@@ -926,6 +1191,19 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_tap_hears_only_its_own_process() {
+        // This test plays nothing, so the tap stays silent whatever else the computer plays.
+        match OutputTap::open(std::process::id()) {
+            Ok(tap) => {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                // Windows dithers silence by one 16-bit step.
+                assert!(tap.peak().is_some_and(|p| p < 0.001));
+            }
+            Err(e) => println!("no audio service here: {e}"),
+        }
+    }
 
     #[test]
     fn scroll_volume_clamps_to_unit_interval() {

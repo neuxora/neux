@@ -171,41 +171,22 @@ impl DockApp {
                 }
             }
             PopupAction::ChoosePhotoGif => {
-                if let Some(path) = os_actions::pick_image_or_gif_file() {
-                    let _ = self.widgets.dispatch_action(
-                        "photo_gif",
-                        &WidgetAction::Custom {
-                            name: "set_media_path".to_string(),
-                            payload: path,
-                        },
-                    );
-                }
+                self.execute_widget_command(WidgetCommand::ChoosePhotoGif, None);
             }
             PopupAction::ClearPhotoGif => {
-                let _ = self
+                let cmd = self
                     .widgets
                     .dispatch_action("photo_gif", &WidgetAction::Trigger("clear_photo_gif".into()));
+                self.execute_widget_command(cmd, None);
             }
             PopupAction::WidgetAction { widget_id, command } => {
                 diag_log(&format!(
                     "POPUP_ACTION WidgetAction widget={widget_id} command={command}"
                 ));
-                if widget_id == "photo_gif" && command == "choose_photo_gif" {
-                    if let Some(path) = os_actions::pick_image_or_gif_file() {
-                        let _ = self.widgets.dispatch_action(
-                            "photo_gif",
-                            &WidgetAction::Custom {
-                                name: "set_media_path".to_string(),
-                                payload: path,
-                            },
-                        );
-                    }
-                } else {
-                    let cmd = self
-                        .widgets
-                        .dispatch_action(&widget_id, &WidgetAction::Trigger(command));
-                    self.execute_widget_command(cmd, None);
-                }
+                let cmd = self
+                    .widgets
+                    .dispatch_action(&widget_id, &WidgetAction::Trigger(command));
+                self.execute_widget_command(cmd, None);
             }
             PopupAction::PinApp(exe_path) => {
                 if !exe_path.is_empty() && !self.config.pinned_apps.contains(&exe_path) {
@@ -594,6 +575,19 @@ impl DockApp {
             WidgetCommand::ClearRam => {
                 let trimmed = os_actions::clear_ram_working_sets();
                 diag_log(&format!("WIDGET_CMD ClearRam trimmed={trimmed}"));
+            }
+            WidgetCommand::ChoosePhotoGif => {
+                if let Some(path) = os_actions::pick_image_or_gif_file() {
+                    let cmd = self
+                        .widgets
+                        .dispatch_action("photo_gif", &WidgetAction::DropFiles(vec![path.into()]));
+                    self.execute_widget_command(cmd, None);
+                }
+            }
+            WidgetCommand::SavePhotoGif(path) => {
+                if let Some(cb) = &self.callbacks.on_photo_gif_changed {
+                    cb(path);
+                }
             }
             WidgetCommand::ClickTrayIcon(app) => self.click_tray_icon(app),
             WidgetCommand::OpenTrayIconMenu(app) => self.open_tray_icon_menu(app, at),

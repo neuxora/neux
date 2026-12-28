@@ -95,6 +95,8 @@ impl DockApp {
     }
 
     pub(super) fn sync_secondary_windows(&mut self) {
+        // Before the popup window is made below, or Spotlight would wait for the next frame.
+        self.handle_global_spotlight_toggle();
         let Some(gpu) = self.gpu.clone() else {
             return;
         };
@@ -200,16 +202,30 @@ impl DockApp {
                 if let Some(mon) = mon {
                     // Captured before the popup exists, so it never blurs itself. When switching
                     // popups the old one may still be on screen, so its backdrop is reused.
-                    let backdrop = if themes::popup_uses_backdrop(self.config.glass.theme) {
-                        prev_pw
-                            .and_then(|p| p.backdrop.filter(|_| p.monitor.handle == mon.handle))
-                            .or_else(|| DesktopBackdrop::capture(mon.bounds, themes::backdrop_shrink(self.config.glass.theme)))
-                    } else {
-                        None
-                    };
+                    let theme = self.config.glass.theme;
                     let ([win_x, win_y], [win_w, win_h]) =
                         popup_window_bounds(&kind, placement.rect, &mon);
                     let part = panel_part(placement.rect, win_h, mon.scale_factor.max(1.0));
+                    let kept = prev_pw
+                        .and_then(|p| p.backdrop.filter(|_| p.monitor.handle == mon.handle));
+                    // Copying the screen takes longest, so it runs next to the rest. The new window
+                    // is still empty meanwhile and does not show up in the copy.
+                    let (bounds, backdrop_kind) = (mon.bounds, kind.clone());
+                    let backdrop = themes::popup_uses_backdrop(theme).then(|| {
+                        std::thread::spawn(move || {
+                            let bd = kept.or_else(|| {
+                                DesktopBackdrop::capture(bounds, themes::backdrop_shrink(theme))
+                            })?;
+                            let (bw, bh, px) = popup_backdrop(
+                                &bd,
+                                &backdrop_kind,
+                                [win_x - bounds.left, win_y - bounds.top],
+                                [win_w, win_h],
+                            );
+                            let light = themes::backdrop_is_light(&px, bw, bh, part, None);
+                            Some((bd, (bw, bh, px), light))
+                        })
+                    });
 
                     if let Ok(window) = NativeWindow::create(
                         "Neux Dock Popup",
@@ -234,18 +250,15 @@ impl DockApp {
                                     surface_cfg.alpha_mode
                                 ));
                                 let mut glass = GlassRenderer::new(&gpu, surface_cfg.format);
-                                let mut over_light = false;
-                                if let Some(bd) = &backdrop {
-                                    let (bw, bh, px) = popup_backdrop(
-                                        bd,
-                                        &kind,
-                                        [win_x - mon.bounds.left, win_y - mon.bounds.top],
-                                        [win_w, win_h],
-                                    );
-                                    over_light = themes::backdrop_is_light(&px, bw, bh, part, None);
-                                    glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
-                                }
                                 let ui = UiRenderer::new(&gpu, surface_cfg.format);
+                                let mut over_light = false;
+                                let backdrop = backdrop.and_then(|b| b.join().ok().flatten()).map(
+                                    |(bd, (bw, bh, px), light)| {
+                                        over_light = light;
+                                        glass.upload_backdrop_bgra(&gpu, bw, bh, &px);
+                                        bd
+                                    },
+                                );
                                 window.focus();
                                 if kind == PopupKind::Launchpad {
                                     if let Some(dock) = dock_on(&self.surfaces, &mon) {
@@ -1378,17 +1391,8 @@ fn present_popup(
     pw: &mut PopupWindowSurface,
     PopupFrame { glass, extra, panels, batches, .. }: &PopupFrame,
 ) -> bool {
-    let frame = match pw.surface_host.surface().get_current_texture() {
-        wgpu::CurrentSurfaceTexture::Success(f)
-        | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-        wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-            pw.surface_host
-                .surface()
-                .configure(gpu.device(), &pw.surface_cfg);
-            pw.surface_host.commit();
-            return false;
-        }
-        _ => return false,
+    let Some(frame) = pw.surface_host.acquire(gpu, &pw.surface_cfg) else {
+        return false;
     };
     let view = frame
         .texture

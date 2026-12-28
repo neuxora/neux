@@ -542,7 +542,8 @@ fn downscale_crop_bgra_premul(
 /// as opaque-ignored BGRA8. Shrinking doubles as a cheap wide blur for frosted backdrops.
 ///
 /// GDI rather than Desktop Duplication: a process may duplicate an output only once, and the
-/// Dock already does.
+/// Dock already does. Copied at full size and shrunk here, since `StretchBlt` with `HALFTONE`
+/// takes nearly twice as long for the same picture.
 #[cfg(windows)]
 pub fn capture_screen_region_bgra(
     x: i32,
@@ -554,19 +555,17 @@ pub fn capture_screen_region_bgra(
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
-        SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, HALFTONE, HGDIOBJ, SRCCOPY,
+        SelectObject, BitBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ, SRCCOPY,
     };
 
     if w <= 0 || h <= 0 || shrink <= 0 {
         return None;
     }
-    let (dw, dh) = ((w / shrink).max(1), (h / shrink).max(1));
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: dw,
-            biHeight: -dh, // top-down DIB
+            biWidth: w,
+            biHeight: -h, // top-down DIB
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -584,14 +583,11 @@ pub fn capture_screen_region_bgra(
         let mut out = None;
         if let Ok(bmp) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
             let old = SelectObject(mem, HGDIOBJ(bmp.0));
-            SetStretchBltMode(mem, HALFTONE);
-            if !bits.is_null()
-                && StretchBlt(mem, 0, 0, dw, dh, screen, x, y, w, h, SRCCOPY).as_bool()
-            {
+            if !bits.is_null() && BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY).is_ok() {
                 let _ = GdiFlush();
-                let len = dw as usize * dh as usize * 4;
-                let px = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
-                out = Some((dw as u32, dh as u32, px));
+                let len = w as usize * h as usize * 4;
+                let px = std::slice::from_raw_parts(bits as *const u8, len);
+                out = Some(block_means(w as u32, h as u32, px, shrink as u32));
             }
             SelectObject(mem, old);
             let _ = DeleteObject(HGDIOBJ(bmp.0));
@@ -649,23 +645,101 @@ impl DesktopBackdrop {
         let s = self.shrink;
         let (cw, ch) = ((w / s as u32).max(1), (h / s as u32).max(1));
         let (x0, y0) = (x.div_euclid(s), y.div_euclid(s));
+        let (width, cols) = (self.width as i32, cw as i32);
+        let before = (-x0).clamp(0, cols);
+        let from = x0.clamp(0, width);
+        let inside = (cols - before).min(width - from);
+        let after = cols - before - inside;
         let mut out = Vec::with_capacity((cw * ch * 4) as usize);
         for row in 0..ch as i32 {
             let sy = (y0 + row).clamp(0, self.height as i32 - 1) as usize;
-            for col in 0..cw as i32 {
-                let sx = (x0 + col).clamp(0, self.width as i32 - 1) as usize;
-                let i = (sy * self.width as usize + sx) * 4;
-                out.extend_from_slice(&self.bgra[i..i + 4]);
-            }
+            let line = &self.bgra[sy * width as usize * 4..][..width as usize * 4];
+            (0..before).for_each(|_| out.extend_from_slice(&line[..4]));
+            out.extend_from_slice(&line[from as usize * 4..][..inside as usize * 4]);
+            (0..after).for_each(|_| out.extend_from_slice(&line[line.len() - 4..]));
         }
         (cw, ch, out)
     }
 }
 
+/// Shrink a BGRA image to half its size each way. `w` is a multiple of 8 and `h` of 2.
+///
+/// Written out in SSE2, which every x86-64 has: release builds are optimized for size, where a plain
+/// loop over a whole screen takes 20 ms.
+#[cfg(target_arch = "x86_64")]
+fn halve_bgra(w: u32, h: u32, px: &[u8]) -> Vec<u8> {
+    use core::arch::x86_64::*;
+    assert!(w % 8 == 0 && h % 2 == 0);
+    let line = w as usize * 4;
+    let mut out = vec![0u8; line / 2 * (h as usize / 2)];
+    if out.is_empty() {
+        return out;
+    }
+    let lines = px[..line * h as usize].chunks_exact(line * 2);
+    for (out, two) in out.chunks_exact_mut(line / 2).zip(lines) {
+        let (upper, lower) = two.split_at(line);
+        let blocks = upper.chunks_exact(32).zip(lower.chunks_exact(32));
+        for (out, (a, b)) in out.chunks_exact_mut(16).zip(blocks) {
+            // SAFETY: `a` and `b` are 32 bytes long and `out` is 16; none has to be aligned.
+            unsafe {
+                let row = |at: usize| {
+                    _mm_castsi128_ps(_mm_avg_epu8(
+                        _mm_loadu_si128(a.as_ptr().add(at).cast()),
+                        _mm_loadu_si128(b.as_ptr().add(at).cast()),
+                    ))
+                };
+                let (l, r) = (row(0), row(16));
+                let even = _mm_castps_si128(_mm_shuffle_ps::<0b10_00_10_00>(l, r));
+                let odd = _mm_castps_si128(_mm_shuffle_ps::<0b11_01_11_01>(l, r));
+                _mm_storeu_si128(out.as_mut_ptr().cast(), _mm_avg_epu8(even, odd));
+            }
+        }
+    }
+    out
+}
+
+/// Shrink a BGRA image to the mean color of each `cell` x `cell` block. The blocks at the right and
+/// bottom edges may be smaller.
+fn block_means(w: u32, h: u32, px: &[u8], cell: u32) -> (u32, u32, Vec<u8>) {
+    if cell == 1 {
+        return (w, h, px[..w as usize * h as usize * 4].to_vec());
+    }
+    // ponytail: other sizes take the slow way below; 1366 pixels is the one common width that does.
+    #[cfg(target_arch = "x86_64")]
+    if cell % 2 == 0 && w % 8 == 0 && h % 2 == 0 {
+        let half = halve_bgra(w, h, px);
+        return if cell == 2 {
+            (w / 2, h / 2, half)
+        } else {
+            block_means(w / 2, h / 2, &half, cell / 2)
+        };
+    }
+    let (cw, ch) = (w.div_ceil(cell), h.div_ceil(cell));
+    let line_len = w as usize * 4;
+    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+    let mut sums = vec![[0u32; 4]; cw as usize];
+    for lines in px[..line_len * h as usize].chunks(line_len * cell as usize) {
+        sums.fill([0; 4]);
+        for line in lines.chunks_exact(line_len) {
+            for (sum, block) in sums.iter_mut().zip(line.chunks(cell as usize * 4)) {
+                for p in block.chunks_exact(4) {
+                    (0..4).for_each(|c| sum[c] += p[c] as u32);
+                }
+            }
+        }
+        let rows = (lines.len() / line_len) as u32;
+        for (x, sum) in sums.iter().enumerate() {
+            let n = rows * cell.min(w - x as u32 * cell);
+            out.extend(sum.map(|s| ((s + n / 2) / n) as u8));
+        }
+    }
+    (cw, ch, out)
+}
+
 /// Shrink a BGRA image to one pixel per `cell` x `cell` block and smooth it, so that stretched
 /// back to full size it is a soft blur.
 pub fn soften_bgra(w: u32, h: u32, px: &[u8], cell: u32) -> (u32, u32, Vec<u8>) {
-    let (cw, ch) = (w.div_ceil(cell).max(1), h.div_ceil(cell).max(1));
+    let (cw, ch, mut out) = block_means(w, h, px, cell);
     // Mean of the pixels in `[x0, x1) x [y0, y1)`
     let mean = |src: &[u8], sw: u32, [x0, x1]: [u32; 2], [y0, y1]: [u32; 2]| {
         let mut sum = [0u32; 4];
@@ -678,13 +752,6 @@ pub fn soften_bgra(w: u32, h: u32, px: &[u8], cell: u32) -> (u32, u32, Vec<u8>) 
         let n = ((x1 - x0) * (y1 - y0)).max(1);
         sum.map(|s| ((s + n / 2) / n) as u8)
     };
-    let mut out = Vec::with_capacity((cw * ch * 4) as usize);
-    for y in 0..ch {
-        for x in 0..cw {
-            let (x0, y0) = (x * cell, y * cell);
-            out.extend(mean(px, w, [x0, (x0 + cell).min(w)], [y0, (y0 + cell).min(h)]));
-        }
-    }
     for _ in 0..2 {
         let src = std::mem::take(&mut out);
         for y in 0..ch {
@@ -1090,6 +1157,29 @@ mod tests {
         assert_eq!((cw, ch, out.len()), (7, 4, 7 * 4 * 4));
         assert_eq!((out[0], out[(6 * 4) as usize]), (0, 255));
         assert!(out[3 * 4] > 60 && out[3 * 4] < 200, "the edge between them is gone");
+    }
+
+    #[test]
+    fn block_means_average_whole_and_cut_off_blocks() {
+        // 3x3 pixels whose blue channel is 10 times the pixel index
+        let px: Vec<u8> = (0..9u8).flat_map(|i| [i * 10, 0, 0, 255]).collect();
+        let (w, h, out) = block_means(3, 3, &px, 2);
+        let blue: Vec<u8> = out.chunks(4).map(|p| p[0]).collect();
+        assert_eq!((w, h, blue), (2, 2, vec![20, 35, 65, 80]));
+        assert!(out.chunks(4).all(|p| p[3] == 255));
+        assert_eq!(block_means(3, 3, &px, 1), (3, 3, px));
+
+        // The fast way agrees with plain means, to the rounding, and keeps pixels in their place.
+        let (w, h) = (16usize, 4usize);
+        let px: Vec<u8> = (0..w * h * 4).map(|i| (i * 37 % 251) as u8).collect();
+        let (hw, hh, half) = block_means(w as u32, h as u32, &px, 2);
+        assert_eq!((hw, hh, half.len()), (8, 2, 64));
+        for (i, &got) in half.iter().enumerate() {
+            let (x, y, c) = (i / 4 % 8, i / 32, i % 4);
+            let at = |dx, dy| px[((y * 2 + dy) * w + x * 2 + dx) * 4 + c] as i32;
+            let mean = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4;
+            assert!((got as i32 - mean).abs() <= 1, "{got} at {x},{y} is not {mean}");
+        }
     }
 
     fn sample_windows(n: usize) -> Vec<PreviewWindowInfo> {

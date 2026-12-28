@@ -254,6 +254,28 @@ impl AppState {
         }
     }
 
+    /// 1 Hz: the Notch panel of a Discord call. Returns whether it changed.
+    pub(super) fn tick_call(&mut self) -> bool {
+        let before = (self.call_since.is_some(), self.call_warned);
+        if self.settings.music.call_panel && self.call_duck.in_call() {
+            self.call_since.get_or_insert_with(Instant::now);
+            if self.call_duck.take_talked() && self.call_duck.muted() {
+                self.call_warned = Some(Instant::now());
+            }
+            let old = |t: Instant| t.elapsed().as_secs_f32() >= crate::render::call::WARN_SECS;
+            if self.call_warned.is_some_and(old) {
+                self.call_warned = None;
+            }
+        } else {
+            (self.call_since, self.call_warned) = (None, None);
+        }
+        let changed = before != (self.call_since.is_some(), self.call_warned);
+        if changed {
+            self.sync_target_springs();
+        }
+        changed
+    }
+
     /// 1 Hz service tick: focus timer, reminders, peek expiry, iCal refresh.
     pub(super) fn tick_pages(&mut self) {
         let phase_before = (self.pages.focus.timer.phase, self.pages.focus.timer.running);
@@ -270,9 +292,17 @@ impl AppState {
             let summary = self.focus_summary.finish();
             if self.effective_notch_alerts() && pomodoro_visible {
                 if let (true, Some(title)) = (self.settings.pomodoro.focus_summary, summary) {
-                    self.pages.push_focus_summary(title);
+                    self.pages.push_summary(crate::render::pages::PeekSource::FocusSummary, title);
                     self.sync_target_springs();
                 }
+            }
+        }
+        if self.call_held > 0 && !self.call_duck.in_call() {
+            let lang = crate::services::i18n::language_from_settings(&self.settings);
+            let title = crate::platform::call::summary(lang, std::mem::take(&mut self.call_held));
+            if let Some(title) = title.filter(|_| self.effective_notch_alerts()) {
+                self.pages.push_summary(crate::render::pages::PeekSource::CallSummary, title);
+                self.sync_target_springs();
             }
         }
         if finished || (goal_met && self.water_goal_met == Some(false)) {
@@ -387,6 +417,7 @@ impl AppState {
             match ev {
                 AppEvent::MediaChanged(state) => {
                     self.media = state;
+                    self.call_duck.set_sources(&self.media.all_apps);
                     self.media_snapshot_at = Instant::now();
                     self.maybe_fetch_lyrics(false);
                     self.sync_target_springs();
@@ -584,6 +615,7 @@ impl AppState {
                     }
                     self.sync_spotlight_hotkey();
                     self.context_gate.set_enabled(self.settings.general.context_aware);
+                    self.call_duck.update(&self.settings.music);
                     self.pages.focus.timer.apply_settings(&self.settings.pomodoro);
                     self.agenda.refresh_if_due(
                         &self.tokio_rt,
@@ -685,7 +717,7 @@ impl AppState {
                     }
                 }
                 AppEvent::NotificationsUpdated(items) => {
-                    let new_items: Vec<&NotificationItem> = items
+                    let mut new_items: Vec<&NotificationItem> = items
                         .iter()
                         .filter(|i| !self.notifications.iter().any(|o| o.id == i.id))
                         .collect();
@@ -694,9 +726,14 @@ impl AppState {
                     } else if self.notifs_initialized
                         && self.effective_notch_alerts()
                         && self.settings.today.notifications
-                        && !self.overlay_state.is_expanded()
                     {
-                        if let Some(latest) = new_items.first() {
+                        if self.settings.music.call_quiet && self.call_duck.in_call() {
+                            let all = new_items.len();
+                            new_items.retain(|i| crate::platform::call::is_discord_app(&i.app_name));
+                            self.call_held += (all - new_items.len()) as u32;
+                        }
+                        let latest = new_items.first().filter(|_| !self.overlay_state.is_expanded());
+                        if let Some(latest) = latest {
                             let redacted = crate::platform::notifications::redact(
                                 latest,
                                 self.settings.today.notification_preview,

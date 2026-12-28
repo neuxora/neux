@@ -182,12 +182,12 @@ impl PagesRuntime {
         queued
     }
 
-    /// G5: queue the end-of-focus muted-notification summary.
-    pub fn push_focus_summary(&mut self, title: String) {
+    /// G5: queue the muted-notification summary after a focus phase or a Discord call.
+    pub fn push_summary(&mut self, source: PeekSource, title: String) {
         self.peeks.push_back(Peek {
-            source: PeekSource::FocusSummary,
+            source,
             title,
-            subtitle: header_for(PeekSource::FocusSummary).to_string(),
+            subtitle: header_for(source).to_string(),
             shown_at: None,
             url: None,
         });

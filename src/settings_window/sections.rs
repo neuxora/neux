@@ -1006,6 +1006,11 @@ pub fn rows_in(section: Section, lang: Language) -> Vec<Row> {
             toggle(s.row_unsynced_fallback, "/music/unsyncedFallback"),
             slider(s.row_romaji_opacity, "/music/romajiOpacityPct", 30.0, 100.0, 5.0, " %"),
             group_row(s.group_audio, s.row_audio_output_switcher, Ctl::Toggle("/music/audioSwitcher")),
+            group_row(s.group_discord_call, s.row_discord_call, Ctl::Toggle("/music/discordCall")),
+            slider(s.row_call_balance, "/music/callBalance", 20.0, 100.0, 5.0, " %"),
+            toggle(s.row_call_quiet, "/music/callQuiet"),
+            toggle(s.row_call_panel, "/music/callPanel"),
+            row(s.info_call_mute, Ctl::Info),
         ],
         Section::Productivity => vec![
             group_row(s.group_shortcuts, "Slot 1", Ctl::Drop("/shortcuts/tiles/0", shortcut_opts(lang))),
@@ -1910,7 +1915,7 @@ mod tests {
     fn media_section_has_lyrics_group_and_controls() {
         let rs = rows(Section::Media);
         let groups: Vec<&str> = rs.iter().filter_map(|r| r.group).collect();
-        assert_eq!(groups, vec!["Music & lyrics", "Lyrics", "Audio"]);
+        assert_eq!(groups, vec!["Music & lyrics", "Lyrics", "Audio", "Discord Call"]);
         let idx = rs.iter().position(|r| r.group == Some("Lyrics")).unwrap();
         let lyrics = &rs[idx..idx + 10];
         assert!(matches!(
