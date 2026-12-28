@@ -8,7 +8,7 @@ The Cargo workspace (`Cargo.toml`, resolver 2) contains three crates:
 
 | Crate | Path | Role |
 | :--- | :--- | :--- |
-| `neux` | root (`src/`) | Binary `neux.exe` (version 1.5.3): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
+| `neux` | root (`src/`) | Binary `neux.exe` (version 1.5.4): Dynamic Island overlay, native Settings window, update popup, platform services, local stores, updater, and CLI. Depends on `neux-dock`. |
 | `neux-dock` | `crates/neux-dock` | Dock runtime, popups, widgets, system tray proxy, OS actions, layout, themes, text/icon rasterization. Depends on `neux-glass-wgpu`. |
 | `neux-glass-wgpu` | `crates/neux-glass-wgpu` | Shared `wgpu` 31 + WGSL rendering engine: Liquid Glass blur/composite, UI quad pass, Genie warp, DXGI desktop capture, and offscreen PNG snapshots. |
 
@@ -23,6 +23,7 @@ Root dependencies include `windows = "0.58"`, `tokio` (multi-thread runtime capp
 | Module | Responsibility |
 | :--- | :--- |
 | `events.rs` | `AppEvent` (including `from_command` for CLI commands), `EventBus`, `OverlayRuntimeState`, `TrayCommand`, `PreviewKind`, `WM_APP_WAKE` / `WM_APP_TRAY`. |
+| `call.rs` | Discord Call Mode: detects a call, lowers media apps, presses Discord's mute shortcut, and holds notifications back. |
 | `media.rs` | SMTC (`GlobalSystemMediaTransportControlsSessionManager`) watcher, transport controls, and album-art cache. |
 | `audio_devices.rs` | WASAPI output device enumeration and default endpoint switching. |
 | `audio_pulse.rs` | Output device peak meter envelope for Music Pulse. |
@@ -129,7 +130,8 @@ Native first-run onboarding window (`560x440` logical px) rendered with Direct2D
 | `icons.rs` | 64x64 icon extraction and WIC static/GIF decoding. |
 | `ios_icons.rs` | 21 embedded iOS 26 / macOS Tahoe squircle icons. |
 | `layout.rs` | Four-edge floating squircle tray layout with parabolic cosine hover magnification. |
-| `preview.rs` | DWM live thumbnail hover flyout. |
+| `preview.rs` | DWM live thumbnail hover flyout, and the screen copy behind frosted popups. |
+| `memory.rs` | Gives memory back to Windows while Neux is idle and fetches it again when the pointer arrives. |
 | `sf_icons.rs` | Direct2D vector icon rasterizer and cache. |
 | `shell.rs` | Taskbar hiding/restoring, per-monitor work-area reservation, monitor enumeration, fullscreen detection, `shell_restore.json`. |
 | `switcher.rs` | Alt+Tab window switcher. |

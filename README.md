@@ -8,13 +8,13 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/neuxora/neux/releases)
 [![Language](https://img.shields.io/badge/Language-Rust-DEA584?style=flat-square&logo=rust&logoColor=black)](https://www.rust-lang.org/)
-[![Stable Release](https://img.shields.io/badge/Release-v1.5.3-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
+[![Stable Release](https://img.shields.io/badge/Release-v1.5.4-30D158?style=flat-square)](https://github.com/neuxora/neux/releases/latest)
 [![Idle CPU](https://img.shields.io/badge/Idle%20CPU-0%25-30D158?style=flat-square)](#architecture-performance--security)
-[![Tests](https://img.shields.io/badge/Tests-706%20passing-30D158?style=flat-square)](#building-from-source)
+[![Tests](https://img.shields.io/badge/Tests-723%20passing-30D158?style=flat-square)](#building-from-source)
 
 <br />
 
-**[Download Windows Installer (v1.5.3 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.3.exe)**
+**[Download Windows Installer (v1.5.4 — Per-User, No Admin Required)](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.4.exe)**
 &nbsp;&nbsp;•&nbsp;&nbsp;
 **[Download Portable `neux.exe` (Single Executable)](https://github.com/neuxora/neux/releases/latest/download/neux.exe)**
 
@@ -30,6 +30,9 @@
 
 ## What's New in v1.5
 
+- **Discord Call Mode:** Music and videos get quieter while friends speak, notifications wait until the call ends, and the Notch shows the call time with a mute button that warns when you talk while muted. Turn it on in **Settings → Media → Discord Call**.
+- **Much less memory while idle:** Neux hands memory back to Windows 20 seconds after you stop using it, and fetches it again as the pointer arrives.
+- **Faster Launchpad and Spotlight:** Both start to appear in well under 0.1 s.
 - **Spotlight learns what you use:** An empty search suggests the apps you open most, and results you often pick rank higher.
 - **Quick commands in Spotlight:** Type `timer 10 min tea`, `note buy coffee`, `mute`, or `dark mode`. Search a site with `yt`, `gh`, or `maps`, and narrow files with words such as `pdf report`.
 - **Store apps in Launchpad:** Microsoft Store apps are listed, and shortcuts to documents and web pages are left out.
@@ -262,7 +265,7 @@ Disabled by default for security. Enable **Settings → General → Local API** 
 - `timer`: `seconds` is an integer from `1` to `86400`; `label` is optional (up to 80 characters).
 - `page`: use either `direction` (`next` or `prev`) or `name` (one of `music`, `shortcuts`, `shelf`, `notes`, `pomodoro`, `todo`, `water`, `today`, `widgets`, `prayer`). Unknown names are rejected.
 - `settings`: `section` is optional and defaults to `General`; valid sections are `General`, `Dock`, `Menu Bar`, `Notch`, `Media`, `Productivity`, `Widgets`, `About` (case-insensitive).
-- `ping`: replies with `{"ok":true,"version":"1.5.3"}` (the running Neux version) and does not change any state.
+- `ping`: replies with `{"ok":true,"version":"1.5.4"}` (the running Neux version) and does not change any state.
 
 **PowerShell Client:**
 
@@ -273,7 +276,7 @@ $writer = New-Object System.IO.StreamWriter($pipe); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($pipe)
 
 $writer.WriteLine('{"type":"ping"}')
-$reader.ReadLine()  # {"ok":true,"version":"1.5.3"}
+$reader.ReadLine()  # {"ok":true,"version":"1.5.4"}
 
 $writer.WriteLine('{"type":"timer","seconds":300,"label":"Tea"}')
 $reader.ReadLine()  # ok
@@ -305,7 +308,7 @@ with open(r"\\.\pipe\neux", "r+b", buffering=0) as pipe:
 
 ### Option 1 — Windows Installer (Recommended)
 
-Download and run **[Neux-Setup-1.5.3.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.3.exe)**.
+Download and run **[Neux-Setup-1.5.4.exe](https://github.com/neuxora/neux/releases/latest/download/Neux-Setup-1.5.4.exe)**.
 
 - Installs per-user into `%LOCALAPPDATA%\Programs\Neux` — **no administrator privileges required**.
 - Includes optional Start Menu shortcut, Desktop icon, and Windows startup toggle (`HKCU\...\Run\Neux`), plus a clean uninstaller.
@@ -336,7 +339,7 @@ cargo test --workspace
 # Build the optimized release binary (target\release\neux.exe)
 cargo build --release
 
-# (Optional) Build both dist\Neux-Setup-1.5.3.exe and dist\neux.exe with SHA-256 hashes
+# (Optional) Build both dist\Neux-Setup-1.5.4.exe and dist\neux.exe with SHA-256 hashes
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 

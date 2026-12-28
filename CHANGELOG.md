@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-29
+
+### Added
+
+- **Discord Call Mode** in Settings → Media, off by default. During a Discord call, music and videos get quieter, and quieter still while friends speak. A slider sets the balance between music and Discord.
+- App notifications can wait during a call and come back as one summary after it.
+- The Notch can show the call time and a mute button, and warns when you talk while muted. The button presses `Ctrl+Shift+M`, which has to be set as Toggle Mute in Discord → Keybinds.
+
+### Changed
+
+- Neux gives memory back to Windows after 20 seconds without use and fetches it again when the pointer reaches the Notch, the Dock, or the menu bar. On the test PC, Task Manager shows about 14 MB while idle instead of 95 MB or more.
+- Launchpad and Spotlight open faster: on the test PC the first frame comes after about 65 ms instead of 113 ms, and 45 ms instead of 180 ms.
+
+### Fixed
+
+- Memory no longer grows, up to 1 GB, while the Dock skips frames.
+- Lyrics and the current song show up again while Discord is in a call.
+- The profile photo and the picture of the Photo & GIF widget survive a restart, also when the original file is moved or deleted.
+
 ## [1.5.3] - 2026-12-26
 
 ### Added
@@ -373,7 +392,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rebrand to Neux with `%APPDATA%\Neux` migration from legacy XarrIsland.
 - Runtime thread, idle polling, iCal dedup, Direct2D brush allocation, and GPU cache optimizations.
 
-[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.3...HEAD
+[Unreleased]: https://github.com/neuxora/neux/compare/v1.5.4...HEAD
+[1.5.4]: https://github.com/neuxora/neux/releases/tag/v1.5.4
 [1.5.3]: https://github.com/neuxora/neux/releases/tag/v1.5.3
 [1.5.2]: https://github.com/neuxora/neux/releases/tag/v1.5.2
 [1.5.1]: https://github.com/neuxora/neux/releases/tag/v1.5.1
